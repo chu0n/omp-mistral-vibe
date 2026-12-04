@@ -37,7 +37,7 @@ findings. Neither is needed to run the provider.
 | Concern | Behavior |
 |---|---|
 | Transport | OpenAI-compatible Chat Completions against `https://api.mistral.ai/v1`. |
-| Authentication | OMP lists two Mistral Vibe login entries: **Launch browser (Recommended)** and **Use an API key**. Both store into the same `mistral-vibe` OAuth credential. The browser flow keeps and refreshes the OIDC pair; the key flow stores a long-lived key and never calls the refresh endpoint. |
+| Authentication | `/login` shows one **Mistral Vibe** group with **Launch browser (Recommended)** and **Use an API key**. Both methods store into the same `mistral-vibe` OAuth credential. The browser flow keeps and refreshes the OIDC pair; the key flow stores a long-lived key and never calls the refresh endpoint. |
 | Billing | The request carries the Vibe client shape, so turns bill the seat and the API meter stays flat. |
 | Models | Wire ids, context windows and vision flags from the seat catalogue; reasoning levels from the vendor model cards; prices from Mistral's list prices. |
 | Reasoning | Each model's accepted `reasoning_effort` values, resolved through OMP's real thinking keys and clamped per call. |
@@ -95,18 +95,28 @@ Inside OMP:
 /login
 ```
 
-OMP lists both sign-in methods, using the official Vibe CLI words:
+OMP shows one **Mistral Vibe (Launch browser or API key)** row; opening it
+shows the two methods in the official Vibe CLI words:
 
-| Login entry | Official option text | What it does |
+```text
+╭─ Mistral Vibe ─────────────────────────────────────────────╮
+│ ❯ Launch browser (Recommended)                              │
+│   Use an API key                                            │
+╰─────────────────────────────────────────────────────────────╯
+```
+
+| Method | Official text | What it does |
 |---|---|---|
-| **Mistral Vibe — Launch browser (Recommended)** | Sign in to Mistral AI Studio and finish setup automatically. | Runs the Vibe account's device-code flow; approve the short code in the browser. |
-| **Mistral Vibe — Use an API key** | Already have a key? Paste it manually instead. | Accepts a Vibe key from Code › Vibe CLI and stores it as a long-lived credential. |
+| **Launch browser** (Recommended) | Sign in to Mistral AI Studio and finish setup automatically. | Runs the Vibe account's device-code flow; approve the short code in the browser. |
+| **Use an API key** | Already have a key? Paste it manually instead. | Accepts a Vibe key from Code › Vibe CLI and stores it as a long-lived credential. |
 
-OMP's extension login surface has no nested method picker and no `loginGroup`
-field; those are reserved for built-in catalog providers. A second OAuth id
-with `storeCredentialsAs: "mistral-vibe"` is the native extension equivalent:
-`/login` shows two selectable rows, and both write the one credential the model
-provider reads.
+OMP's custom OAuth rows do not carry `loginGroup`, which is why the plugin adds
+a non-enumerable getter keyed only to the two Vibe ids. The picker sees one
+group; every other provider still reads `undefined`. It also shortens the nested
+labels, while the terminal list keeps the prefixed names. The group has two OAuth
+ids behind it (`mistral-vibe` and `mistral-vibe-api-key`), and both write the one
+credential the model provider reads. This is a host compatibility bridge, not a
+second model provider.
 
 From a terminal, the rows are addressable directly:
 
@@ -114,6 +124,9 @@ From a terminal, the rows are addressable directly:
 omp login mistral-vibe            # Launch browser
 omp login mistral-vibe-api-key    # Use an API key
 ```
+
+The terminal provider list has no group header; it shows **Mistral Vibe — Launch
+browser (Recommended)** and **Mistral Vibe — Use an API key** at the end. The direct commands above are unambiguous.
 
 The browser method currently signs in to **Mistral AI** only. The official
 wizard's **Other** branch (a Mistral-compatible deployment on another domain) is

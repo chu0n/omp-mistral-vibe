@@ -70,9 +70,12 @@ OMP 19.4.3's `OAuthController` has no `onSelect`, so a login flow cannot open a
 second in-dialog method picker. `getOAuthProviders()` also drops `loginGroup`
 from extension providers; only built-ins get a catalog group. A provider that
 offers two methods registers two OAuth ids and puts
-`storeCredentialsAs: "<model-provider>"` on the alias. `/login` then shows two
-rows, and both write the credential the model provider reads (O-24). The API-key
-flow is such an alias, `mistral-vibe-api-key` (O-25).
+`storeCredentialsAs: "<model-provider>"` on the alias, so both write the
+credential the model provider reads (O-25). To render one nested group,
+`extensions/lib/login-group.ts` adds a non-enumerable `Object.prototype` getter
+for `loginGroup` that returns a group only for those two ids (O-24). The clean
+upstream fix is for the custom-provider mapping in `getOAuthProviders()` to copy
+`loginGroup` when present.
 
 `OAuthPrompt` masks a TUI field with `secret: true`; the older `type: "secret"`
 field is ignored. The terminal `omp login` readline path does not mask

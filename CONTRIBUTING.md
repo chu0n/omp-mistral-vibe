@@ -36,8 +36,8 @@ dependencies and no build step.
 1. Clone the repository and work from the checkout root.
 2. Link the extension: `omp plugin link .`; `omp plugin list` then shows
    `omp-mistral-vibe@0.1.0`.
-3. Sign in: `/login` lists **Mistral Vibe — Launch browser (Recommended)** and
-   **Mistral Vibe — Use an API key**. The terminal equivalents are
+3. Sign in: `/login` shows one **Mistral Vibe** group with **Launch browser
+   (Recommended)** and **Use an API key**. The terminal equivalents are
    `omp login mistral-vibe` and `omp login mistral-vibe-api-key`; both store the
    one `mistral-vibe` credential.
 4. Run from source: `omp -p 'hi' --model mistral-vibe/mistral-large-4-0`. A new
@@ -78,7 +78,7 @@ differs.
 
 | Check | Proves | Needs |
 |---|---|---|
-| `bun test` | Bun's whole run: `tests/unit.test.ts` plus the proxy's `.test.mjs` files (98 tests, 6 files) | Nothing; offline |
+| `bun test` | Bun's whole run: `tests/unit.test.ts` plus the proxy's `.test.mjs` files (99 tests, 6 files) | Nothing; offline |
 | `cd proxy && node --test test/` | The proxy on its shipped runtime (65 tests, 5 files) | Nothing; offline |
 | `omp plugin doctor` | The linked package parses; manifest, version, health | Nothing; offline |
 | `omp models mistral-vibe` | Six ids with context, cap and ladder | A stored credential (O-15) |

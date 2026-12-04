@@ -9,6 +9,7 @@ import {
   createPlanProvider,
   PLAN_API_KEY_PROVIDER_ID,
   PLAN_MODEL_COUNT,
+  PLAN_PROVIDER_ID,
   terminalOf,
   thinkingFor,
   vibeMetadata,
@@ -16,8 +17,10 @@ import {
 import { shapeRequestBody } from "../extensions/lib/request.js";
 import { expiryOf, oidcEndpoints } from "../extensions/lib/device-auth.js";
 import { logoText } from "../extensions/lib/branding.js";
+import { installLoginGroup } from "../extensions/lib/login-group.js";
 import { boundedSignal } from "../extensions/lib/http.js";
 import {
+  LOGIN_GROUP_LABELS,
   LOGIN_METHOD_NAMES,
   LOGIN_TEXT,
   loginPlan,
@@ -880,6 +883,25 @@ test("the API-key login is a second OAuth row stored in the model provider", () 
   expect(alias.oauth.name).toBe(LOGIN_METHOD_NAMES.apiKey);
   expect(alias.oauth.storeCredentialsAs).toBe("mistral-vibe");
   expect(alias.oauth.name).toContain(LOGIN_TEXT.apiKey);
+});
+
+test("the two OAuth ids share one nested /login group", () => {
+  installLoginGroup();
+  const browser = { id: PLAN_PROVIDER_ID, name: LOGIN_METHOD_NAMES.browser };
+  const key = { id: PLAN_API_KEY_PROVIDER_ID, name: LOGIN_METHOD_NAMES.apiKey };
+  const other = { id: "openai-codex", name: "OpenAI" };
+
+  expect(browser.loginGroup).toEqual({
+    title: "Mistral Vibe",
+    label: "Mistral Vibe (Launch browser or API key)",
+    order: 1,
+  });
+  expect(key.loginGroup).toMatchObject({ title: "Mistral Vibe", order: 2 });
+  expect(other.loginGroup).toBeUndefined();
+  expect(browser.name).toBe(LOGIN_GROUP_LABELS.browser);
+  expect(key.name).toBe(LOGIN_GROUP_LABELS.apiKey);
+  expect(other.name).toBe("OpenAI");
+  expect(Object.keys(browser)).toEqual(["id", "name"]);
 });
 
 test("the plugin registers both login rows", async () => {

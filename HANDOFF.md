@@ -10,7 +10,7 @@ what still needs a live check. Read this with [README.md](README.md) and the
 |---|---|
 | Branch | `main`, no remote configured |
 | Head | fresh `main`: baseline, provider feature, login/status fix |
-| Checks | `bun test` 98 pass / 0 fail; `npm run test:proxy` 65 pass / 0 fail; `omp plugin doctor` 3 ok |
+| Checks | `bun test` 99 pass / 0 fail; `npm run test:proxy` 65 pass / 0 fail; `omp plugin doctor` 3 ok |
 | Links | 0 broken across all Markdown |
 | Provider id | `mistral-vibe`; models are `mistral-vibe/<wire id>` |
 | OMP state | Every provider credential, session, history row, and log was cleared on the test machine before handoff |
@@ -25,14 +25,16 @@ what still needs a live check. Read this with [README.md](README.md) and the
 - Thinking: per-model effort ladders, clamped per call, with
   `compat.mistralReasoningContentParts` for the typed thinking stream
   (P-22, P-23, [reasoning](docs/reasoning.md)).
-- Login: `/login` lists **Mistral Vibe — Launch browser (Recommended)** and
-  **Mistral Vibe — Use an API key**. The browser row keeps the device grant
-  (`Enter code:` through `onAuth`, O-16). The key row prints the official key
-  page and asks for a Vibe key; the key is stored inside OMP's OAuth credential
-  with `mode: "api_key"`, never refreshed, and the request shape still bills the
-  Vibe plan (O-24, O-25, B-15, B-16). The second row is an OAuth alias
-  (`mistral-vibe-api-key`) with `storeCredentialsAs: "mistral-vibe"`; OMP's
-  extension API cannot group rows under one nested picker.
+- Login: `/login` shows one **Mistral Vibe** group with **Launch browser
+  (Recommended)** and **Use an API key** inside it. The browser row keeps the
+  device grant (`Enter code:` through `onAuth`, O-16). The key row prints the
+  official key page and asks for a Vibe key; the key is stored inside OMP's
+  OAuth credential with `mode: "api_key"`, never refreshed, and the request
+  shape still bills the Vibe plan (O-24, O-25, B-15, B-16). The key row is an
+  OAuth alias (`mistral-vibe-api-key`) with
+  `storeCredentialsAs: "mistral-vibe"`. OMP's custom OAuth rows omit
+  `loginGroup`; a non-enumerable getter keyed to the two ids supplies it for
+  the nested group.
 - Status: bare `/mistral-vibe` and `/mistral-vibe status` return the same
   aligned table (provider, endpoint, billing, API budget, reset, session,
   metadata, thinking). `quota` remains the one-line meter.
@@ -55,8 +57,8 @@ what still needs a live check. Read this with [README.md](README.md) and the
 
 ## Required next step
 
-Run `/login` in OMP and choose **Mistral Vibe — Launch browser (Recommended)**
-or **Mistral Vibe — Use an API key**. Both write the `mistral-vibe` credential.
+Run `/login` in OMP, open **Mistral Vibe**, then choose **Launch browser
+(Recommended)** or **Use an API key**. Both write the `mistral-vibe` credential.
 The old `vibe` row was intentionally cleared. Until then OMP falls back to
 `mistral/devstral-medium-latest`, which bills the API allowance.
 
@@ -99,12 +101,15 @@ Then confirm, in this order:
   plugin sends `secret: true`. The terminal `omp login mistral-vibe-api-key`
   path uses plain readline and echoes stdin, so its scrollback can retain the
   key. The plugin never logs or prints it; use a dedicated key.
-- **Login grouping.** OMP's custom OAuth list has no `loginGroup` and its
-  `OAuthController` has no `onSelect`; the two Mistral Vibe rows sit next to
-  each other but are not a nested menu like a built-in provider (O-24).
-- **Live TUI check.** `omp login` was verified in an isolated profile and lists
-  both rows. A click-through of the interactive `/login` picker, the mask, and
-  the logo remains a manual check.
+- **Login grouping shim.** OMP 19.4.3 drops `loginGroup` from custom OAuth
+  rows. `extensions/lib/login-group.ts` installs a non-enumerable
+  `Object.prototype` getter that returns the group only for the two Vibe ids.
+  Remove it when OMP carries the field for custom providers. Risk: global
+  accessor, but it is non-enumerable and returns `undefined` for every other
+  id.
+- **Live TUI check.** `/login` was verified in an isolated profile: one
+  **Mistral Vibe** row opens the two nested methods. The key mask and logo
+  remain manual checks.
 - **Commit authors.** Every commit carries the repository owner's GitHub
   noreply identity (username plus a numeric id). Rewrite the author and
   committer before the first push if the repository must be handle-free;
@@ -141,7 +146,7 @@ Then confirm, in this order:
 ## Verification commands
 
 ```bash
-bun test                       # extension, 98
+bun test                       # extension, 99
 npm run test:proxy             # proxy, 65
 omp plugin doctor              # loaded, 0 errors
 omp models mistral-vibe        # after /login: 6 rows with prices

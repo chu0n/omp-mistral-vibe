@@ -106,22 +106,30 @@ the extension: re-run `omp plugin link .` from the checkout and restart.
 ## Sign in
 
 In the TUI, run `/login`; from a terminal, pick one of the two direct commands.
-OMP lists both methods in the official Vibe CLI words:
+OMP shows one **Mistral Vibe (Launch browser or API key)** row; opening it
+shows the two methods in the official Vibe CLI words:
 
-| Login entry | Official text | Result |
+```text
+╭─ Mistral Vibe ─────────────────────────────────────────────╮
+│ ❯ Launch browser (Recommended)                              │
+│   Use an API key                                            │
+╰─────────────────────────────────────────────────────────────╯
+```
+
+| Method | Official text | Result |
 |---|---|---|
-| **Mistral Vibe — Launch browser (Recommended)** | Sign in to Mistral AI Studio and finish setup automatically. | The Vibe account device-code flow below. |
-| **Mistral Vibe — Use an API key** | Already have a key? Paste it manually instead. | A Vibe key generated from Code › Vibe CLI, stored as a long-lived credential. |
+| **Launch browser** (Recommended) | Sign in to Mistral AI Studio and finish setup automatically. | The Vibe account device-code flow below. |
+| **Use an API key** | Already have a key? Paste it manually instead. | A Vibe key generated from Code › Vibe CLI, stored as a long-lived credential. |
 
 ```text
 omp login mistral-vibe            # Launch browser
 omp login mistral-vibe-api-key    # Use an API key
 ```
 
-OMP's extension API lists one OAuth row per id and has no `loginGroup` field;
-the second id stores into `mistral-vibe`, so both rows feed the same models and
-the same credential. Built-in providers such as OpenAI use a catalog group
-instead, which an extension cannot add.
+The terminal provider list has no group header; it shows **Mistral Vibe — Launch
+browser (Recommended)** and **Mistral Vibe — Use an API key** at the end. OMP's custom OAuth rows omit `loginGroup`, so the plugin installs a
+non-enumerable getter keyed to the two ids. The alias stores into
+`mistral-vibe`, so both methods feed the same models and credential.
 
 The browser method currently signs in to **Mistral AI** only. The official
 wizard's **Other** branch (a Mistral-compatible deployment on another domain) is

@@ -21,6 +21,7 @@ import {
 import { privacyMode, shapeRequestBody } from "./lib/request.js";
 import { boundedSignal, httpTimeoutMs } from "./lib/http.js";
 import { withLogo } from "./lib/branding.js";
+import { installLoginGroup } from "./lib/login-group.js";
 
 /** OMP's session id, the identity the CLI would put in the metadata. */
 function sessionIdOf(ctx: { sessionManager?: { getSessionId?: () => string } }): string {
@@ -67,6 +68,7 @@ interface StatusContext {
 
 /** One model provider and two login rows, no child process. */
 export default function (pi: ExtensionAPI): void {
+  installLoginGroup();
   pi.registerProvider(PLAN_PROVIDER_ID, createPlanProvider());
   // One OAuth row per method; both store into the model provider above.
   pi.registerProvider(PLAN_API_KEY_PROVIDER_ID, createPlanApiKeyProvider());

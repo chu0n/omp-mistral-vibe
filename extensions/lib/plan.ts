@@ -77,10 +77,16 @@ export const LOGIN_TEXT = {
   configUrl: "https://github.com/mistralai/mistral-vibe?tab=readme-ov-file#configuration",
 } as const;
 
-/** OMP lists one row per OAuth id; these labels carry the official method names. */
+/** Terminal list labels, where OMP has no group header. */
 export const LOGIN_METHOD_NAMES = {
   browser: `Mistral Vibe — ${LOGIN_TEXT.browser} (${LOGIN_TEXT.browserRecommended})`,
   apiKey: `Mistral Vibe — ${LOGIN_TEXT.apiKey}`,
+} as const;
+
+/** Nested picker labels; the group header already names Mistral Vibe. */
+export const LOGIN_GROUP_LABELS = {
+  browser: `${LOGIN_TEXT.browser} (${LOGIN_TEXT.browserRecommended})`,
+  apiKey: LOGIN_TEXT.apiKey,
 } as const;
 
 /** What OMP hands an extension provider's `oauth.login`. */
