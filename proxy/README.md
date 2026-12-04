@@ -1,14 +1,16 @@
 # mistral-vibe-proxy
 
-An optional, standalone OpenAI-compatible proxy for a Mistral Vibe seat. It is
-the companion to the OMP extension in this repository, and independent of it:
-the extension serves OMP, the proxy serves any OpenAI client, and neither
-imports the other.
+An optional, standalone proxy for a Mistral Vibe seat. It speaks OpenAI Chat
+Completions, OpenAI Responses, and Anthropic Messages, and converts every one of
+them into the same Vibe-shaped upstream request. It is the companion to the OMP
+extension in this repository, and independent of it: the extension serves OMP,
+the proxy serves every other client, and neither imports the other.
 
 The proxy rebuilds the request shape captured from the Vibe CLI and documented
 in [protocol/requests](../docs/protocol/requests.md): the same client identity,
 the same metadata block, the same reasoning field. That shape is what the API
-measures when it decides which allowance pays for a turn (B-4, B-5, B-6).
+measures when it decides which allowance pays for a turn (B-4, B-5, B-6). The
+dialect on the client side does not change the upstream body.
 
 ## Vendor risk
 
@@ -45,8 +47,11 @@ node main.mjs --version
 The OMP provider id is `mistral-vibe` (O-15). That identifier belongs to the
 extension: the proxy has no provider id, never reads OMP's configuration or
 credential store, and serves the upstream wire ids without a provider prefix.
-Renaming the provider changes nothing here; the one-time `/login` that O-15
-notes is an OMP concern, and the proxy's credential is separate from OMP's.
+A provider selector such as `mistral-vibe/mistral-large-4-0` is accepted by
+stripping the prefix, so the same model id works through the extension, through
+OMP's custom-provider file, or through a generic client. Renaming the provider
+changes nothing here; the one-time `/login` that O-15 notes is an OMP concern,
+and the proxy's credential is separate from OMP's.
 
 ## Sign in
 
@@ -110,8 +115,15 @@ token is set.
 
 ## Point a client at it
 
-Base URL `http://127.0.0.1:8790/v1`. The API key may be any placeholder unless
-`--token` is set, in which case it must be that token.
+Use base URL `http://127.0.0.1:8790/v1`. The proxy also accepts the same
+routes without the `/v1` prefix, and collapses a doubled `/v1/v1`, because
+clients disagree about which side owns the prefix.
+
+The client key may be any placeholder unless `--token` is set. With a token,
+send it as `Authorization: Bearer <client token>`, `x-api-key: <client token>`,
+or `api-key: <client token>`. The proxy never forwards a client header.
+
+### OpenAI Chat Completions
 
 ```sh
 curl -s http://127.0.0.1:8790/v1/chat/completions \
@@ -120,18 +132,100 @@ curl -s http://127.0.0.1:8790/v1/chat/completions \
 ```
 
 Open WebUI: *Admin, Settings, Connections, OpenAI*, URL
-`http://127.0.0.1:8790/v1`, key `none` or the `--token` value. With
-`--token` set, add `-H 'authorization: Bearer <client token>'` to the
-request. A container cannot reach the host loopback: bind a bridge address
-and require a token rather than exposing an unauthenticated port.
+`http://127.0.0.1:8790/v1`, key `none` or the `--token` value.
+
+### OpenAI Responses
+
+```sh
+curl -s http://127.0.0.1:8790/v1/responses \
+  -H 'content-type: application/json' \
+  -d '{"model":"mistral-large-4-0","input":"reply ok"}'
+```
+
+The proxy supports function tools, streamed text, streamed function arguments,
+usage, and `reasoning.effort`. It keeps no response state: send the full input
+on every turn. `previous_response_id`, `conversation`, `background`,
+`item_reference`, file inputs, built-in tools, and structured `text.format`
+are rejected with a clear error rather than silently losing context.
+
+### Anthropic Messages
+
+```sh
+curl -s http://127.0.0.1:8790/v1/messages \
+  -H 'content-type: application/json' \
+  -H 'x-api-key: <client token>' \
+  -d '{"model":"mistral-large-4-0","max_tokens":128,"messages":[{"role":"user","content":"reply ok"}]}'
+```
+
+Claude Code and other Anthropic clients use `ANTHROPIC_BASE_URL`:
+
+```sh
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8790
+export ANTHROPIC_API_KEY=<client token>
+```
+
+Client tools, tool results, images, thinking levels, and streaming are
+translated. Server tools, documents, and `count_tokens` are not implemented;
+`stop_sequences`, `top_p`, and Anthropic `metadata` are dropped.
+
+### OMP custom provider
+
+Add a provider to `~/.omp/agent/models.yml`. Discovery fills the six seat
+models, so the ids stay authoritative:
+
+```yaml
+providers:
+  vibe:
+    baseUrl: http://127.0.0.1:8790/v1
+    api: openai-completions
+    apiKey: MISTRAL_VIBE_PROXY_TOKEN
+    authHeader: true
+    discovery:
+      type: openai-models-list
+```
+
+Export the same token before starting OMP. If the proxy has no `--token`, use
+`auth: none` and omit `apiKey`. Then:
+
+```sh
+omp models refresh vibe
+omp --model vibe/mistral-large-4-0 "reply ok"
+```
+
+Use `api: openai-responses` or `api: anthropic-messages` on the same provider
+to exercise those dialects through OMP.
+
+### OMP built-in Mistral provider through the proxy
+
+OMP's built-in `mistral` provider can be pointed at the proxy by overriding
+only its endpoint. Its model catalogue stays the public Mistral one:
+
+```yaml
+providers:
+  mistral:
+    baseUrl: http://127.0.0.1:8790/v1
+    apiKey: MISTRAL_VIBE_PROXY_TOKEN
+    authHeader: true
+```
+
+Only the model names that map to a seat model work. The mapped selectors are
+`mistral/mistral-large-latest`, `mistral/mistral-large-4`, and
+`mistral/mistral-large-4-0`; other built-in models answer `404` with the six
+available ids. The custom provider above is the better choice when the full
+catalogue is not needed.
+
+A container cannot reach the host loopback: bind a bridge address and require a
+token rather than exposing an unauthenticated port.
 
 ## Endpoints
 
 | Route | Methods | Notes |
 |---|---|---|
-| `/v1/chat/completions` | `POST` | Stream and non-stream; tools; `reasoning_effort` |
+| `/v1/chat/completions` | `POST` | OpenAI Chat Completions; stream and non-stream; tools |
+| `/v1/responses` | `POST` | OpenAI Responses; stream and non-stream; function tools |
+| `/v1/messages` | `POST` | Anthropic Messages; stream and non-stream; client tools |
 | `/v1/models` | `GET`, `HEAD` | The six seat models |
-| `/v1/models/<id>` | `GET`, `HEAD` | One model, case-insensitive id |
+| `/v1/models/<id>` | `GET`, `HEAD` | One model, case-insensitive id and aliases |
 | `/healthz` | `GET`, `HEAD` | Liveness only; no credential detail; no auth |
 | `/v1/proxy/status` | `GET`, `HEAD` | Modes, credential kind, token lifetime, tenant prefix |
 | `/v1/proxy/quota` | `GET`, `HEAD` | Seat and API meters, filtered |
@@ -140,11 +234,17 @@ and require a token rather than exposing an unauthenticated port.
 unlisted `Origin` is refused with `403` before that. An unknown route answers
 `404`; a known route with the wrong method answers `405` and an `Allow` header.
 
-Nothing else exists: no Responses API, no Anthropic dialect, no embeddings, no
-OCR, no audio, no accounts pool, no model aliases, no discovery.
+Every model route above also answers without the `/v1` prefix. Nothing else
+exists: no legacy `/v1/completions`, no embeddings, OCR, audio, files, batches,
+`count_tokens`, server-side Responses state, or accounts pool. Discovery exists
+only through the six-model `/v1/models` list.
 
 `GET /v1/models` returns ids, context windows, output caps, vision flags,
-`reasoning_effort` ladders, and list prices (USD per million tokens).
+`reasoning_effort` ladders, and list prices (USD per million tokens). A
+provider prefix is stripped before lookup, and these public aliases resolve:
+`mistral-large`, `mistral-large-4`, `mistral-large-latest`,
+`mistral-medium`, `mistral-medium-3.5`, `glm-5.3`, `glm-5.3-flash`, and
+`deepseek-v4.1-flash`. The response always names the canonical seat id.
 
 | Model | Context | Max out | Vision | `reasoning_effort` | in / cached / out |
 |---|---|---|---|---|---|
@@ -167,15 +267,16 @@ both a list and a string.
 
 | `--thinking` | Behaviour |
 |---|---|
-| `reasoning_content` (default) | thinking goes to `delta.reasoning_content`, answer to `delta.content` |
-| `content` | thinking is folded into `delta.content`, for strict OpenAI clients |
-| `off` | thinking is dropped |
+| `reasoning_content` (default) | Chat: `delta.reasoning_content`; Responses: a reasoning item and `reasoning_summary_text.delta`; Anthropic: a `thinking` block |
+| `content` | thinking is folded into the answer for every dialect, for strict clients |
+| `off` | thinking is dropped for every dialect |
 
 `finish_reason: model_length` becomes `length`. Usage is preserved when the
-client asks with `stream_options.include_usage`, is always included in a
-non-stream response when the upstream sends it, and is never invented.
-`[DONE]` is sent exactly once; a stream that fails mid-answer sends one error
-frame and then `[DONE]`.
+Chat client asks with `stream_options.include_usage`, is always included in a
+non-stream response when the upstream sends it, and is never invented. Chat
+streams end with one `[DONE]`; a Chat failure sends one error frame and then
+`[DONE]`. Responses ends with `response.completed` or `response.failed`;
+Anthropic ends with `message_stop` or an `error` event.
 
 ## Commands
 
@@ -194,7 +295,7 @@ frame and then `[DONE]`.
 |---|---|---|
 | `--host <host>` | `127.0.0.1` | Bind address; keep it on loopback |
 | `--port <port>` | `8790` | Bind port; `0` picks a free port |
-| `--token <token>` | unset | Require this client bearer; mandatory off loopback |
+| `--token <token>` | unset | Require this client token; mandatory off loopback |
 | `--allow-anonymous` | off | Accept a non-loopback bind without a token |
 | `--allow-origin <origin>` | none | Allow this browser origin; repeatable, no wildcard |
 | `--public-host <host:port>` | none | Extra accepted `Host`; repeatable |
@@ -226,7 +327,7 @@ implicit `.env` loading.
 | Variable | Effect |
 |---|---|
 | `MISTRAL_VIBE_PROXY_HOST`, `MISTRAL_VIBE_PROXY_PORT` | Bind address and port |
-| `MISTRAL_VIBE_PROXY_TOKEN` | Client bearer token |
+| `MISTRAL_VIBE_PROXY_TOKEN` | Client token |
 | `MISTRAL_VIBE_PROXY_ALLOW_ANONYMOUS` | Same as `--allow-anonymous` |
 | `MISTRAL_VIBE_PROXY_ALLOW_ORIGIN` | Comma-separated origins |
 | `MISTRAL_VIBE_PROXY_PUBLIC_HOST` | Comma-separated extra `Host` values |
@@ -249,6 +350,15 @@ the module map.
 - The body is rebuilt from an allowlist. `store`, `thinking`, `metadata` and
   `prompt_cache_key` are dropped or replaced; `n` other than `1`,
   `response_format`, and `logprobs` are rejected with a clear error.
+- Responses state is not stored. `previous_response_id`, `conversation`,
+  `background`, `item_reference`, file inputs, built-in tools, and structured
+  `text.format` are rejected.
+- Anthropic server tools and documents are rejected; `stop_sequences`,
+  `top_p`, and Anthropic `metadata` are dropped. Images inside a tool result
+  are flattened to their text.
+- The adapters preserve thinking, tools, usage, and terminal events, but they
+  do not reproduce every field of the public APIs. The model list has one
+  shape: the OpenAI list.
 - Message objects keep `role`, `content`, `tool_calls`, and `tool_call_id`.
   Replayed `reasoning_content` is dropped, because the API rejects it with
   `422` (P-22).
@@ -270,9 +380,11 @@ cd proxy
 node --test test/
 ```
 
-The suite runs offline. Five files cover configuration, shaping, translation,
-credentials and storage, and the HTTP surface; the end-to-end cases start a
-local mock upstream and drive the real server over HTTP.
+The suite runs offline. Six files cover configuration, shaping, translation,
+credentials and storage, the two dialect adapters, and the HTTP surface. The
+end-to-end cases start a local mock upstream and drive the real server over
+HTTP. The Responses and Anthropic paths were also exercised with the official
+`openai` and `@anthropic-ai/sdk` clients during development.
 
 ## Licence
 

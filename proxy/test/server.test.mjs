@@ -510,3 +510,145 @@ test('a client disconnect aborts the upstream request', async (t) => {
   const outcome = await Promise.race([upstreamClosed, delay(3_000).then(() => 'timeout')]);
   assert.equal(outcome, 'closed');
 });
+
+function namedEvents(text) {
+  return text
+    .split('\n\n')
+    .map((frame) => frame.split('\n').find((line) => line.startsWith('data: ')))
+    .filter(Boolean)
+    .map((line) => JSON.parse(line.slice(6)));
+}
+
+test('the Responses endpoint returns a Responses object and a Vibe-shaped upstream request', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const proxy = await startProxy(t, { upstream: upstream.url });
+
+  const response = await fetch(`${proxy.base}/v1/responses`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'mistral-large-4-0',
+      instructions: 'be brief',
+      input: [{ role: 'user', content: [{ type: 'input_text', text: 'reply ok' }] }],
+    }),
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.object, 'response');
+  assert.equal(body.output_text, 'Hello');
+  assert.deepEqual(body.output.map((item) => item.type), ['reasoning', 'message']);
+  assert.equal(body.usage.total_tokens, 5);
+
+  const recorded = upstream.requests[0];
+  assert.equal(recorded.url, '/chat/completions');
+  assert.equal(recorded.body.metadata.client_name, 'vibe_client');
+  assert.equal(recorded.body.messages[0].content, 'be brief');
+  assert.equal(recorded.body.messages[1].content, 'reply ok');
+});
+
+test('the Responses stream emits named events and no [DONE] sentinel', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const proxy = await startProxy(t, { upstream: upstream.url });
+
+  const response = await fetch(`${proxy.base}/v1/responses`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'mistral-large-4-0', input: 'reply ok', stream: true }),
+  });
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  assert.equal(text.includes('data: [DONE]'), false);
+
+  const events = namedEvents(text);
+  assert.equal(events[0].type, 'response.created');
+  assert.equal(events.some((event) => event.type === 'response.output_text.delta'), true);
+  assert.equal(events.at(-1).type, 'response.completed');
+  assert.equal(events.at(-1).response.output_text, 'Hello');
+});
+
+test('the Anthropic endpoint returns a Message and an Anthropic error envelope', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const proxy = await startProxy(t, { upstream: upstream.url });
+
+  const response = await fetch(`${proxy.base}/v1/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'mistral-large-4-0',
+      max_tokens: 128,
+      system: 'be brief',
+      messages: [{ role: 'user', content: 'reply ok' }],
+    }),
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.type, 'message');
+  assert.equal(body.role, 'assistant');
+  assert.equal(body.content.some((block) => block.type === 'text' && block.text === 'Hello'), true);
+  assert.equal(body.stop_reason, 'end_turn');
+
+  const rejected = await fetch(`${proxy.base}/v1/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gpt-4o', max_tokens: 8, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(rejected.status, 404);
+  const rejectedBody = await rejected.json();
+  assert.equal(rejectedBody.type, 'error');
+  assert.equal(rejectedBody.error.type, 'invalid_request_error');
+});
+
+test('the Anthropic stream emits message_start, text deltas and message_stop', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const proxy = await startProxy(t, { upstream: upstream.url });
+
+  const response = await fetch(`${proxy.base}/v1/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'mistral-large-4-0',
+      max_tokens: 128,
+      messages: [{ role: 'user', content: 'reply ok' }],
+      stream: true,
+    }),
+  });
+  assert.equal(response.status, 200);
+  const events = namedEvents(await response.text());
+  assert.equal(events[0].type, 'message_start');
+  assert.equal(events.some((event) => event.type === 'content_block_delta'), true);
+  assert.equal(events.some((event) => event.type === 'content_block_delta' && event.delta.type === 'text_delta'), true);
+  assert.equal(events.at(-1).type, 'message_stop');
+});
+
+test('base paths, x-api-key auth and provider-prefixed model ids work', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const proxy = await startProxy(t, { upstream: upstream.url, token: 'client-token-value' });
+
+  assert.equal((await fetch(`${proxy.base}/models`)).status, 401);
+  assert.equal((await fetch(`${proxy.base}/models`, { headers: { 'x-api-key': 'client-token-value' } })).status, 200);
+  assert.equal((await fetch(`${proxy.base}/v1/v1/models`, { headers: { 'x-api-key': 'client-token-value' } })).status, 200);
+
+  const response = await fetch(`${proxy.base}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': 'client-token-value' },
+    body: JSON.stringify(chatBody({ model: 'mistral-vibe/mistral-large-4-0' })),
+  });
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.equal(upstream.requests[0].body.model, 'mistral-large-4-0');
+  assert.equal(upstream.requests[0].body.metadata.client_name, 'vibe_client');
+});
+
+test('Mistral public aliases resolve to the seat ids', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const proxy = await startProxy(t, { upstream: upstream.url });
+
+  const response = await fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody({ model: 'mistral-large-latest' })),
+  });
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.equal(upstream.requests[0].body.model, 'mistral-large-4-0');
+});

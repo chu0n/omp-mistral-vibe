@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * mistral-vibe-proxy — an OpenAI-compatible proxy for a Mistral Vibe seat.
+ * mistral-vibe-proxy — a Chat, Responses and Anthropic proxy for a Mistral Vibe
+ * seat.
  *
  * `serve` is the default command. `login` runs the OIDC device grant and stores
  * the credential in the per-user data directory; no token is ever printed.

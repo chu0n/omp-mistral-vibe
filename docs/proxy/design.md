@@ -1,8 +1,9 @@
 # Proxy design
 
-`proxy/` is a standalone OpenAI-compatible server for one Mistral Vibe seat. It
-is optional, independent of the OMP extension, and implemented in plain ESM
-JavaScript on Node 20.10 or newer with no runtime dependencies.
+`proxy/` is a standalone server for one Mistral Vibe seat. It accepts OpenAI
+Chat Completions, OpenAI Responses, and Anthropic Messages. It is optional,
+independent of the OMP extension, and implemented in plain ESM JavaScript on
+Node 20.10 or newer with no runtime dependencies.
 
 The design follows one rule: the request shape is the contract. The API picks
 the allowance by the client identity a request carries, not by the editor that
@@ -13,12 +14,13 @@ every body from an allowlist rather than forwarding what a client sent.
 
 | In scope | Out of scope |
 |---|---|
-| `POST /v1/chat/completions`, streaming and not | Responses API, Anthropic messages dialect |
-| `GET /v1/models` and one model by id | Model catalogue discovery or aliases |
+| `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` | Legacy `/v1/completions`, embeddings, OCR, audio, files, batches |
+| Streaming and non-streaming for all three dialects | Server-side Responses state, `count_tokens`, built-in server tools |
+| `GET /v1/models` and one model by id | Model catalogue discovery beyond the six ids |
 | `GET /healthz`, `/v1/proxy/status`, `/v1/proxy/quota` | Management UI, usage history, multi-account pools |
-| Six seat models with their ladders and prices | Embeddings, OCR, audio, files, batches |
+| Six seat models with their ladders, prices, and aliases | Sharing a seat between people, resale, per-client quotas |
 | OIDC device grant, or one static Vibe key | Reading the CLI's credential store, keyring integration |
-| One credential, one local operator | Sharing a seat between people, resale, per-client quotas |
+| One credential, one local operator | A second upstream endpoint or a second credential store |
 
 ## Relationship to the provider
 
@@ -39,7 +41,8 @@ hand; there is no shared module and no parity test between them.
 |---|---|---|
 | `main.mjs` | Command dispatch, Node version guard, startup banner, login output, shutdown | none; the entry point |
 | `config.mjs` | Flag parsing, environment merge, validation, defaults, help text | `parseArgv`, `resolveConfig`, `VERSION` |
-| `server.mjs` | HTTP server, routing, guards, chat pipeline, error mapping | `createProxyServer`, `mapUpstreamError` |
+| `server.mjs` | HTTP server, routing, guards, shared chat pipeline, error mapping | `createProxyServer`, `mapUpstreamError` |
+| `compat.mjs` | Responses and Anthropic request conversion, response objects, named SSE writers | `responsesToChat`, `anthropicToChat`, `createResponsesStream`, `createAnthropicStream` |
 | `auth.mjs` | OIDC discovery, device grant, refresh, tenant discovery, credential manager | `CredentialManager`, `startDeviceLogin`, `AuthError` |
 | `store.mjs` | Data directory, atomic writes, lock file, worktree guard | `writeJsonAtomic`, `withLock`, `StoreError` |
 | `catalog.mjs` | Six models: ids, context, vision, ladders, maximum output, prices | `CATALOG`, `findModel`, `modelListPayload` |
@@ -49,8 +52,10 @@ hand; there is no shared module and no parity test between them.
 
 ```mermaid
 flowchart LR
-  CLIENT[OpenAI client] -->|Bearer client token| SRV[server.mjs]
-  SRV --> SHAPE[shape.mjs]
+  CLIENT[Chat / Responses / Anthropic client] -->|client token| SRV[server.mjs]
+  SRV --> COMPAT[compat.mjs]
+  COMPAT --> SHAPE[shape.mjs]
+  SRV --> SHAPE
   SRV --> AUTH[auth.mjs]
   AUTH --> STORE[store.mjs]
   SRV --> TRANS[translate.mjs]
@@ -70,23 +75,29 @@ flowchart LR
 3. A request carrying `Origin` must match an `--allow-origin` value exactly.
    `OPTIONS` answers `204` with the CORS headers of an allowed origin.
 4. `GET /healthz` answers without a credential and without route dispatch.
-5. Every other route checks the client token when `--token` is set. The
+5. Every other route checks the client token when `--token` is set. The token
+   is accepted as `Authorization: Bearer`, `x-api-key`, or `api-key`; the
    comparison is constant-time over SHA-256 digests.
-6. The router matches six route forms; anything else is `404`, and a known
-   route with the wrong method is `405` plus `Allow`.
-7. For `POST /v1/chat/completions`, the content type must contain
+6. The router matches eight route forms, with or without the `/v1` prefix and
+   with a doubled `/v1/v1` collapsed. Anything else is `404`, and a known route
+   with the wrong method is `405` plus `Allow`.
+7. For the three model routes, the content type must contain
    `application/json` (`415`), the body must fit `--max-body-bytes` (`413`),
    and it must parse as a JSON object (`400`).
-8. The model id is resolved case-insensitively against the catalogue; an
-   unknown id is `404` with the six available ids in the message.
-9. The conversation identity is resolved (next section).
-10. `shapeRequest` rebuilds the body or raises `ShapeError` (`400`).
-11. `CredentialManager.ensure()` returns a bearer, or raises `AuthError`.
-12. The proxy posts to `{upstream}/chat/completions` with
+8. `compat.mjs` converts a Responses or Anthropic body into the same chat
+   payload, or rejects a field that needs state the proxy does not keep.
+9. The model id is resolved case-insensitively against the catalogue, after
+   stripping a provider prefix and applying the public aliases; an unknown id
+   is `404` with the six available ids in the message.
+10. The conversation identity is resolved (next section).
+11. `shapeRequest` rebuilds the body or raises `ShapeError` (`400`).
+12. `CredentialManager.ensure()` returns a bearer, or raises `AuthError`.
+13. The proxy posts to `{upstream}/chat/completions` with
     `accept: text/event-stream`, always with `stream: true`.
-13. A non-2xx upstream answer is mapped onto an OpenAI envelope; a 2xx stream
-    is translated frame by frame, or assembled into a `chat.completion`.
-14. One structured `request` log line records the method, path, status,
+14. A non-2xx upstream answer is mapped onto an OpenAI error envelope, or the
+    Anthropic envelope for `/v1/messages`; a 2xx stream is translated frame by
+    frame, then written as Chat chunks, Responses events, or Anthropic events.
+15. One structured `request` log line records the method, path, status,
     duration, and upstream status.
 
 ## Credentials
@@ -166,6 +177,13 @@ cap. `GET /v1/models` exposes `context_length`, `max_context_length`,
 `max_output_tokens`, `capabilities`, `reasoning_effort`, and `pricing` with
 `unit: "usd_per_million_tokens"`.
 
+`findModel` strips a leading provider selector (`mistral-vibe/`, `mistral/`, or
+any other prefix before the last slash), lowercases the id, and applies a
+small alias map for public names such as `mistral-large-latest`,
+`mistral-large-4`, `mistral-medium-3.5`, and `glm-5.3`. The list itself still
+returns only the six canonical ids, so a client that discovers models never
+needs an alias.
+
 ## Request shaping
 
 The body is rebuilt, never forwarded. The top-level keys the proxy understands
@@ -219,6 +237,37 @@ ties resolved upward. An unknown level resolves to the lowest accepted level,
 and an unknown model omits the field, so the proxy cannot send a rejected
 value.
 
+## Client dialects
+
+Every dialect ends at the same `shapeRequest` call. `compat.mjs` only changes
+the request before shaping and the response after translation, so a seat turn
+cannot depend on which SDK the client used.
+
+| Client route | Request conversion | Response conversion |
+|---|---|---|
+| `/v1/chat/completions` | none | Chat chunks or `chat.completion` |
+| `/v1/responses` | `input`, `instructions`, function tools, function call/output items, `reasoning.effort` | `response.*` events or a `response` object with `output_text` |
+| `/v1/messages` | `system`, text/image/tool blocks, client tools, `thinking`, `output_config.effort` | `message_start`/content events/`message_stop` or a `message` object |
+
+Responses function calls become assistant `tool_calls`, and
+`function_call_output` becomes a `tool` message. Anthropic `tool_use` becomes
+an assistant `tool_calls` entry, and `tool_result` becomes a `tool` message;
+base64 and URL images become OpenAI `image_url` parts. Reasoning is routed by
+the global `--thinking` mode: Chat uses `reasoning_content`, Responses uses a
+reasoning item plus summary deltas, Anthropic uses a `thinking` block.
+
+The adapters are deliberately stateless. Responses `previous_response_id`,
+`conversation`, `background`, `item_reference`, file inputs, built-in tools,
+and structured `text.format` are rejected. Anthropic server tools, documents,
+and `count_tokens` are not implemented; `stop_sequences`, `top_p`, and
+Anthropic `metadata` are dropped. An unknown or unusable field fails with a
+typed error instead of being forwarded to the strict upstream schema.
+
+Chat streams keep the `[DONE]` sentinel. Responses streams end with
+`response.completed` or `response.failed`; Anthropic streams end with
+`message_stop` or an `error` event. The named-SSE writer emits both the
+`event:` name and the JSON `data:` line.
+
 ## Response translation
 
 The upstream stream has three phases: typed thinking parts, a list that closes
@@ -243,8 +292,9 @@ for usage, and includes the object in a non-stream response.
 
 A non-stream request is served from the same translated deltas: content,
 reasoning, and tool calls merged by index, `content: null` when the answer is
-only tool calls, and usage when the upstream sent it. Because both paths share
-the translator, they cannot disagree.
+only tool calls, and usage when the upstream sent it. Chat returns that
+`chat.completion` directly; Responses and Anthropic convert it into their own
+object. Because all paths share the translator, they cannot disagree.
 
 The SSE parser is incremental: it normalizes CRLF and a lone CR to LF, holds
 back a trailing CR that may pair with the next chunk, splits frames on a blank
@@ -265,16 +315,22 @@ The route table, flags, and environment variables are in
 | `5xx` | `502 api_error`, upstream status in the message |
 | Any other `4xx` | `400 upstream_rejected` |
 
-Every chat response carries `x-mistral-vibe-proxy-upstream-status`. A streaming answer
-writes `200` with `text/event-stream`, `cache-control: no-cache, no-transform`,
-and `x-accel-buffering: no`, flushes headers, disables Nagle, and writes each
-translated frame as it arrives. Backpressure is respected: a full socket
-waits for `drain`, `close`, or `error`. A client disconnect aborts the upstream
-request. An idle watchdog, reset on every upstream chunk, aborts a silent
-stream; the client then receives one error frame and `[DONE]`.
+The table is the OpenAI envelope. `/v1/messages` rewrites the same status and
+message into `{type:"error", error:{type, message}}`. Every model route also
+carries `x-mistral-vibe-proxy-upstream-status`.
 
-`[DONE]` is written exactly once, after the usage chunk when one is due. A
-stream failure after headers still writes exactly one `[DONE]`.
+A streaming answer writes `200` with `text/event-stream`,
+`cache-control: no-cache, no-transform`, and `x-accel-buffering: no`, flushes
+headers, disables Nagle, and writes each translated frame as it arrives.
+Backpressure is respected: a full socket waits for `drain`, `close`, or
+`error`. A client disconnect aborts the upstream request. An idle watchdog,
+reset on every upstream chunk, aborts a silent stream; the client then receives
+one dialect-appropriate error event and the stream closes.
+
+Chat writes `[DONE]` exactly once, after the usage chunk when one is due. A
+Chat stream failure after headers still writes exactly one `[DONE]`. Responses
+and Anthropic do not use that sentinel; their terminal event is the close
+signal.
 
 ## Configuration
 
@@ -319,8 +375,9 @@ The suite runs offline with `node --test` and needs no credential.
 | `test/config.test.mjs` | `VIBE_API_KEY` only, ambient `MISTRAL_API_KEY` ignored, non-loopback token rule |
 | `test/shape.test.mjs` | Metadata, privacy, allowlist, message whitelist, clamp, turn identity, catalogue |
 | `test/translate.test.mjs` | SSE splits and CRLF, typed parts, modes, finish mapping, usage, assembly |
+| `test/compat.test.mjs` | Responses input/tools, Anthropic blocks/tools, response objects, named streams |
 | `test/auth-store.test.mjs` | Atomic writes, modes, lock, device grant, rotation, retry, single-flight |
-| `test/server.test.mjs` | Routing, guards, error mapping, streaming, tenant headers, watchdog, disconnect |
+| `test/server.test.mjs` | Routing, guards, error mapping, all three dialects, tenant headers, watchdog, disconnect |
 
 The HTTP tests start the real server on an ephemeral port and a local mock
 upstream, so the request shape and the response frames are exercised end to
@@ -348,8 +405,10 @@ end without reaching Mistral.
 
 - One credential and one account. There is no pool, no rotation across
   accounts, and no per-client accounting.
-- No Responses API and no Anthropic dialect. A client that needs either must
-  translate on its own side.
+- The three dialects share one stateless pipeline. Responses state, Anthropic
+  server tools, file inputs, and built-in vendor tools are not implemented.
+- Anthropic `stop_sequences`, `top_p`, and `metadata` are dropped, and images
+  inside a tool result are flattened to text.
 - Image content is forwarded unchanged; its acceptance by the upstream schema
   is not verified here.
 - The proxy listens over plain HTTP. TLS termination, if any, belongs to a
@@ -376,5 +435,7 @@ end without reaching Mistral.
    README allowlist together.
 4. A stream change is reproduced as a fixture in `test/translate.test.mjs`
    before the translator is edited.
-5. A change to storage, guards, or logging updates
+5. A dialect change gets a request/response fixture in `test/compat.test.mjs`
+   and one end-to-end case in `test/server.test.mjs`.
+6. A change to storage, guards, or logging updates
    [security](security.md) in the same change.

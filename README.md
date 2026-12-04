@@ -28,9 +28,10 @@ every request still carries the Vibe client shape. A key used without that shape
 falls back to the API allowance; the provider exists precisely to prevent that.
 
 The repository also carries two companions. `proxy/` is an optional standalone
-OpenAI-compatible server for clients that are not OMP.
-`scripts/capture-proxy.ts` is the evidence tool behind the protocol and billing
-findings. Neither is needed to run the provider.
+server for clients that are not OMP; it speaks OpenAI Chat Completions, OpenAI
+Responses, and Anthropic Messages. `scripts/capture-proxy.ts` is the evidence
+tool behind the protocol and billing findings. Neither is needed to run the
+provider.
 
 ## What it does
 
@@ -430,10 +431,11 @@ CLI would do, not what the plugin does (C-1 to C-4).
 ## Optional proxy
 
 OMP users need nothing beyond the extension. For other clients, `proxy/` is a
-standalone OpenAI-compatible server: Node.js 20.10 or newer, no dependencies,
-loopback by default, `node main.mjs login` then `node main.mjs serve` on
-`127.0.0.1:8790`. It never reads the CLI's credential store and refuses an
-unauthenticated non-loopback bind.
+standalone server that speaks OpenAI Chat Completions, OpenAI Responses, and
+Anthropic Messages, and converts each into the Vibe-shaped request. Node.js
+20.10 or newer, no dependencies, loopback by default, `node main.mjs login`
+then `node main.mjs serve` on `127.0.0.1:8790`. It never reads the CLI's
+credential store and refuses an unauthenticated non-loopback bind.
 
 Setup, endpoints, token handling and limits:
 [proxy/README.md](proxy/README.md). The proxy's own documentation, including

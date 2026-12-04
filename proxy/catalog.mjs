@@ -68,14 +68,33 @@ export const CATALOG = [
 
 export const MODEL_IDS = CATALOG.map((model) => model.id);
 
+/** Common names from Mistral's public catalogue and from provider selectors. */
+const MODEL_ALIASES = new Map([
+  ['mistral-large', 'mistral-large-4-0'],
+  ['mistral-large-4', 'mistral-large-4-0'],
+  ['mistral-large-latest', 'mistral-large-4-0'],
+  ['mistral-medium', 'mistral-medium-latest'],
+  ['mistral-medium-3-5', 'mistral-medium-latest'],
+  ['mistral-medium-3.5', 'mistral-medium-latest'],
+  ['glm-5-3', 'zai-glm-5-3'],
+  ['glm-5.3', 'zai-glm-5-3'],
+  ['glm-5-3-flash', 'zai-glm-5-3-flash'],
+  ['glm-5.3-flash', 'zai-glm-5-3-flash'],
+  ['deepseek-v4-1-flash', 'deepseek-v4-1-flash-1017'],
+  ['deepseek-v4.1-flash', 'deepseek-v4-1-flash-1017'],
+]);
+
 export function effectiveMaxOutput(model) {
   return model?.maxOutput ?? DEFAULT_MAX_OUTPUT;
 }
 
 export function findModel(id) {
   if (typeof id !== 'string') return undefined;
-  const needle = id.trim().toLowerCase();
+  let needle = id.trim().toLowerCase();
   if (needle === '') return undefined;
+  const slash = needle.lastIndexOf('/');
+  if (slash > 0 && slash < needle.length - 1) needle = needle.slice(slash + 1);
+  needle = MODEL_ALIASES.get(needle) ?? needle;
   return CATALOG.find((model) => model.id.toLowerCase() === needle);
 }
 

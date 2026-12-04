@@ -1,9 +1,9 @@
 /**
- * The HTTP surface: routing, guards, and the chat pipeline.
+ * The HTTP surface: routing, guards, and the shared chat pipeline.
  *
- * One upstream stream path serves both client modes. A streaming client gets
- * translated frames as they arrive; a non-streaming client gets the same
- * deltas assembled into a `chat.completion`, so the two answers cannot diverge.
+ * Chat Completions, Responses, and Anthropic Messages all reach the same
+ * `openChat` and upstream stream. Only the request conversion and the response
+ * writer differ, so a seat turn cannot depend on the client dialect.
  */
 
 import http from 'node:http';
@@ -15,6 +15,16 @@ import { ShapeError, conversationKeyFor, shapeRequest, uuidFromHash } from './sh
 import { createCompletionAccumulator, createSseParser, formatSse, translateChunk, usageChunk } from './translate.mjs';
 import { AuthError } from './auth.mjs';
 import { StoreError } from './store.mjs';
+import {
+  CompatError,
+  anthropicToChat,
+  completionToMessage,
+  completionToResponse,
+  createAnthropicStream,
+  createResponsesStream,
+  formatNamedSse,
+  responsesToChat,
+} from './compat.mjs';
 
 export const UPSTREAM_STATUS_HEADER = 'x-mistral-vibe-proxy-upstream-status';
 
@@ -41,24 +51,24 @@ function sendError(res, status, spec, headers = {}) {
   sendJson(res, status, errorEnvelope(spec), headers);
 }
 
-function sendCredentialFailure(res, error, corsHeaders) {
+function sendCredentialFailure(res, error, corsHeaders, writeError = sendError) {
   if (error instanceof AuthError) {
     const status = error.status ?? 401;
     const headers = { ...corsHeaders };
     if (error.retryable) headers['retry-after'] = '30';
-    sendError(res, status, { message: error.message, type: status >= 500 ? 'api_error' : 'authentication_error', code: error.code }, headers);
+    writeError(res, status, { message: error.message, type: status >= 500 ? 'api_error' : 'authentication_error', code: error.code }, headers);
     return true;
   }
   if (error instanceof StoreError) {
-    sendError(res, 500, { message: error.message, type: 'api_error', code: 'credential_unreadable' }, corsHeaders);
+    writeError(res, 500, { message: error.message, type: 'api_error', code: 'credential_unreadable' }, corsHeaders);
     return true;
   }
   return false;
 }
 
 
-function methodNotAllowed(res, allow, headers = {}) {
-  sendError(res, 405, { message: `Method not allowed. Allowed: ${allow.join(', ')}.`, type: 'invalid_request_error', code: 'method_not_allowed' }, { ...headers, allow: allow.join(', ') });
+function methodNotAllowed(res, allow, headers = {}, writeError = sendError) {
+  writeError(res, 405, { message: `Method not allowed. Allowed: ${allow.join(', ')}.`, type: 'invalid_request_error', code: 'method_not_allowed' }, { ...headers, allow: allow.join(', ') });
 }
 
 async function readBody(req, limit) {
@@ -112,11 +122,17 @@ function constantTimeEquals(a, b) {
 
 function isAuthorized(req, config) {
   if (!config.token) return true;
+  const candidates = [];
   const header = req.headers.authorization;
-  if (typeof header !== 'string') return false;
-  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
-  if (!match) return false;
-  return constantTimeEquals(match[1].trim(), config.token);
+  if (typeof header === 'string') {
+    const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+    if (match) candidates.push(match[1].trim());
+  }
+  for (const name of ['x-api-key', 'api-key']) {
+    const value = req.headers[name];
+    if (typeof value === 'string' && value.trim() !== '') candidates.push(value.trim());
+  }
+  return candidates.some((candidate) => constantTimeEquals(candidate, config.token));
 }
 
 function hostAllowed(header, config, state) {
@@ -135,7 +151,8 @@ function corsHeadersFor(origin) {
   return {
     'access-control-allow-origin': origin,
     'access-control-allow-methods': 'GET, POST, OPTIONS',
-    'access-control-allow-headers': 'authorization, content-type',
+    'access-control-allow-headers': 'authorization, content-type, x-api-key, api-key, anthropic-version, anthropic-beta, openai-beta',
+    'access-control-expose-headers': 'x-request-id, x-mistral-vibe-proxy, x-mistral-vibe-proxy-upstream-status',
     'access-control-max-age': '600',
     vary: 'origin',
   };
@@ -351,13 +368,12 @@ async function consumeUpstream({ upstream, controller, config, logger, requestId
   return { usage, failure };
 }
 
-async function handleChat(req, res, ctx) {
-  const { config, logger, credentials, fetchImpl, corsHeaders, requestId } = ctx;
-
+async function readJsonBody(req, res, ctx, corsHeaders, writeError = sendError) {
+  const { config } = ctx;
   const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
   if (!contentType.includes('application/json')) {
-    sendError(res, 415, { message: 'Content-Type must be application/json.', type: 'invalid_request_error', code: 'unsupported_media_type' }, corsHeaders);
-    return;
+    writeError(res, 415, { message: 'Content-Type must be application/json.', type: 'invalid_request_error', code: 'unsupported_media_type' }, corsHeaders);
+    return null;
   }
 
   let raw;
@@ -366,8 +382,8 @@ async function handleChat(req, res, ctx) {
   } catch (error) {
     if (error?.code === 'body_too_large') {
       res.setHeader('connection', 'close');
-      sendError(res, 413, { message: `Request body exceeds ${config.maxBodyBytes} bytes.`, type: 'invalid_request_error', code: 'body_too_large' }, corsHeaders);
-      return;
+      writeError(res, 413, { message: `Request body exceeds ${config.maxBodyBytes} bytes.`, type: 'invalid_request_error', code: 'body_too_large' }, corsHeaders);
+      return null;
     }
     throw error;
   }
@@ -376,28 +392,38 @@ async function handleChat(req, res, ctx) {
   try {
     payload = JSON.parse(raw.toString('utf8'));
   } catch {
-    sendError(res, 400, { message: 'Request body is not valid JSON.', type: 'invalid_request_error', code: 'invalid_json' }, corsHeaders);
-    return;
+    writeError(res, 400, { message: 'Request body is not valid JSON.', type: 'invalid_request_error', code: 'invalid_json' }, corsHeaders);
+    return null;
   }
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    sendError(res, 400, { message: 'Request body must be a JSON object.', type: 'invalid_request_error', code: 'invalid_request' }, corsHeaders);
-    return;
+    writeError(res, 400, { message: 'Request body must be a JSON object.', type: 'invalid_request_error', code: 'invalid_request' }, corsHeaders);
+    return null;
   }
-  if (typeof payload.model !== 'string' || payload.model.trim() === '') {
-    sendError(res, 400, { message: 'model is required.', type: 'invalid_request_error', code: 'invalid_request', param: 'model' }, corsHeaders);
-    return;
-  }
+  return payload;
+}
 
+/**
+ * Validate, shape, and open one upstream chat. Every dialect reaches the API
+ * through this function, so the seat contract has a single implementation.
+ * Returns null when an error response has already been written.
+ */
+async function openChat({ payload, req, res, ctx, corsHeaders, requestId, writeError = sendError }) {
+  const { config, logger, credentials, fetchImpl } = ctx;
+
+  if (typeof payload.model !== 'string' || payload.model.trim() === '') {
+    writeError(res, 400, { message: 'model is required.', type: 'invalid_request_error', code: 'invalid_request', param: 'model' }, corsHeaders);
+    return null;
+  }
   const model = findModel(payload.model);
   if (!model) {
     const requested = payload.model.trim().slice(0, 64);
-    sendError(res, 404, {
+    writeError(res, 404, {
       message: `Model '${requested}' is not available. Available: ${MODEL_IDS.join(', ')}.`,
       type: 'invalid_request_error',
       code: 'model_not_found',
       param: 'model',
     }, corsHeaders);
-    return;
+    return null;
   }
 
   const sessionId = sessionIdFor(req, payload);
@@ -413,8 +439,8 @@ async function handleChat(req, res, ctx) {
     });
   } catch (error) {
     if (error instanceof ShapeError) {
-      sendError(res, error.status, { message: error.message, type: 'invalid_request_error', code: error.code, param: error.param }, corsHeaders);
-      return;
+      writeError(res, error.status, { message: error.message, type: 'invalid_request_error', code: error.code, param: error.param }, corsHeaders);
+      return null;
     }
     throw error;
   }
@@ -426,7 +452,7 @@ async function handleChat(req, res, ctx) {
   try {
     credential = await credentials.ensure();
   } catch (error) {
-    if (sendCredentialFailure(res, error, corsHeaders)) return;
+    if (sendCredentialFailure(res, error, corsHeaders, writeError)) return null;
     throw error;
   }
 
@@ -452,15 +478,15 @@ async function handleChat(req, res, ctx) {
   } catch (error) {
     if (errorCodeOf(error, controller) === 'client_closed') {
       logger?.info?.('chat.client_closed', { req: requestId });
-      return;
+      return null;
     }
     const timeout = ['upstream_timeout'].includes(errorCodeOf(error, controller)) || error?.name === 'TimeoutError' || error?.name === 'AbortError';
-    sendError(res, timeout ? 504 : 502, {
+    writeError(res, timeout ? 504 : 502, {
       message: timeout ? 'The upstream API did not answer in time.' : 'The upstream API could not be reached.',
       type: 'api_error',
       code: timeout ? 'upstream_timeout' : 'upstream_unreachable',
     }, corsHeaders);
-    return;
+    return null;
   } finally {
     if (headersTimer) clearTimeout(headersTimer);
   }
@@ -476,46 +502,68 @@ async function handleChat(req, res, ctx) {
     const headers = { ...baseHeaders };
     if (mapped.retryAfter) headers['retry-after'] = mapped.retryAfter;
     logger?.warn?.('upstream.error', { req: requestId, status: upstream.status, code: mapped.code });
-    sendError(res, mapped.status, { message: mapped.message, type: mapped.type, code: mapped.code, param: mapped.param ?? null }, headers);
-    return;
+    writeError(res, mapped.status, { message: mapped.message, type: mapped.type, code: mapped.code, param: mapped.param ?? null }, headers);
+    return null;
   }
 
-  const wantsStream = payload.stream === true;
-  const wantsUsage = payload.stream_options?.include_usage === true;
   const responseId = `chatcmpl-${randomBytes(12).toString('hex')}`;
   const created = Math.floor(Date.now() / 1000);
-  const translateOptions = { model: model.id, thinking: config.thinking, id: responseId, created };
+  return {
+    upstream,
+    controller,
+    model,
+    sessionId,
+    responseId,
+    created,
+    upstreamStatus,
+    baseHeaders,
+    translateOptions: { model: model.id, thinking: config.thinking, id: responseId, created },
+  };
+}
 
-  if (!wantsStream) {
-    const accumulator = createCompletionAccumulator({ model: model.id, fallbackId: responseId, created });
-    const { failure } = await consumeUpstream({
-      upstream,
-      controller,
-      config,
-      logger,
-      requestId,
-      translateOptions,
-      onResult: (result) => accumulator.push(result),
-    });
-    if (failure) {
-      const code = errorCodeOf(failure, controller);
-      if (code === 'client_closed') {
-        logger?.info?.('chat.client_closed', { req: requestId });
-        return;
-      }
-      const timeout = code === 'upstream_idle' || code === 'upstream_timeout';
-      sendError(res, timeout ? 504 : 502, {
-        message: timeout ? 'The upstream stream went silent.' : 'The upstream stream failed.',
-        type: 'api_error',
-        code: timeout ? 'upstream_idle_timeout' : 'upstream_stream_failed',
-      }, baseHeaders);
-      return;
-    }
-    sendJson(res, 200, accumulator.result(), baseHeaders);
-    logger?.info?.('chat.completed', { req: requestId, model: model.id, stream: false, upstream: upstreamStatus });
-    return;
-  }
+async function collectChat(prepared, ctx, requestId) {
+  const accumulator = createCompletionAccumulator({
+    model: prepared.model.id,
+    fallbackId: prepared.responseId,
+    created: prepared.created,
+  });
+  const { usage, failure } = await consumeUpstream({
+    upstream: prepared.upstream,
+    controller: prepared.controller,
+    config: ctx.config,
+    logger: ctx.logger,
+    requestId,
+    translateOptions: prepared.translateOptions,
+    onResult: (result) => accumulator.push(result),
+  });
+  return { completion: accumulator.result(), usage, failure };
+}
 
+async function streamChat(prepared, ctx, requestId, onResult) {
+  return consumeUpstream({
+    upstream: prepared.upstream,
+    controller: prepared.controller,
+    config: ctx.config,
+    logger: ctx.logger,
+    requestId,
+    translateOptions: prepared.translateOptions,
+    onResult,
+  });
+}
+
+function streamFailure(failure, controller) {
+  const code = errorCodeOf(failure, controller);
+  const timeout = code === 'upstream_idle' || code === 'upstream_timeout';
+  return {
+    code,
+    timeout,
+    message: timeout ? 'The upstream stream went silent and was closed.' : 'The upstream stream failed.',
+    type: 'api_error',
+    errorCode: timeout ? 'upstream_idle_timeout' : 'upstream_stream_failed',
+  };
+}
+
+function writeSseHead(res, baseHeaders, req) {
   res.writeHead(200, {
     ...baseHeaders,
     'content-type': 'text/event-stream; charset=utf-8',
@@ -524,39 +572,212 @@ async function handleChat(req, res, ctx) {
     'x-accel-buffering': 'no',
   });
   res.flushHeaders?.();
-  req.socket?.setNoDelay?.(true);
+  req?.socket?.setNoDelay?.(true);
+}
 
-  const { usage, failure } = await consumeUpstream({
-    upstream,
-    controller,
-    config,
-    logger,
-    requestId,
-    translateOptions,
-    onResult: async ({ chunks }) => {
-      for (const chunk of chunks) await writeFrame(res, formatSse(chunk));
-    },
+async function writeNamedFrames(res, events) {
+  for (const event of events) await writeFrame(res, formatNamedSse(event));
+}
+
+function sendAnthropicError(res, status, spec, headers = {}) {
+  const type = status === 401
+    ? 'authentication_error'
+    : status === 429
+      ? 'rate_limit_error'
+      : status >= 500
+        ? 'api_error'
+        : 'invalid_request_error';
+  sendJson(res, status, { type: 'error', error: { type, message: spec.message } }, headers);
+}
+
+function compatFailure(res, error, corsHeaders, writeError = sendError) {
+  if (error instanceof CompatError) {
+    writeError(res, error.status, { message: error.message, type: 'invalid_request_error', code: error.code, param: error.param }, corsHeaders);
+    return true;
+  }
+  return false;
+}
+
+async function handleChat(req, res, ctx) {
+  const { logger, corsHeaders, requestId } = ctx;
+  const payload = await readJsonBody(req, res, ctx, corsHeaders);
+  if (!payload) return;
+
+  const prepared = await openChat({ payload, req, res, ctx, corsHeaders, requestId });
+  if (!prepared) return;
+
+  const wantsStream = payload.stream === true;
+  const wantsUsage = payload.stream_options?.include_usage === true;
+
+  if (!wantsStream) {
+    const { completion, failure } = await collectChat(prepared, ctx, requestId);
+    if (failure) {
+      const failed = streamFailure(failure, prepared.controller);
+      if (failed.code === 'client_closed') {
+        logger?.info?.('chat.client_closed', { req: requestId });
+        return;
+      }
+      sendError(res, failed.timeout ? 504 : 502, {
+        message: failed.timeout ? 'The upstream stream went silent.' : 'The upstream stream failed.',
+        type: 'api_error',
+        code: failed.errorCode,
+      }, prepared.baseHeaders);
+      return;
+    }
+    sendJson(res, 200, completion, prepared.baseHeaders);
+    logger?.info?.('chat.completed', { req: requestId, model: prepared.model.id, stream: false, upstream: prepared.upstreamStatus });
+    return;
+  }
+
+  writeSseHead(res, prepared.baseHeaders, req);
+  const { usage, failure } = await streamChat(prepared, ctx, requestId, async ({ chunks }) => {
+    for (const chunk of chunks) await writeFrame(res, formatSse(chunk));
   });
 
   if (failure) {
-    const code = errorCodeOf(failure, controller);
-    if (code !== 'client_closed') {
-      const timeout = code === 'upstream_idle' || code === 'upstream_timeout';
+    const failed = streamFailure(failure, prepared.controller);
+    if (failed.code !== 'client_closed') {
       const envelope = errorEnvelope({
-        message: timeout ? 'The upstream stream went silent and was closed.' : 'The upstream stream failed.',
+        message: failed.message,
         type: 'api_error',
-        code: timeout ? 'upstream_idle_timeout' : 'upstream_stream_failed',
+        code: failed.errorCode,
       });
       await writeFrame(res, formatSse(envelope));
-      logger?.warn?.('chat.stream_failed', { req: requestId, code: code ?? 'unknown' });
+      logger?.warn?.('chat.stream_failed', { req: requestId, code: failed.code ?? 'unknown' });
     }
   } else if (wantsUsage && usage) {
-    await writeFrame(res, formatSse(usageChunk({ id: responseId, model: model.id, created, usage })));
+    await writeFrame(res, formatSse(usageChunk({ id: prepared.responseId, model: prepared.model.id, created: prepared.created, usage })));
   }
 
   await writeFrame(res, 'data: [DONE]\n\n');
   if (!res.writableEnded) res.end();
-  logger?.info?.('chat.completed', { req: requestId, model: model.id, stream: true, upstream: upstreamStatus, usage: usage ? 'included' : 'none' });
+  logger?.info?.('chat.completed', { req: requestId, model: prepared.model.id, stream: true, upstream: prepared.upstreamStatus, usage: usage ? 'included' : 'none' });
+}
+
+async function handleResponses(req, res, ctx) {
+  const { logger, corsHeaders, requestId } = ctx;
+  const payload = await readJsonBody(req, res, ctx, corsHeaders);
+  if (!payload) return;
+
+  let chatPayload;
+  try {
+    chatPayload = responsesToChat(payload);
+  } catch (error) {
+    if (compatFailure(res, error, corsHeaders)) return;
+    throw error;
+  }
+
+  const prepared = await openChat({ payload: chatPayload, req, res, ctx, corsHeaders, requestId });
+  if (!prepared) return;
+
+  const id = `resp_${prepared.responseId.slice('chatcmpl-'.length)}`;
+  if (payload.stream !== true) {
+    const { completion, failure } = await collectChat(prepared, ctx, requestId);
+    if (failure) {
+      const failed = streamFailure(failure, prepared.controller);
+      if (failed.code === 'client_closed') return;
+      sendError(res, failed.timeout ? 504 : 502, {
+        message: failed.timeout ? 'The upstream stream went silent.' : 'The upstream stream failed.',
+        type: 'api_error',
+        code: failed.errorCode,
+      }, prepared.baseHeaders);
+      return;
+    }
+    sendJson(res, 200, completionToResponse(completion, {
+      id,
+      model: prepared.model.id,
+      createdAt: prepared.created,
+      request: payload,
+    }), prepared.baseHeaders);
+    logger?.info?.('responses.completed', { req: requestId, model: prepared.model.id, stream: false, upstream: prepared.upstreamStatus });
+    return;
+  }
+
+  writeSseHead(res, prepared.baseHeaders, req);
+  const writer = createResponsesStream({ id, model: prepared.model.id, createdAt: prepared.created, request: payload });
+  await writeNamedFrames(res, writer.start());
+  const { failure } = await streamChat(prepared, ctx, requestId, async (result) => {
+    await writeNamedFrames(res, writer.push(result));
+  });
+
+  if (failure) {
+    const failed = streamFailure(failure, prepared.controller);
+    if (failed.code !== 'client_closed') {
+      await writeNamedFrames(res, writer.fail(failed.message));
+      logger?.warn?.('responses.stream_failed', { req: requestId, code: failed.code ?? 'unknown' });
+    }
+  } else {
+    await writeNamedFrames(res, writer.close());
+  }
+  if (!res.writableEnded) res.end();
+  logger?.info?.('responses.completed', { req: requestId, model: prepared.model.id, stream: true, upstream: prepared.upstreamStatus });
+}
+
+async function handleAnthropic(req, res, ctx) {
+  const { logger, corsHeaders, requestId } = ctx;
+  const payload = await readJsonBody(req, res, ctx, corsHeaders, sendAnthropicError);
+  if (!payload) return;
+
+  let chatPayload;
+  try {
+    chatPayload = anthropicToChat(payload);
+  } catch (error) {
+    if (compatFailure(res, error, corsHeaders, sendAnthropicError)) return;
+    throw error;
+  }
+
+  const prepared = await openChat({
+    payload: chatPayload,
+    req,
+    res,
+    ctx,
+    corsHeaders,
+    requestId,
+    writeError: sendAnthropicError,
+  });
+  if (!prepared) return;
+
+  const id = `msg_${prepared.responseId.slice('chatcmpl-'.length)}`;
+  if (payload.stream !== true) {
+    const { completion, failure } = await collectChat(prepared, ctx, requestId);
+    if (failure) {
+      const failed = streamFailure(failure, prepared.controller);
+      if (failed.code === 'client_closed') return;
+      sendAnthropicError(res, failed.timeout ? 504 : 502, {
+        message: failed.timeout ? 'The upstream stream went silent.' : 'The upstream stream failed.',
+        type: 'api_error',
+        code: failed.errorCode,
+      }, prepared.baseHeaders);
+      return;
+    }
+    sendJson(res, 200, completionToMessage(completion, {
+      id,
+      model: prepared.model.id,
+      request: payload,
+      thinking: ctx.config.thinking !== 'off',
+    }), prepared.baseHeaders);
+    logger?.info?.('messages.completed', { req: requestId, model: prepared.model.id, stream: false, upstream: prepared.upstreamStatus });
+    return;
+  }
+
+  writeSseHead(res, prepared.baseHeaders, req);
+  const writer = createAnthropicStream({ id, model: prepared.model.id });
+  await writeNamedFrames(res, writer.start());
+  const { failure } = await streamChat(prepared, ctx, requestId, async (result) => {
+    await writeNamedFrames(res, writer.push(result));
+  });
+
+  if (failure) {
+    const failed = streamFailure(failure, prepared.controller);
+    if (failed.code !== 'client_closed') {
+      await writeNamedFrames(res, writer.fail(failed.message));
+      logger?.warn?.('messages.stream_failed', { req: requestId, code: failed.code ?? 'unknown' });
+    }
+  } else {
+    await writeNamedFrames(res, writer.close());
+  }
+  if (!res.writableEnded) res.end();
+  logger?.info?.('messages.completed', { req: requestId, model: prepared.model.id, stream: true, upstream: prepared.upstreamStatus });
 }
 
 async function handleStatus(res, ctx, corsHeaders) {
@@ -594,6 +815,17 @@ async function handleQuota(res, ctx, corsHeaders) {
   }
 }
 
+/**
+ * Accept the base URL with or without `/v1`: clients disagree about whose job
+ * the prefix is. `/healthz` stays unprefixed.
+ */
+function canonicalPath(pathname) {
+  let value = String(pathname || '/').replace(/\/+$/, '') || '/';
+  value = value.replace(/^\/v1\/v1(?=\/|$)/, '/v1');
+  if (value === '/healthz' || value === '/v1' || value.startsWith('/v1/')) return value;
+  return `/v1${value.startsWith('/') ? value : `/${value}`}`;
+}
+
 async function handleRequest(req, res, ctx) {
   const { config, logger, credentials } = ctx;
   const started = Date.now();
@@ -603,13 +835,14 @@ async function handleRequest(req, res, ctx) {
 
   const method = req.method ?? 'GET';
   const url = new URL(req.url ?? '/', 'http://placeholder');
-  const pathname = url.pathname;
+  const pathname = canonicalPath(url.pathname);
+  const routeError = pathname === '/v1/messages' ? sendAnthropicError : sendError;
   const state = ctx.state;
   const logLine = { req: requestId, method, path: pathname };
 
   try {
     if (!hostAllowed(req.headers.host, config, state)) {
-      sendError(res, 400, { message: 'The Host header is not allowed by this proxy.', type: 'invalid_request_error', code: 'invalid_host' });
+      routeError(res, 400, { message: 'The Host header is not allowed by this proxy.', type: 'invalid_request_error', code: 'invalid_host' });
       logger?.warn?.('request.rejected', { ...logLine, reason: 'host' });
       return;
     }
@@ -618,7 +851,7 @@ async function handleRequest(req, res, ctx) {
     let corsHeaders = {};
     if (typeof origin === 'string' && origin !== '') {
       if (!config.allowOrigins.includes(origin)) {
-        sendError(res, 403, { message: 'This Origin is not allowed by the proxy.', type: 'permission_error', code: 'origin_not_allowed' });
+        routeError(res, 403, { message: 'This Origin is not allowed by the proxy.', type: 'permission_error', code: 'origin_not_allowed' });
         logger?.warn?.('request.rejected', { ...logLine, reason: 'origin' });
         return;
       }
@@ -641,7 +874,7 @@ async function handleRequest(req, res, ctx) {
     }
 
     if (!isAuthorized(req, config)) {
-      sendError(res, 401, { message: 'Invalid proxy token.', type: 'invalid_request_error', code: 'invalid_api_key' }, corsHeaders);
+      routeError(res, 401, { message: 'Invalid proxy token.', type: 'invalid_request_error', code: 'invalid_api_key' }, corsHeaders);
       logger?.warn?.('request.rejected', { ...logLine, reason: 'token' });
       return;
     }
@@ -682,6 +915,24 @@ async function handleRequest(req, res, ctx) {
         return;
       }
       await handleChat(req, res, { ...ctx, requestId, corsHeaders });
+      return;
+    }
+
+    if (pathname === '/v1/responses') {
+      if (method !== 'POST') {
+        methodNotAllowed(res, ['POST'], corsHeaders);
+        return;
+      }
+      await handleResponses(req, res, { ...ctx, requestId, corsHeaders });
+      return;
+    }
+
+    if (pathname === '/v1/messages') {
+      if (method !== 'POST') {
+        methodNotAllowed(res, ['POST'], corsHeaders, sendAnthropicError);
+        return;
+      }
+      await handleAnthropic(req, res, { ...ctx, requestId, corsHeaders });
       return;
     }
 

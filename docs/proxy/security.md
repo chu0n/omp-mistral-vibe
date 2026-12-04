@@ -13,7 +13,7 @@ implementation; the billing and credential evidence behind the claims is in
 | Static Vibe key, when used | Environment, key file, or process memory | Same authority as the token pair |
 | Organization and workspace ids | Credential file, tenant file, request headers | Identify the billed tenant |
 | Conversation content | Process memory and the upstream request | Prompts and answers may be sensitive |
-| Client bearer token | Process memory | Grants use of the proxy, not of the account directly |
+| Client token | Process memory | Grants use of the proxy, not of the account directly |
 
 ## Trust boundaries
 
@@ -64,7 +64,7 @@ than the seat. `test/config.test.mjs` pins the rule.
 | Setting | Behaviour |
 |---|---|
 | `--token` unset, loopback bind | Any client that can reach the port may use the credential; the startup banner warns |
-| `--token` set | `Authorization: Bearer <token>` is required on every route except `/healthz` and `OPTIONS` |
+| `--token` set | The token is required on every route except `/healthz` and `OPTIONS`; accepted as `Authorization: Bearer`, `x-api-key`, or `api-key` |
 | Non-loopback bind | Refused at startup unless `--token` is set or `--allow-anonymous` is passed |
 | Comparison | SHA-256 digests compared with `timingSafeEqual`, plus a length check |
 | Failure | `401` with `invalid_api_key`; the supplied value is never logged |
@@ -100,14 +100,16 @@ A request that carries `Origin` must match an `--allow-origin` value exactly.
 The value is normalized to an origin, so a path or query cannot widen it. There
 is no wildcard. An allowed origin receives its own value in
 `access-control-allow-origin`, a `Vary: origin`, and the methods `GET`, `POST`,
-and `OPTIONS`; any other origin receives `403` and no CORS headers. `OPTIONS`
-is answered before the client token check, because a browser preflight cannot
-carry an `Authorization` header.
+and `OPTIONS`; the allowlist includes `authorization`, `content-type`,
+`x-api-key`, `api-key`, and the Anthropic and OpenAI beta headers. Any other
+origin receives `403` and no CORS headers. `OPTIONS` is answered before the
+client token check, because a browser preflight cannot carry an
+`Authorization` header.
 
 ### Body handling
 
 The body limit defaults to 32 MiB and is checked while reading, not after
-buffering. A body above it answers `413` and closes the connection. A chat
+buffering. A body above it answers `413` and closes the connection. Every model
 request must declare `application/json`; anything else is `415`.
 
 ### Request identity

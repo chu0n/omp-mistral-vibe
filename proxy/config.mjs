@@ -278,7 +278,7 @@ export function resolveConfig(options = {}, { env = process.env, platform = proc
 }
 
 export function helpText() {
-  return `mistral-vibe-proxy ${VERSION} — OpenAI-compatible proxy for a Mistral Vibe seat
+  return `mistral-vibe-proxy ${VERSION} — Chat, Responses and Anthropic proxy for a Mistral Vibe seat
 
 Usage
   mistral-vibe-proxy [serve] [flags]     start the proxy (default command)
@@ -291,7 +291,7 @@ Usage
 Server flags
   --host <host>               bind address (default ${DEFAULT_HOST}; keep it on loopback)
   --port <port>               bind port (default ${DEFAULT_PORT}; 0 picks a free port)
-  --token <token>             require this client bearer token; mandatory off loopback
+  --token <token>             require this client token (Bearer, x-api-key, api-key)
   --allow-anonymous           permit a non-loopback bind without a token
   --allow-origin <origin>     allow this browser Origin (repeatable; no wildcard)
   --public-host <host:port>   extra Host header to accept (repeatable)

@@ -1,0 +1,240 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  anthropicToChat,
+  completionToMessage,
+  completionToResponse,
+  createAnthropicStream,
+  createResponsesStream,
+  responsesToChat,
+} from '../compat.mjs';
+
+const completion = {
+  id: 'chatcmpl-1',
+  object: 'chat.completion',
+  created: 1_700_000_000,
+  model: 'mistral-large-4-0',
+  choices: [{
+    index: 0,
+    message: { role: 'assistant', content: 'Hello', reasoning_content: 'Think' },
+    finish_reason: 'stop',
+  }],
+  usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+};
+
+function ssePayloads(text) {
+  return text
+    .split('\n\n')
+    .map((frame) => frame.split('\n').find((line) => line.startsWith('data: ')))
+    .filter(Boolean)
+    .map((line) => JSON.parse(line.slice(6)));
+}
+
+test('Responses input, tools and reasoning become one Chat request', () => {
+  const chat = responsesToChat({
+    model: 'mistral-large-4-0',
+    instructions: 'be brief',
+    input: [{ role: 'user', content: [{ type: 'input_text', text: 'hi' }] }],
+    max_output_tokens: 100,
+    reasoning: { effort: 'low' },
+    tools: [{
+      type: 'function',
+      name: 'lookup',
+      description: 'find a row',
+      parameters: { type: 'object', properties: { id: { type: 'string' } } },
+    }],
+    tool_choice: { type: 'function', name: 'lookup' },
+  });
+
+  assert.equal(chat.model, 'mistral-large-4-0');
+  assert.deepEqual(chat.messages[0], { role: 'system', content: 'be brief' });
+  assert.deepEqual(chat.messages[1], { role: 'user', content: 'hi' });
+  assert.equal(chat.max_tokens, 100);
+  assert.equal(chat.reasoning_effort, 'low');
+  assert.equal(chat.tools[0].function.name, 'lookup');
+  assert.deepEqual(chat.tool_choice, { type: 'function', function: { name: 'lookup' } });
+});
+
+test('Responses function calls merge and tool output becomes a tool message', () => {
+  const chat = responsesToChat({
+    model: 'mistral-large-4-0',
+    input: [
+      { type: 'function_call', call_id: 'call_1', name: 'lookup', arguments: '{"id":1}' },
+      { type: 'function_call', call_id: 'call_2', name: 'lookup', arguments: '{"id":2}' },
+      { type: 'function_call_output', call_id: 'call_1', output: 'one' },
+    ],
+  });
+
+  assert.equal(chat.messages.length, 2);
+  assert.equal(chat.messages[0].role, 'assistant');
+  assert.equal(chat.messages[0].tool_calls.length, 2);
+  assert.deepEqual(chat.messages[1], { role: 'tool', tool_call_id: 'call_1', content: 'one' });
+});
+
+test('Responses rejects stateful references instead of silently losing context', () => {
+  assert.throws(
+    () => responsesToChat({ model: 'mistral-large-4-0', input: 'hi', previous_response_id: 'resp_1' }),
+    /server-side state/,
+  );
+});
+
+test('a Chat completion becomes a Responses object with output_text and usage', () => {
+  const response = completionToResponse(completion, {
+    id: 'resp_1',
+    model: 'mistral-large-4-0',
+    createdAt: 1_700_000_000,
+    request: { input: 'hi' },
+  });
+
+  assert.equal(response.object, 'response');
+  assert.equal(response.status, 'completed');
+  assert.equal(response.output_text, 'Hello');
+  assert.deepEqual(response.output.map((item) => item.type), ['reasoning', 'message']);
+  assert.equal(response.usage.input_tokens, 3);
+  assert.equal(response.usage.output_tokens, 2);
+});
+
+test('the Responses stream emits text and a completed response', () => {
+  const writer = createResponsesStream({
+    id: 'resp_1',
+    model: 'mistral-large-4-0',
+    createdAt: 1_700_000_000,
+    request: { input: 'hi' },
+  });
+  const events = [...writer.start()];
+  events.push(...writer.push({
+    chunks: [{ choices: [{ index: 0, delta: { content: 'Hello' }, finish_reason: null }] }],
+    usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+  }));
+  events.push(...writer.push({ chunks: [{ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }] }));
+  events.push(...writer.close());
+
+  const types = events.map((event) => event.type);
+  assert.deepEqual(types.slice(0, 2), ['response.created', 'response.in_progress']);
+  assert.equal(types.includes('response.output_text.delta'), true);
+  assert.equal(types.at(-1), 'response.completed');
+  const completed = events.at(-1).data.response;
+  assert.equal(completed.output_text, 'Hello');
+  assert.equal(completed.usage.total_tokens, 5);
+});
+
+test('a streamed Responses function call reports arguments and one completed item', () => {
+  const writer = createResponsesStream({
+    id: 'resp_1',
+    model: 'mistral-large-4-0',
+    createdAt: 1_700_000_000,
+    request: { input: 'hi' },
+  });
+  writer.start();
+  const events = writer.push({
+    chunks: [{
+      choices: [{
+        index: 0,
+        delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'lookup', arguments: '{"id":1}' } }] },
+        finish_reason: 'tool_calls',
+      }],
+    }],
+  });
+  events.push(...writer.close());
+
+  const types = events.map((event) => event.type);
+  assert.equal(types.includes('response.output_item.added'), true);
+  assert.equal(types.includes('response.function_call_arguments.delta'), true);
+  assert.equal(types.includes('response.function_call_arguments.done'), true);
+  assert.equal(types.includes('response.output_item.done'), true);
+  assert.equal(events.at(-1).data.response.output[0].type, 'function_call');
+});
+
+test('Anthropic messages, images, tool use and tool results become Chat messages', () => {
+  const chat = anthropicToChat({
+    model: 'mistral-large-4-0',
+    max_tokens: 100,
+    system: 'be brief',
+    thinking: { type: 'enabled', budget_tokens: 4096 },
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'hi' },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'abc' } },
+        ],
+      },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'sure' },
+          { type: 'tool_use', id: 'toolu_1', name: 'lookup', input: { id: 1 } },
+        ],
+      },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'one' }] },
+    ],
+    tools: [{ name: 'lookup', description: 'find a row', input_schema: { type: 'object' } }],
+    tool_choice: { type: 'tool', name: 'lookup' },
+  });
+
+  assert.deepEqual(chat.messages[0], { role: 'system', content: 'be brief' });
+  assert.equal(chat.messages[1].content[1].type, 'image_url');
+  assert.match(chat.messages[1].content[1].image_url.url, /^data:image\/png;base64,abc$/);
+  assert.equal(chat.messages[2].tool_calls[0].id, 'toolu_1');
+  assert.deepEqual(chat.messages[3], { role: 'tool', tool_call_id: 'toolu_1', content: 'one' });
+  assert.equal(chat.reasoning_effort, 'medium');
+  assert.deepEqual(chat.tool_choice, { type: 'function', function: { name: 'lookup' } });
+});
+
+test('a Chat completion becomes an Anthropic message with text and usage', () => {
+  const message = completionToMessage(completion, { id: 'msg_1', model: 'mistral-large-4-0' });
+
+  assert.equal(message.type, 'message');
+  assert.equal(message.role, 'assistant');
+  assert.equal(message.content[0].type, 'thinking');
+  assert.equal(message.content[1].text, 'Hello');
+  assert.equal(message.stop_reason, 'end_turn');
+  assert.equal(message.usage.input_tokens, 3);
+  assert.equal(message.usage.output_tokens, 2);
+});
+
+test('the Anthropic stream emits message, text and stop events', () => {
+  const writer = createAnthropicStream({ id: 'msg_1', model: 'mistral-large-4-0' });
+  const events = [...writer.start()];
+  events.push(...writer.push({
+    chunks: [{ choices: [{ index: 0, delta: { content: 'Hello' }, finish_reason: 'stop' }] }],
+    usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+  }));
+  events.push(...writer.close());
+
+  const types = events.map((event) => event.type);
+  assert.equal(types[0], 'message_start');
+  assert.equal(types.includes('content_block_start'), true);
+  assert.equal(types.includes('content_block_delta'), true);
+  assert.equal(types.at(-1), 'message_stop');
+  const delta = events.find((event) => event.type === 'content_block_delta');
+  assert.deepEqual(delta.data.delta, { type: 'text_delta', text: 'Hello' });
+});
+
+test('Anthropic streamed tool input is accumulated into one tool_use block', () => {
+  const writer = createAnthropicStream({ id: 'msg_1', model: 'mistral-large-4-0' });
+  writer.start();
+  const events = writer.push({
+    chunks: [{
+      choices: [{
+        index: 0,
+        delta: { tool_calls: [{ index: 0, id: 'toolu_1', function: { name: 'lookup', arguments: '{"id":1}' } }] },
+        finish_reason: 'tool_calls',
+      }],
+    }],
+  });
+  events.push(...writer.close());
+
+  const start = events.find((event) => event.type === 'content_block_start');
+  assert.equal(start.data.content_block.type, 'tool_use');
+  const delta = events.find((event) => event.type === 'content_block_delta');
+  assert.equal(delta.data.delta.type, 'input_json_delta');
+});
+
+// Keep the parser helper used above honest about named SSE frames.
+test('named SSE frames carry both event and data lines', async () => {
+  const { formatNamedSse } = await import('../compat.mjs');
+  const frame = formatNamedSse({ type: 'message_start', data: { type: 'message_start' } });
+  assert.equal(frame.startsWith('event: message_start\ndata: '), true);
+  assert.equal(ssePayloads(frame).length, 1);
+});
