@@ -131,6 +131,7 @@ test("login keeps the id token as the API key and caches the tenant", async () =
   }) as unknown as typeof fetch;
 
   const credentials = await loginPlan({
+    onPrompt: async () => "yes",
     onDeviceCode: (info) => device.push(info),
     onAuth: (info) => auth.push(info),
   });
@@ -191,9 +192,12 @@ test("API-key login keeps the pasted Vibe key and reads the meters without a ten
   }) as unknown as typeof fetch;
 
   const progress: string[] = [];
+  const prompts: Array<{ message: string; placeholder?: string; riskAcknowledgement?: boolean }> = [];
   const credentials = await loginPlan(
     {
       onPrompt: async (prompt) => {
+        prompts.push(prompt);
+        if (prompt.riskAcknowledgement) return "yes";
         expect(prompt.message).toBe(LOGIN_TEXT.pasteKey);
         expect(prompt.secret).toBe(true);
         return "  vibe-key-1234567890  ";
@@ -202,6 +206,13 @@ test("API-key login keeps the pasted Vibe key and reads the meters without a ten
     },
     "api_key",
   );
+  expect(prompts[0]).toMatchObject({
+    placeholder: "yes",
+    riskAcknowledgement: true,
+  });
+  expect(prompts[0].message).toContain("use at your own risk");
+  expect(prompts[0].message).toContain("https://legal.mistral.ai/terms");
+  expect(prompts[0].message).toContain('Type "yes"');
 
   expect(credentials).toEqual({
     access: "vibe-key-1234567890",
@@ -251,12 +262,48 @@ test("an empty API key is rejected before any request", async () => {
   await expect(
     loginPlan(
       {
-        onPrompt: async () => "   ",
+        onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "   "),
       },
       "api_key",
     ),
   ).rejects.toThrow("Vibe API key is required");
   expect(calls).toBe(0);
+});
+
+test("risk acknowledgement gates both methods before any network or browser action", async () => {
+  let calls = 0;
+  let auth = 0;
+  let device = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return json({});
+  }) as unknown as typeof fetch;
+
+  const callbacks = (answer: string) => ({
+    onPrompt: async () => answer,
+    onAuth: () => {
+      auth += 1;
+    },
+    onDeviceCode: () => {
+      device += 1;
+    },
+  });
+
+  await expect(loginPlan(callbacks("no"), "browser")).rejects.toThrow(
+    "risk not accepted",
+  );
+  await expect(loginPlan(callbacks(""), "api_key")).rejects.toThrow(
+    "risk not accepted",
+  );
+  expect(calls).toBe(0);
+  expect(auth).toBe(0);
+  expect(device).toBe(0);
+});
+
+test("a host without a prompt cannot accept the risk", async () => {
+  await expect(loginPlan({}, "browser")).rejects.toThrow(
+    "needs an interactive host",
+  );
 });
 
 test("workspace choice honors the CLI's own env override", async () => {
@@ -270,7 +317,7 @@ test("workspace choice honors the CLI's own env override", async () => {
     ],
   }) as unknown as typeof fetch;
 
-  const credentials = await loginPlan();
+  const credentials = await loginPlan({ onPrompt: async () => "yes" });
 
   expect(credentials.tenant).toEqual({ organizationId: "org-2", workspaceId: "ws-2" });
 });
@@ -537,7 +584,7 @@ test("login falls back to onAuth when the host has no device-code callback", asy
       token_type: "Bearer",
     }),
   }) as unknown as typeof fetch;
-  await loginPlan({ onAuth: (info) => auth.push(info) });
+  await loginPlan({ onPrompt: async () => " YES ", onAuth: (info) => auth.push(info) });
   expect(auth[0]).toEqual({
     url: "https://auth.mistral.ai/device/verify",
     instructions: "Enter code: ABCD-1234",
@@ -561,7 +608,7 @@ test("the display verb persists the chosen mode", async () => {
   expect(await handler!("display nope", ctx)).toContain("Unknown display argument");
 });
 
-test("mini bar shows one block and compact money", async () => {
+test("mini bar shows a battery cell and compact money", async () => {
   writeFileSync(process.env.MISTRAL_VIBE_QUOTA!, JSON.stringify({
     usedPercent: 9.05,
     budget: 150,
@@ -590,7 +637,53 @@ test("mini bar shows one block and compact money", async () => {
     setInterval: () => 1,
     clearTimer: () => {},
   });
-  expect(status).toBe("● 🦊 Mistral Vibe: █ 9% $14/$150");
+  expect(status).toBe("● 🦊 Mistral Vibe: ▁ 9% $14/$150");
+});
+
+test("battery fills from the bottom on the status track", async () => {
+  writeFileSync(process.env.MISTRAL_VIBE_QUOTA!, JSON.stringify({
+    usedPercent: 50,
+    budget: 150,
+    currency: "USD",
+    resetAt: "2027-01-01T00:00:00Z",
+    payg: false,
+    fetchedAt: Date.now(),
+  }));
+  writeFileSync(process.env.MISTRAL_VIBE_UI!, JSON.stringify({ mode: "bar" }));
+  process.env.MISTRAL_VIBE_BAR = "mini";
+  const hooks: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+  let status: string | undefined;
+  const colors: string[] = [];
+  const plugin = (await import("../extensions/index.js")).default;
+  plugin({
+    registerProvider: () => {},
+    on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      hooks[name] = handler;
+    },
+    registerCommand: () => {},
+    getThinkingLevel: () => "high",
+  } as never);
+  await hooks.session_start({}, {
+    hasUI: true,
+    ui: {
+      setStatus: (_key: string, text: string | undefined) => { status = text; },
+      theme: {
+        fg: (color: string, text: string) => {
+          colors.push(`fg:${color}`);
+          return text;
+        },
+        bg: (color: string, text: string) => {
+          colors.push(`bg:${color}`);
+          return text;
+        },
+      },
+    },
+    setInterval: () => 1,
+    clearTimer: () => {},
+  });
+  expect(status).toBe("● 🦊 Mistral Vibe: ▄ 50% $75/$150");
+  expect(colors).toContain("fg:accent");
+  expect(colors).toContain("bg:statusLineBg");
 });
 
 test("display off clears the status row", async () => {

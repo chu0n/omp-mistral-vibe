@@ -116,11 +116,20 @@ Bar form, ten cells: accent `█▏▎▍▌▋▊▉` for used, muted `░` for
 ● 🦊 Mistral Vibe: █▏░░░░░░░░ <percent>% [· ctx <tokens>/<window>]
 ```
 
-Under 80 columns it collapses to one accent block plus compact money totals:
+Under 80 columns it collapses to Vibe's compact battery cell plus compact money
+totals:
 
 ```
+● 🦊 Mistral Vibe: ▁ <percent>% <$used>/$<budget>
+● 🦊 Mistral Vibe: ▄ <percent>% <$used>/$<budget>
 ● 🦊 Mistral Vibe: █ <percent>% <$used>/$<budget>
 ```
+
+The glyph fills from the bottom with `▁▂▃▄▅▆▇█`, rounded but never empty above
+0% and never full before 100%, as Vibe's `level()` gauge does. The unfilled top
+is painted with OMP's `statusLineBg`, so it reads as the dimmed remainder of a
+battery. The fill is accent below 75%, warning from 75%, and error from 90%;
+`PAYG` accounts stay accent because usage past 100% is billed instead of paused.
 
 Set `MISTRAL_VIBE_BAR=full|mini` to override the width choice. `display off`
 clears the row. `●` is the "fresh" indicator (accent, under 30 minutes); it

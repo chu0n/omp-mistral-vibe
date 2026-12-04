@@ -81,6 +81,20 @@ upstream fix is for the custom-provider mapping in `getOAuthProviders()` to copy
 field is ignored. The terminal `omp login` readline path does not mask
 (`login-dialog.tsx`, `oauth-terminal.ts`).
 
+### Risk acknowledgement
+
+OMP has a native risk gate, but it is catalogue-only: a built-in provider's
+`loginWarning` string adds `(at your own risk)` to its name and makes
+`OAuthController.login()` ask `⚠ <name>: use at your own risk` with
+`placeholder: "yes"` and `riskAcknowledgement: true` before calling the
+provider's `login()` (O-26). An extension provider lives in the custom registry,
+and `loginRiskWarning()` returns `undefined` for it, so the plugin sends the
+same prompt itself from the shared `loginPlan()` path. The flag matters beyond
+styling: OMP's RPC login path rejects a prompt before `onAuth` unless
+`riskAcknowledgement` is true, and it still rejects `secret` prompts there
+(`packages/coding-agent/src/rpc`). Nothing is opened or fetched before the
+answer is `yes`; any other answer throws and stores no credential.
+
 `registerProvider` projects each model through an internal allowlist, so
 **keys outside the projection are dropped silently** (O-1). There is no
 warning, no event, and no registration error: a misspelled key or a key copied
@@ -261,7 +275,8 @@ windows and ladders, and a seat-catalogue change is a code change (M-1, Q-4).
 | `ctx.hasUI` | `boolean` | Chooses between a UI notification and a returned string. |
 | `ctx.ui.notify(message, type?)` | `void` | One-shot command output. |
 | `ctx.ui.setStatus(key, text)` | `void` | Persistent status row; the meter or bar line uses it (O-18). |
-| `ctx.ui.theme.fg(color, text)` | `string` | Theme colors for the status line; guarded because RPC has no theme (O-22). |
+| `ctx.ui.theme.fg(color, text)` | `string` | Theme foreground for the status line; guarded because RPC has no theme (O-22). |
+| `ctx.ui.theme.bg(color, text)` | `string` | Theme background; the compact battery paints its empty top with `statusLineBg`. |
 | `ctx.getContextUsage()` | `{ tokens, contextWindow, percent } \| undefined` | Live context estimate for the bar form (O-22). |
 | `ctx.ui.setWidget(...)` | — | Persistent widget; available, not used (O-18). |
 | `ctx.setInterval(callback, ms)` | timer handle | Timer owned by the session and cleared with it (O-18). |

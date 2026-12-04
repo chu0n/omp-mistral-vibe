@@ -131,6 +131,38 @@ browser (Recommended)** and **Mistral Vibe — Use an API key** at the end. OMP'
 non-enumerable getter keyed to the two ids. The alias stores into
 `mistral-vibe`, so both methods feed the same models and credential.
 
+### The account-risk gate
+
+Both methods ask for an explicit acknowledgement before they do anything. OMP
+renders it in the modal login sheet, so it is a bordered box before any browser
+or key screen. The prompt names the risk, carries the Mistral terms and the Vibe
+source links, and accepts only `yes`:
+
+```text
+⚠ Mistral Vibe: use at your own risk
+
+Mistral Vibe is a personal coding seat for the official client, not a
+general-purpose API plan. This plugin reuses your Vibe sign-in from another
+harness, so Mistral may treat the traffic as unexpected: the account can be
+limited, suspended, or closed, and usage still counts against your Vibe plan.
+
+Mistral terms: https://legal.mistral.ai/terms
+Vibe source and docs: https://github.com/mistralai/mistral-vibe
+
+You accept the risk for this account and anything it incurs.
+Type "yes" to accept the risk and continue
+e.g., yes
+>
+```
+
+Until the answer is `yes`, the plugin opens no browser, requests no device code,
+and sends no API request. A blank answer, `no`, or Escape ends the sign-in with
+`Mistral Vibe sign-in cancelled: risk not accepted`; no credential is stored.
+The prompt is sent with `riskAcknowledgement: true`, so OMP's RPC login path
+allows this one non-secret prompt before `onAuth` and still refuses secret
+input there (O-26). OMP's catalogue-level `loginWarning` cannot be set by an
+extension provider, so the plugin sends the same prompt shape itself.
+
 The browser method currently signs in to **Mistral AI** only. The official
 wizard's **Other** branch (a Mistral-compatible deployment on another domain) is
 deferred because OMP fixes a provider's `baseUrl` when it registers; changing it
@@ -187,6 +219,7 @@ Waiting for browser authorization (code: <user code>)…
 
 | Result | Message | Meaning |
 |---|---|---|
+| Risk not accepted | `Mistral Vibe sign-in cancelled: risk not accepted` | Nothing was opened or sent; run `/login` and type `yes` |
 | Approved | The prompt closes; the credential is stored | Continue to the first turn |
 | Not approved in time | `Vibe plan sign-in timeout: device approval did not finish in time` | Run `/login` again |
 | Rejected or failed | `Vibe plan sign-in failed: <detail>` | The detail is the OAuth error, for example a denied approval |
@@ -272,7 +305,7 @@ and clears when the session shuts down (O-18, O-22). Two forms, switched with
 ```
 ● 🦊 Mistral Vibe: <percent>% ($<used>/$<budget>)
 ● 🦊 Mistral Vibe: █▏░░░░░░░░ <percent>% [· ctx <tokens>/<window>]
-● 🦊 Mistral Vibe: █ <percent>% <$used>/$<budget>   (narrow terminal)
+● 🦊 Mistral Vibe: ▄ <percent>% <$used>/$<budget>   (narrow terminal)
 ```
 
 `●` is accent while the meters are under 30 minutes old and `○` dim afterwards.

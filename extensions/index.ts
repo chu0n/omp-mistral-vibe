@@ -35,7 +35,10 @@ function sessionIdOf(ctx: { sessionManager?: { getSessionId?: () => string } }):
 interface StatusUi {
   setStatus?: (key: string, text: string | undefined) => void;
   notify?: (message: string, type?: "info" | "warning" | "error") => void;
-  theme?: { fg?: (color: string, text: string) => string };
+  theme?: {
+    fg?: (color: string, text: string) => string;
+    bg?: (color: string, text: string) => string;
+  };
 }
 
 interface ContextUsageLike {
@@ -121,7 +124,7 @@ export default function (pi: ExtensionAPI): void {
       ];
       const display = [
         { value: "display text", label: "text", description: "Percent and money" },
-        { value: "display bar", label: "bar", description: "Progress bar, one block when narrow" },
+        { value: "display bar", label: "bar", description: "Progress bar, battery cell when narrow" },
         { value: "display off", label: "off", description: "Hide the status row" },
         { value: "display ctx", label: "ctx", description: "Context fraction: on | off" },
       ];
@@ -277,6 +280,8 @@ const BAR_ENV = "MISTRAL_VIBE_BAR";
 /** The fox is Mistral's mark; override with any glyph for a monochrome setup. */
 const DEFAULT_ICON = "🦊";
 const SUB_BLOCKS = " ▏▎▍▌▋▊▉█";
+/** Vibe's compact gauge: one cell filled from the bottom, empty only at 0%. */
+const BATTERY_LEVELS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"] as const;
 const BAR_CELLS = 10;
 
 interface DisplayPrefs {
@@ -328,7 +333,7 @@ function saveDisplayPrefs(patch: Partial<DisplayPrefs>): void {
 `, { mode: 0o600 });
 }
 
-/** Full bar below this width; Vibe collapses to one block on narrow terminals. */
+/** Full bar below this width; Vibe collapses to one battery cell on narrow terminals. */
 function barStyle(): "full" | "mini" {
   const pinned = process.env[BAR_ENV];
   if (pinned === "full" || pinned === "mini") return pinned;
@@ -350,10 +355,33 @@ function fg(ctx: StatusContext, color: string, text: string): string {
   }
 }
 
-/** Ten accent blocks over muted unused cells; one block on a narrow terminal. */
-function usageBar(percent: number, ctx: StatusContext): string {
+/** Paints the battery's unfilled top as the status-line track. */
+function bg(ctx: StatusContext, color: string, text: string): string {
+  try {
+    return ctx.ui?.theme?.bg?.(color, text) ?? text;
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * One cell that fills from the bottom, Vibe's compact form. The upper part is
+ * the dim status background, so the glyph reads as a battery, not a full block.
+ */
+function battery(percent: number, ctx: StatusContext, payg: boolean): string {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const rounded = Math.round((clamped / 100) * BATTERY_LEVELS.length);
+  const step =
+    clamped >= 100 ? BATTERY_LEVELS.length : clamped > 0 ? Math.min(7, Math.max(1, rounded)) : 0;
+  const glyph = step === 0 ? " " : BATTERY_LEVELS[step - 1];
+  const color = payg || clamped < 75 ? "accent" : clamped < 90 ? "warning" : "error";
+  return bg(ctx, "statusLineBg", fg(ctx, color, glyph));
+}
+
+/** Ten accent blocks over muted unused cells; one battery cell when narrow. */
+function usageBar(percent: number, ctx: StatusContext, payg = false): string {
   if (barStyle() === "mini") {
-    return fg(ctx, "accent", percent > 0 ? "█" : fg(ctx, "muted", "░"));
+    return battery(percent, ctx, payg);
   }
   const clamped = Math.max(0, Math.min(100, percent));
   const eighths = Math.round((clamped / 100) * BAR_CELLS * 8);
@@ -416,7 +444,7 @@ function quotaStatus(quota: PlanQuota, ctx: StatusContext): string {
     const money =
       barStyle() === "mini" ? ` ${compactMoney(quota, used)}/${compactMoney(quota, quota.budget)}` : "";
     const suffix = prefs.context ? contextSuffix(ctx) : "";
-    return `${dot} ${icon} ${label}${usageBar(quota.usedPercent, ctx)} ${percent}%${money}${suffix}`;
+    return `${dot} ${icon} ${label}${usageBar(quota.usedPercent, ctx, quota.payg)} ${percent}%${money}${suffix}`;
   }
   const format = quotaFormatter(quota);
   const used = (quota.budget * quota.usedPercent) / 100;

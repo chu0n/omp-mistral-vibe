@@ -111,6 +111,15 @@ shows the two methods in the official Vibe CLI words:
 | **Launch browser** (Recommended) | Sign in to Mistral AI Studio and finish setup automatically. | Runs the Vibe account's device-code flow; approve the short code in the browser. |
 | **Use an API key** | Already have a key? Paste it manually instead. | Accepts a Vibe key from Code › Vibe CLI and stores it as a long-lived credential. |
 
+Both methods stop at an account-risk gate first: the plugin explains that the
+Vibe seat belongs to the official client, that another harness may be treated
+as unexpected traffic, and that the account can be limited or closed. It links
+[Mistral's terms](https://legal.mistral.ai/terms) and the
+[Vibe repository](https://github.com/mistralai/mistral-vibe), then accepts only
+`yes`. No browser, device code, or API request starts before that answer, and no
+credential is stored after a refusal. OMP's native `loginWarning` exists only
+for catalogue providers, so the plugin sends the same prompt itself (O-26).
+
 OMP's custom OAuth rows do not carry `loginGroup`, which is why the plugin adds
 a non-enumerable getter keyed only to the two Vibe ids. The picker sees one
 group; every other provider still reads `undefined`. It also shortens the nested
@@ -240,13 +249,14 @@ forms, switched with `/mistral-vibe display text|bar`:
 ```
 ● 🦊 Mistral Vibe: <percent>% ($<used>/$<budget>)
 ● 🦊 Mistral Vibe: █▏░░░░░░░░ <percent>% [· ctx <tokens>/<window>]
-● 🦊 Mistral Vibe: █ <percent>% <$used>/$<budget>   (narrow terminal)
+● 🦊 Mistral Vibe: ▄ <percent>% <$used>/$<budget>   (narrow terminal)
 ```
 
 The filled circle means the meters are under 30 minutes old; it becomes `○`
-after that. The bar is ten cells: accent `█▏▎▍▌▋▊▉` for used, muted `░` for unused. Under
-80 columns it collapses to one block plus the compact money totals, matching
-Vibe. The `ctx` suffix is opt-in and comes from `ctx.getContextUsage()`. It
+after that. The bar is ten cells: accent `█▏▎▍▌▋▊▉` for used, muted `░` for
+unused. Under 80 columns it collapses to Vibe's battery cell plus the compact
+money totals: `▁▂▃▄▅▆▇█`, filled from the bottom with OMP's `statusLineBg` as the
+dim remainder. The `ctx` suffix is opt-in and comes from `ctx.getContextUsage()`. It
 repaints at session start, after every turn, and every ten minutes (O-18,
 O-22). `/mistral-vibe` also completes its verbs and display modes in the TUI.
 

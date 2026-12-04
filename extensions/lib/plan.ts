@@ -59,6 +59,27 @@ export interface PlanCredentials {
 }
 
 const KEY_URL = "https://chat.mistral.ai/code/extensions?focus=key";
+const TERMS_URL = "https://legal.mistral.ai/terms";
+const VIBE_URL = "https://github.com/mistralai/mistral-vibe";
+
+/**
+ * The gate every sign-in method passes first. OMP's own `loginWarning` lives
+ * in its provider catalogue and cannot be set by an extension provider, so the
+ * same prompt shape is sent here: a warning, the relevant links, and a typed
+ * `yes` before any browser or network action.
+ */
+export const RISK_ACCEPT = "yes";
+export const RISK_WARNING = [
+  "⚠ Mistral Vibe: use at your own risk",
+  "",
+  "Mistral Vibe is a personal coding seat for the official client, not a general-purpose API plan. This plugin reuses your Vibe sign-in from another harness, so Mistral may treat the traffic as unexpected: the account can be limited, suspended, or closed, and usage still counts against your Vibe plan.",
+  "",
+  `Mistral terms: ${TERMS_URL}`,
+  `Vibe source and docs: ${VIBE_URL}`,
+  "",
+  "You accept the risk for this account and anything it incurs.",
+  'Type "yes" to accept the risk and continue',
+].join("\n");
 
 /** The two methods the official setup wizard offers, in its own words. */
 export const LOGIN_TEXT = {
@@ -109,6 +130,8 @@ export interface PlanLoginCallbacks {
     message: string;
     placeholder?: string;
     secret?: boolean;
+    /** Tells OMP's RPC login path this prompt is the risk gate, not secret input. */
+    riskAcknowledgement?: boolean;
   }): Promise<string>;
   onProgress?(message: string): void;
   signal?: AbortSignal;
@@ -144,9 +167,27 @@ export async function loginPlan(
   method: "browser" | "api_key" = "browser",
   doFetch: typeof fetch = fetch,
 ): Promise<PlanCredentials> {
+  await acceptRisk(callbacks);
   return method === "api_key"
     ? loginWithApiKey(callbacks, doFetch)
     : loginWithDeviceCode(callbacks, doFetch);
+}
+
+/** No link is opened and no request is sent until the account holder types yes. */
+async function acceptRisk(callbacks: PlanLoginCallbacks): Promise<void> {
+  if (typeof callbacks.onPrompt !== "function") {
+    throw new Error(
+      "Mistral Vibe sign-in needs an interactive host to confirm the account risk",
+    );
+  }
+  const answer = await callbacks.onPrompt({
+    message: RISK_WARNING,
+    placeholder: RISK_ACCEPT,
+    riskAcknowledgement: true,
+  });
+  if (typeof answer !== "string" || answer.trim().toLowerCase() !== RISK_ACCEPT) {
+    throw new Error("Mistral Vibe sign-in cancelled: risk not accepted");
+  }
 }
 
 async function loginWithApiKey(
