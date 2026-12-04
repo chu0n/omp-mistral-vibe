@@ -6,8 +6,10 @@ import { join } from "node:path";
 import { archOf, createPlanProvider, PLAN_MODEL_COUNT, terminalOf, thinkingFor, vibeMetadata } from "../extensions/lib/provider.js";
 import { shapeRequestBody } from "../extensions/lib/request.js";
 import { expiryOf, oidcEndpoints } from "../extensions/lib/device-auth.js";
+import { logoText } from "../extensions/lib/branding.js";
 import { boundedSignal } from "../extensions/lib/http.js";
 import {
+  LOGIN_TEXT,
   loginPlan,
   planBaseUrl,
   planHeaders,
@@ -155,6 +157,96 @@ test("login keeps the id token as the API key and caches the tenant", async () =
   });
 });
 
+test("API-key login keeps the pasted Vibe key and reads the meters without a tenant", async () => {
+  const seen: Array<{ url: string; headers: Headers }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    seen.push({ url, headers: new Headers(init?.headers) });
+    if (url.endsWith("/models")) return json({ object: "list", data: [] });
+    if (url.includes("/billing/budget")) {
+      return json({
+        vibe_budget: {
+          usage_percentage: 12.5,
+          initial_budget: 150,
+          currency: "USD",
+          reset_at: "2027-01-01T00:00:00Z",
+          payg_enabled: false,
+        },
+      });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  const progress: string[] = [];
+  let labels: string[] = [];
+  const credentials = await loginPlan({
+    onSelect: async (prompt) => {
+      labels = prompt.options.map((option) => option.label);
+      return "api_key";
+    },
+    onPrompt: async (prompt) => {
+      expect(prompt.message).toBe(LOGIN_TEXT.pasteKey);
+      return "  vibe-key-1234567890  ";
+    },
+    onProgress: (message) => progress.push(message),
+  });
+
+  expect(credentials).toEqual({
+    access: "vibe-key-1234567890",
+    refresh: "",
+    expires: Number.MAX_SAFE_INTEGER,
+    mode: "api_key",
+  });
+  expect(labels[0]).toContain("Launch browser");
+  expect(labels[1]).toContain("Use an API key");
+  expect(progress).toContain(LOGIN_TEXT.keyUrl);
+  expect(seen.map((request) => request.url)).toEqual([
+    `${planBaseUrl()}/models`,
+    `${planBaseUrl()}/billing/budget`,
+  ]);
+  for (const request of seen) {
+    expect(request.headers.get("authorization")).toBe("Bearer vibe-key-1234567890");
+    expect(request.headers.get("x-external-organization-id")).toBeNull();
+    expect(request.headers.get("x-external-workspace-id")).toBeNull();
+  }
+  expect(readQuota()).toMatchObject({ usedPercent: 12.5, budget: 150, payg: false });
+});
+
+test("an API key is long-lived and never calls the refresh endpoint", async () => {
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    throw new Error("network must not be used");
+  }) as unknown as typeof fetch;
+  const before: PlanCredentials = {
+    access: "vibe-key-1234567890",
+    refresh: "",
+    expires: 1,
+    mode: "api_key",
+  };
+
+  const after = await refreshPlan(before);
+
+  expect(calls).toBe(0);
+  expect(after).toEqual({ ...before, expires: Number.MAX_SAFE_INTEGER });
+});
+
+test("an empty API key is rejected before any request", async () => {
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return json({});
+  }) as unknown as typeof fetch;
+
+  await expect(
+    loginPlan({
+      onSelect: async () => "api_key",
+      onPrompt: async () => "   ",
+    }),
+  ).rejects.toThrow("Vibe API key is required");
+  expect(calls).toBe(0);
+});
+
 test("workspace choice honors the CLI's own env override", async () => {
   process.env.VIBE_CLI_OIDC_WORKSPACE_ID = "ws-2";
   const token = idToken("sub-1", 2_000_000_000);
@@ -296,6 +388,11 @@ test("the API host can be taken over by a capture proxy", () => {
   expect(planBaseUrl()).toBe("http://127.0.0.1:8899/v1");
 });
 
+test("the wordmark is present and is used as the command banner", () => {
+  expect(logoText()).toContain("|__|_|_|_____|____|");
+  expect(logoText().split("\n")).toHaveLength(4);
+});
+
 test("the command reports the cached seat meters", async () => {
   writeFileSync(process.env.MISTRAL_VIBE_QUOTA!, JSON.stringify({
     usedPercent: 9.05,
@@ -322,11 +419,13 @@ test("the command reports the cached seat meters", async () => {
     ui: { notify: () => {} },
   });
 
-  expect(text).toBe("$13.58/$150.00 (9.05% used) | Resets on 2027/01/01");
+  expect(text).toStartWith(logoText());
+  expect(text).toContain("$13.58/$150.00 (9.05% used) | Resets on 2027/01/01");
   const status = await registered["mistral-vibe"].handler("status", {
     hasUI: false,
     ui: { notify: () => {} },
   });
+  expect(status).toStartWith(logoText());
   expect(status).toContain("Provider mistral-vibe: 6 models");
   expect(status).toContain("API allowance used 100.00% of 15");
   await expect(registered["mistral-vibe"].handler("bogus", { hasUI: false, ui: { notify: () => {} } })).resolves.toContain(
@@ -725,6 +824,8 @@ test("pricing is the real list price, and only the free tier is zero", () => {
   expect(PLAN_MODEL_COUNT).toBe(6);
   const provider = createPlanProvider();
   const byId = new Map(provider.models.map((model) => [model.id, model]));
+  expect(provider.oauth.name).toBe("Mistral Vibe");
+  expect(provider.oauth.getApiKey({ access: "key", refresh: "", expires: 1 })).toBe("key");
   expect(byId.get("mistral-large-4-0")?.cost).toEqual({
     input: 0.7,
     output: 2.1,

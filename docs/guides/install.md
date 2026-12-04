@@ -84,7 +84,7 @@ catalogue:
   `reasoning_effort` for the models whose ladder has no `none` (R-2, R-5).
 
 Before sign-in, `/mistral-vibe status` reports the wiring and an empty billing
-line:
+line (the wordmark is omitted from this sample):
 
 ```
 Provider mistral-vibe: 6 models, endpoint <base URL>
@@ -98,9 +98,44 @@ the extension: re-run `omp plugin link .` from the checkout and restart.
 ## Sign in
 
 In the TUI, run `/login`; from a terminal, `omp login mistral-vibe`. The
-provider entry is named **Mistral Vibe (device code)**.
+provider entry is named **Mistral Vibe**. Selecting it opens the same method
+picker as `vibe --setup`:
 
-### What the prompt shows
+| Option | Official text | Result |
+|---|---|---|
+| **Launch browser** (Recommended) | Sign in to Mistral AI Studio and finish setup automatically. | The Vibe account device-code flow below. |
+| **Use an API key** | Already have a key? Paste it manually instead. | A Vibe key generated from Code › Vibe CLI, stored as a long-lived credential. |
+
+In the TUI, `/login` opens this picker. The terminal command `omp login
+mistral-vibe` has no method flag and takes the first option (**Launch browser**);
+use the TUI when you want **Use an API key**.
+
+The browser method currently signs in to **Mistral AI** only. The official
+wizard's **Other** branch (a Mistral-compatible deployment on another domain) is
+deferred because OMP fixes a provider's `baseUrl` when it registers; changing it
+requires a restart-aware configuration design.
+
+`Use an API key` first prints the official key page and configuration link:
+
+```text
+Get your Mistral API key
+Visit Mistral Vibe to generate or copy your Vibe key
+https://chat.mistral.ai/code/extensions?focus=key
+Learn more about Vibe configurations
+https://github.com/mistralai/mistral-vibe?tab=readme-ov-file#configuration
+```
+
+then asks `Paste API key`. The key is validated against `GET {base}/models` and
+stored with `mode: "api_key"`; `refreshPlan()` never calls the token endpoint for
+it. The key is never printed by the plugin, and it is not read from an unrelated
+`MISTRAL_API_KEY` variable.
+
+The key still bills the Vibe plan. A raw API request with the same key returns
+`402 billing_api_budget_exhausted`; the provider adds the Vibe client shape, and
+the shaped request returns `200` while only `vibe_budget` moves (B-15, B-16).
+This is the reason the key path exists and the reason the shape is not optional.
+
+### What the browser prompt shows
 
 The provider sends OMP the device-code callback (`onDeviceCode`), which the
 interactive login dialog renders as a copyable action (O-16):
@@ -142,6 +177,8 @@ Waiting for browser authorization (code: <user code>)…
 | No workspace | `Vibe workspace discovery failed (HTTP <code>)` | `GET {base}/users/me/workspaces` failed |
 | Empty account | `Vibe account has no workspace to bill` | The account has no workspace for this client |
 | No refresh token | `Vibe plan sign-in returned no refresh token` | The grant did not include `offline_access`; check the scope override |
+| Empty API key | `Vibe API key is required` | The prompt was submitted blank; run `/login` again |
+| Rejected API key | `Vibe API key rejected (HTTP <code>)` | `GET /models` refused the key; generate a new Vibe key |
 
 Every outbound call the plugin makes carries a deadline, default 15 seconds
 (`MISTRAL_VIBE_HTTP_TIMEOUT_MS`). A dead socket therefore fails the sign-in or
@@ -151,18 +188,21 @@ the probe instead of blocking the session.
 
 | Item | Location | Notes |
 |---|---|---|
-| Id token, refresh token, expiry, tenant | OMP's credential store in `~/.omp/agent/agent.db` | OMP-managed; the id token is the API key (B-1) |
+| Id token, refresh token, expiry, tenant | OMP's credential store in `~/.omp/agent/agent.db` | OMP-managed; the id token is the bearer (B-1) |
+| Vibe API key, `mode: "api_key"`, no refresh | The same OMP credential store | Long-lived; `refreshPlan()` returns it unchanged |
 | Organization and workspace ids | `~/.omp/mistral-vibe-tenant.json` | Mode `0600`; read on every request through an in-memory cache |
 | Last seat meters | `~/.omp/mistral-vibe-quota.json` | Mode `0600`; no token |
 
 The id token lives about 15 minutes and OMP refreshes it through the same public
 OIDC client before it expires (B-8, B-9). Mistral rotates the refresh token on
-every refresh, so the stored refresh token changes silently (B-10).
+every refresh, so the stored refresh token changes silently (B-10). An API key
+has no expiry and no refresh path.
 
-The billed workspace is the first one the account lists, unless
-`VIBE_CLI_OIDC_WORKSPACE_ID` or `VIBE_CLI_OIDC_ORGANIZATION_ID` names another,
-which is how the CLI chooses (B-8). Set those variables before `/login` if the
-account has several workspaces.
+For the browser method, the billed workspace is the first one the account
+lists, unless `VIBE_CLI_OIDC_WORKSPACE_ID` or `VIBE_CLI_OIDC_ORGANIZATION_ID`
+names another, which is how the CLI chooses (B-8). Set those variables before
+`/login` if the account has several workspaces. An API key is not tied to the
+cached tenant; the key path reads the meters without tenant headers.
 
 ### The renamed provider id
 
@@ -318,7 +358,7 @@ dot form avoids the issue.
 |---|---|---|
 | `omp models` has no `mistral-vibe` group | `omp plugin list` and the working directory of `omp plugin link` | Re-link from the checkout, restart |
 | `/mistral-vibe` is an unknown command | Same as above | The command ships with the extension |
-| `/login` lists no **Mistral Vibe (device code)** | `omp plugin doctor` | The provider is registered by the same extension |
+| `/login` lists no **Mistral Vibe** | `omp plugin doctor` | The provider is registered by the same extension |
 | Turns answer `401` right after upgrading | Whether a credential exists under `mistral-vibe` | The old `vibe` row is unread; sign in once (O-15) |
 | Sign-in fails at workspace discovery | The HTTP code in the message | [diagnostics.md](diagnostics.md#authentication-and-billing-failures) |
 | Turns answer `401` with a fresh credential | Whether the tenant cache exists | [diagnostics.md](diagnostics.md#authentication-and-billing-failures) |

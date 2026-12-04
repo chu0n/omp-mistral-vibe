@@ -34,6 +34,10 @@ string `status extra` as an unknown argument. A recognised verb notifies the
 TUI when `ctx.hasUI` is true and always returns the same text, which is what the
 test suite reads.
 
+The wordmark in `assets/mistral-logo.txt` is prepended to the output of the
+default `quota` path, `status`, and `doctor`. Control verbs (`display` and its
+sub-modes) stay plain text.
+
 Commands also run without a TUI: OMP's RPC mode accepts a `prompt` message whose
 text is the command, the handler runs, and no model request is made (O-19). That
 is how a script can query `doctor` without opening a session.

@@ -59,11 +59,14 @@ interface PlanProviderConfig {
   models: PlanModelConfig[];
   oauth: {
     name: string;
+    /** OMP's auth-type selector label; runtime reads it even though the type omits it. */
+    loginLabel?: string;
     login(
       providerOrCallbacks: string | PlanLoginCallbacks,
       maybeCallbacks?: PlanLoginCallbacks,
     ): Promise<PlanCredentials>;
     refreshToken(credentials: PlanCredentials, signal: AbortSignal): Promise<PlanCredentials>;
+    getApiKey(credentials: PlanCredentials): string;
   };
 }
 
@@ -285,12 +288,16 @@ export function createPlanProvider(): PlanProviderConfig {
     }),
     models: models(),
     oauth: {
-      name: "Mistral Vibe (device code)",
+      name: "Mistral Vibe",
+      loginLabel: "Launch browser",
       // `omp login`/`/login` pass `(providerId, callbacks)`; a host that hands
       // extension providers only the callbacks still works.
       login: (providerOrCallbacks, maybeCallbacks) =>
         loginPlan((maybeCallbacks ?? providerOrCallbacks) as PlanLoginCallbacks),
       refreshToken: refreshPlan,
+      // Both plans authenticate with the `access` value: an OIDC id token or a
+      // Vibe API key. The API key stays inside OMP's OAuth credential store.
+      getApiKey: (credentials) => credentials.access,
     },
   };
 }

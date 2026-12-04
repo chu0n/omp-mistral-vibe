@@ -61,7 +61,7 @@ describes the proxy's job rather than the host's (see
 |---|---|---|
 | Custom base URL per provider | All traffic sits under `{base}`: `/chat/completions`, `/models`, `/billing/budget` (P-1). | The seat is unreachable. No workaround; an API-key provider cannot be repointed. |
 | Request headers on every request | `user-agent`, `x-affinity`, and the two `x-external-*` tenant ids ride on every request (B-2, B-5). | The id token alone returns `401 Invalid API Key` (B-2), or bills the API allowance without the shape (B-3). |
-| Bearer injection from an OAuth credential store | The bearer is the OIDC id token, refreshed before its ~15-minute expiry (B-1, B-9). | Tokens must be pasted by hand and die mid-session; rotation cannot happen. |
+| Bearer injection from an OAuth credential store | The bearer is the OIDC id token, refreshed before its ~15-minute expiry, or a long-lived Vibe API key (B-1, B-9, B-16). | Tokens must be pasted by hand and die mid-session; rotation cannot happen unless the host stores a refresh token or a key. |
 | Request-body hook (inspect and rewrite each payload) | Per-call `metadata`, `reasoning_effort`, `temperature`, `prompt_cache_key`, and removal of host-added fields (P-2, P-3, P-4). | The body is static for the process: `message_id` and `call_type` freeze (F-8), and a host-added `store` or `thinking` is rejected with `422` (F-4). |
 | OAuth device grant with refresh | Sign-in without a redirect URI, and rotation before expiry (B-8, B-9). | Sign-in becomes manual and the refresh token is never traded; a lost rotation is unrecoverable (B-10). |
 | Session id access | `metadata.session_id`, `prompt_cache_key`, and the transcript's user-message count (P-7, S-1, S-3). | Falls back to one process id: the session no longer survives resume in the metadata and the cache hint stops tracking the session. |
@@ -123,10 +123,12 @@ overrides so the port can follow the CLI (B-8).
 | Scope | `openid offline_access email profile` |
 
 The CLI's own sign-in is not the model to copy: its auth mechanism is an API
-key and its browser login is a PKCE flow on a loopback port, not a device
-grant (C-2). The device grant here uses the same public client and is
-independent of the CLI's state, so nothing on this path requires the CLI to be
-installed or signed in (C-2).
+key and its browser login is a PKCE flow against `POST /vibe/sign-in`, not a
+device grant (C-2, C-7). The device grant here uses the same public client and
+is independent of the CLI's state, so nothing on this path requires the CLI to
+be installed or signed in. If the host supports a second login method, accept a
+Vibe API key and send the same Vibe client shape; a key alone bills the API
+allowance, while the shaped request bills the Vibe plan (B-15, B-16).
 
 Name the provider once and keep the name. Hyphens are legal in a provider id,
 and the reference uses `mistral-vibe`; hosts key stored credentials by the

@@ -14,9 +14,10 @@ Evidence classes:
 | **Documented** | Stated by Mistral's public documentation or an OMP release note. |
 | **Open** | Plausible or reported, not reproduced. Do not build on it without a new test. |
 
-Capture environment: Mistral Vibe CLI 3.2.0, Oh My Pi (OMP) 19.4.1 (the newest
-release at capture time), `api.mistral.ai` as the upstream, and the account's
-own Vibe seat. No credential value is recorded in this repository.
+Capture environment: Mistral Vibe CLI 3.2.0, Oh My Pi (OMP) 19.4.1 for the
+original wire captures and 19.4.3 for the login and API-key checks,
+`api.mistral.ai` as the upstream, and the account's own Vibe seat. No credential
+value is recorded in this repository.
 
 ---
 
@@ -24,7 +25,7 @@ own Vibe seat. No credential value is recorded in this repository.
 
 | ID | Finding | Evidence | Status |
 |---|---|---|---|
-| B-1 | The OIDC **id token** is accepted as the bearer, not an API key; `GET /v1/models` returns 200 with it once the tenant headers are present. | Live request accepted; `/v1/models` returns 200. | Measured |
+| B-1 | The OIDC **id token** is accepted as the bearer; `GET /v1/models` returns 200 with it once the tenant headers are present. A Vibe API key is a second accepted bearer and does not need those headers (B-16). | Live request accepted; `/v1/models` returns 200. | Measured |
 | B-2 | Without the tenant headers, a chat completion with the id token alone is rejected with `401 Invalid API Key`. | Live `POST /chat/completions`. | Measured |
 | B-3 | Adding `x-external-organization-id` and `x-external-workspace-id` authenticates the request but bills the **API allowance**. | Budget endpoint: `api_budget.usage_percentage` moved; with the allowance spent the API answered `402 billing_api_budget_exhausted`. | Measured |
 | B-4 | Adding the Vibe client shape on top of B-3 bills the **Vibe seat**. | Budget endpoint: `vibe_budget.usage_percentage` moved, `api_budget` stayed flat. | Measured |
@@ -69,6 +70,8 @@ meters live (default, `quota`, `status`).
 | B-12 | The budget response's seat meter carries `reset_at`; the API meter carried only `usage_percentage` and `initial_budget`. Only the seat reset timestamp is therefore captured; the monthly reset of the API meter is documented, not measured. | Live budget reads (seat reset); vendor documentation (API reset). | Measured (seat reset); Documented (API reset) |
 | B-13 | Strict privacy removes `os`, `arch`, `os_version`, and `terminal_emulator` from the metadata; the billing keys (`client_name`, `call_source`, `agent_entrypoint`, `host_kind`) and the headers stay. Seat preservation under strict mode follows from that shape rather than from a separate budget measurement. | Unit test plus the shape rule (B-4, B-5). | Verified in code |
 | B-14 | Budget rejection carries a numeric code in the error body: `2303` means the Vibe seat budget is exhausted, `2304` means the Vibe budget is exhausted ("Vibe budget exhausted."), and the plain `billing_api_budget_exhausted` string covers the API allowance. Both numeric codes and their messages come from the vendor error glossary; no 402 was raised in a capture. | Mistral error glossary. | Documented |
+| B-15 | A Vibe API key alone is an API client: `POST /chat/completions` with the key and no Vibe client shape returned `402 billing_api_budget_exhausted` because the API allowance was already spent. The same key plus the Vibe shape returned `200`; `vibe_budget` rose by about 0.0000018 percentage points while `api_budget` did not move. | Live requests with the session's Vibe key. | Measured |
+| B-16 | A Vibe API key can read `GET /v1/billing/budget` and `GET /v1/billing/subscription` with the bearer alone; neither tenant header is required. The response exposes both meters and `plan_name` / `payg_enabled` / `vibe_payg_enabled` / `enterprise`. | Live requests with the same key. | Measured |
 
 The provider makes three attempts in total on the token endpoint (two retries,
 400 ms then 800 ms) for 5xx, 429, and network errors, and never on 4xx, so a
@@ -222,6 +225,8 @@ never reads; they are not OMP's contract.
 | O-21 | `session_start` and `session_shutdown` fire around an OMP session and hand the handler the same context surface as an event (`ui`, managed timers, model registry). They are used for the quota watcher. | Live RPC session. | Measured |
 | O-22 | The event context exposes `getContextUsage()` returning `{tokens, contextWindow, percent}` and `ui.theme.fg(color, text)`; a status line can therefore show a live context fraction and use the active theme. `turn_end` fires on a settled turn and is cheap enough to repaint from cached meters. | `pi-coding-agent` 19.4.x type definitions and `turn_end` event contract. | Verified in code |
 | O-23 | Extension commands expose `getArgumentCompletions(prefix)` returning `{ value, label, description }` items, which OMP renders as argument suggestions. OMP has no extension-level `argumentHint`, so a placeholder cannot be set; the command description carries the verb list. | `pi-coding-agent` types and `interactive-mode` command mapping. | Verified in code |
+| O-24 | An extension OAuth `login` can drive the interactive dialog's own selector and prompt: `onSelect({message, options})` renders an `ExtensionSelectorComponent`, `onProgress(message)` appends dim lines, and `onPrompt({type:"secret"})` is honored by the terminal login (`omp login`) as a masked read; the TUI login dialog renders a plain input in 19.4.3. This allows one provider entry to offer the official Vibe method picker instead of two synthetic providers. | 19.4.3 `provider-composer.js`, `interactive-mode.js`, `login-dialog.js`. | Verified in code |
+| O-25 | OMP's provider-level `apiKey` creates a generic `api_key` auth method whose only prompt is `Enter API key`; it is separate from the extension's OAuth credential. An OAuth-only extension can store a pasted Vibe key inside the OAuth credential, and must implement `oauth.getApiKey(credential)` because OMP's `toAuth` calls it. `oauth.loginLabel` is read at runtime although the extension type omits it. The terminal `omp login` auto-selects the first OAuth option, so the TUI’s `/login` is the only path that reaches the method picker. | 19.4.3 `provider-composer.js`; live provider composition. | Verified in code |
 | O-11 | `compat.supportsStore: false` suppresses OMP's `store: false`; `compat.maxTokensField: "max_tokens"` names the CLI's field; `compat.thinkingFormat: "openai"` sends `reasoning_effort`. | Request captures. | Measured |
 | O-12 | `compat.mistralReasoningContentParts: true` enables typed thinking-part parsing (v18.14.0+, undocumented). | `--print-thoughts`, TUI. | Measured |
 | O-13 | OMP 19.4.1 bounds a silent stream through `providers.streamIdleTimeoutSeconds` (default `-1`: provider and environment defaults; `0` disables the watchdog). `PI_STREAM_IDLE_TIMEOUT_MS` and `PI_OPENAI_STREAM_IDLE_TIMEOUT_MS` are environment overrides. `httpIdleTimeoutMs` is not an OMP key (it belongs to pi). Extensions cannot write settings. | `omp config get/list`; binary string search. | Verified in code |
@@ -317,11 +322,12 @@ from the extension; they explain what the CLI would do, not what the plugin does
 | ID | Finding | Evidence |
 |---|---|---|
 | C-1 | `enable_telemetry` defaults to **true**; this machine sets it false. OpenTelemetry is off by default (`enable_otel=false`) and `include_project_context` defaults true. Telemetry is a CLI feature, separate from the request `metadata` block; the plugin sends no telemetry. | `vibe config schema`; config.toml |
-| C-2 | The current CLI auth mechanism is `api_key`; Vibe implements a browser PKCE login on loopback port 8766, not a device grant. The plugin's device grant against the same public client is independent of the CLI's state. | `auth_mechanism.json`; CLI source |
+| C-2 | The current CLI auth mechanism is `api_key`. Its browser sign-in is a PKCE flow against the Vibe server (`POST /vibe/sign-in`, poll, exchange), not the OIDC device grant the plugin uses. The plugin's device grant against the same public OIDC client is independent of the CLI's state. | `auth_mechanism.json`; CLI source (`browser_sign_in.py`, `http_browser_sign_in_gateway.py`) |
 | C-3 | The per-account model catalogue cache confirms the six ids, context windows, vision flags, and ladders used by `CATALOG`; it records no output caps. | `model_catalog_cache.json` |
 | C-4 | CLI network defaults: `api_stream_idle_timeout=300` s, `api_timeout=720` s, `api_retry_max_elapsed_time=300` s. OMP's watchdog is a separate setting (O-13). | `vibe config schema` |
 | C-5 | A CLI provider can name its reasoning field (`reasoning_field_name`, default `reasoning_content`), and a model row can set temperature, top_p, max output, and prices. | `vibe config schema` |
 | C-6 | Mistral's 24 November 2026 notice says third-party harness usage counts toward the API allowance from 1 December 2026. The measured shape still reached the seat at capture time; this is a vendor-policy risk, not a technical guarantee (Q-2). | Vendor notice dated 24 November 2026 (B-7). |
+| C-7 | Vibe 3.2.0's browser sign-in is PKCE S256 against `POST {api_base}/vibe/sign-in`; the response carries `process_id`, `sign_in_url`, `poll_url` and `expires_at`. Poll until `completed`, then `POST {api_base}/vibe/sign-in/{process_id}/exchange` with `exchange_token` and `code_verifier` returns an `api_key`. The user-provided `console.mistral.ai/codestral/cli/authenticate?process_id=…&complete_token=…` URL is the console approval link for that flow. The plugin keeps the device grant; this is documented for a future optional browser path. | Installed CLI source (`browser_sign_in.py`, `http_browser_sign_in_gateway.py`). |
 
 ---
 

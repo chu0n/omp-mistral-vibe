@@ -9,8 +9,8 @@ what still needs a live check. Read this with [README.md](README.md) and the
 | Item | Value |
 |---|---|
 | Branch | `main`, no remote configured |
-| Head | `1439d36` plus the commit that adds this file |
-| Checks | `bun test` 92 pass / 0 fail; `npm run test:proxy` 65 pass / 0 fail; `omp plugin doctor` 5 ok |
+| Head | fresh `main`; the previous history was replaced before this rebuild |
+| Checks | `bun test` 96 pass / 0 fail; `npm run test:proxy` 65 pass / 0 fail; `omp plugin doctor` 5 ok |
 | Links | 0 broken across all Markdown |
 | Provider id | `mistral-vibe`; models are `mistral-vibe/<wire id>` |
 | OMP state | Every provider credential, session, history row, and log was cleared on the test machine before handoff |
@@ -25,9 +25,14 @@ what still needs a live check. Read this with [README.md](README.md) and the
 - Thinking: per-model effort ladders, clamped per call, with
   `compat.mistralReasoningContentParts` for the typed thinking stream
   (P-22, P-23, [reasoning](docs/reasoning.md)).
-- Login: the device-code callback renders the URL and a copyable `Enter code:`
-  row; Enter copies the code and opens the browser, and `onAuth` remains the
-  fallback (O-16).
+- Login: the provider entry opens the official-style method picker. **Launch
+  browser** keeps the device-code callback (copyable `Enter code:` row, `onAuth`
+  fallback, O-16). **Use an API key** prints the official key page and asks for
+  a Vibe key; the key is stored inside OMP's OAuth credential with
+  `mode: "api_key"`, never refreshed, and the request shape still bills the
+  Vibe plan (O-24, O-25, B-15, B-16).
+- Logo: `assets/mistral-logo.txt` is printed above `quota`, `status`, and
+  `doctor` output. `display` controls stay plain.
 - Auth resilience: 15 s deadline on every outbound call, 400/800 ms retries,
   `Retry-After` honoured and capped, OIDC discovery cached for one hour
   (B-10, B-11).
@@ -45,10 +50,10 @@ what still needs a live check. Read this with [README.md](README.md) and the
 
 ## Required next step
 
-Run `/login` in OMP and choose **Mistral Vibe (device code)**. This is the first
-credential under the new id; the old `vibe` row was intentionally cleared.
-Until then OMP falls back to `mistral/devstral-medium-latest`, which bills the
-API allowance.
+Run `/login` in OMP and choose **Mistral Vibe**. Use **Launch browser** for the
+account flow or **Use an API key** for a Vibe key. This is the first credential
+under the new id; the old `vibe` row was intentionally cleared. Until then OMP
+falls back to `mistral/devstral-medium-latest`, which bills the API allowance.
 
 Then confirm, in this order:
 
@@ -80,6 +85,22 @@ Then confirm, in this order:
 
 - **Push.** No remote exists. Add one and push when ready; nothing was pushed
   from this checkout.
+- **Custom deployment.** The official wizard's **Other** branch (a
+  Mistral-compatible deployment on another domain) is not implemented. OMP
+  fixes `provider.baseUrl` at registration, so a custom domain needs a
+  restart-aware configuration design; `MISTRAL_VIBE_BASE` still works when set
+  before launch.
+- **API-key prompt echo.** OMP 19.4.3 routes extension `onPrompt` through its
+  plain `Input` component even when the prompt type is `secret`; the plugin
+  never logs or prints the key, but the terminal's own input line and scrollback
+  may contain it. Use a dedicated Vibe key and rotate it if that matters.
+- **Terminal login choice.** OMP 19.4.3's `omp login mistral-vibe` auto-selects
+  the first OAuth option, so it always starts **Launch browser**. The TUI
+  `/login` is the path that shows the method picker and reaches **Use an API
+  key**; there is no provider-side flag to change that.
+- **Live TUI check.** The method picker, the API-key prompt, and the logo were
+  checked by unit tests and source inspection; a fresh interactive `/login`
+  remains the one manual check that cannot be automated here.
 - **Commit authors.** Every commit carries the repository owner's GitHub
   noreply identity (username plus a numeric id). Rewrite the author and
   committer before the first push if the repository must be handle-free;
@@ -116,7 +137,7 @@ Then confirm, in this order:
 ## Verification commands
 
 ```bash
-bun test                       # extension, 86
+bun test                       # extension, 96
 npm run test:proxy             # proxy, 65
 omp plugin doctor              # 5 ok
 omp models mistral-vibe        # after /login: 6 rows with prices

@@ -51,10 +51,25 @@ export interface PlanCredentials {
   refresh: string;
   /** Epoch milliseconds: OMP compares it with `Date.now()` to decide a refresh. */
   expires: number;
+  /** An API key is a long-lived credential; OMP must not try to refresh it. */
+  mode?: "api_key";
   tenant?: PlanTenant;
   subject?: string;
   [key: string]: unknown;
 }
+
+/** The two methods the official setup wizard offers, in its own words. */
+export const LOGIN_TEXT = {
+  methodTitle: "Welcome to Mistral Vibe — Choose your sign in method",
+  browser: "Launch browser (Recommended) — Sign in to Mistral AI Studio and finish setup automatically.",
+  apiKey: "Use an API key — Already have a key? Paste it manually instead.",
+  keyTitle: "Get your Mistral API key",
+  keyHint: "Visit Mistral Vibe to generate or copy your Vibe key",
+  keyUrl: "https://chat.mistral.ai/code/extensions?focus=key",
+  pasteKey: "Paste API key",
+  configTitle: "Learn more about Vibe configurations",
+  configUrl: "https://github.com/mistralai/mistral-vibe?tab=readme-ov-file#configuration",
+} as const;
 
 /** What OMP hands an extension provider's `oauth.login`. */
 export interface PlanLoginCallbacks {
@@ -72,6 +87,17 @@ export interface PlanLoginCallbacks {
     intervalSeconds?: number;
     expiresInSeconds?: number;
   }): void;
+  /** OMP's login dialog selector; labels carry the official descriptions. */
+  onSelect?(prompt: {
+    message: string;
+    options: Array<{ id: string; label: string }>;
+  }): Promise<string | undefined>;
+  /** OMP's prompt; terminal hosts honor `type: "secret"` and mask the key. */
+  onPrompt?(prompt: {
+    type?: "secret";
+    message: string;
+    placeholder?: string;
+  }): Promise<string>;
   onProgress?(message: string): void;
   signal?: AbortSignal;
 }
@@ -100,10 +126,71 @@ export function planHeaders(tenant: PlanTenant | undefined = readTenant()) {
     : {};
 }
 
-/** Sign in with the device grant and keep the plan tokens in OMP's own store. */
+/** Sign in with the official method picker, then the chosen credential. */
 export async function loginPlan(
   callbacks: PlanLoginCallbacks = {},
   doFetch: typeof fetch = fetch,
+): Promise<PlanCredentials> {
+  const method = await chooseLoginMethod(callbacks);
+  return method === "api_key"
+    ? loginWithApiKey(callbacks, doFetch)
+    : loginWithDeviceCode(callbacks, doFetch);
+}
+
+async function chooseLoginMethod(
+  callbacks: PlanLoginCallbacks,
+): Promise<"browser" | "api_key"> {
+  if (typeof callbacks.onSelect !== "function") return "browser";
+  const choice = await callbacks.onSelect({
+    message: LOGIN_TEXT.methodTitle,
+    options: [
+      { id: "browser", label: LOGIN_TEXT.browser },
+      { id: "api_key", label: LOGIN_TEXT.apiKey },
+    ],
+  });
+  if (choice === "browser" || choice === "api_key") return choice;
+  throw new Error("Login cancelled");
+}
+
+async function loginWithApiKey(
+  callbacks: PlanLoginCallbacks,
+  doFetch: typeof fetch,
+): Promise<PlanCredentials> {
+  callbacks.onProgress?.(LOGIN_TEXT.keyTitle);
+  callbacks.onProgress?.(LOGIN_TEXT.keyHint);
+  callbacks.onProgress?.(LOGIN_TEXT.keyUrl);
+  callbacks.onProgress?.(LOGIN_TEXT.configTitle);
+  callbacks.onProgress?.(LOGIN_TEXT.configUrl);
+  const answer = await callbacks.onPrompt?.({
+    type: "secret",
+    message: LOGIN_TEXT.pasteKey,
+    placeholder: "Mistral Vibe API key",
+  });
+  if (typeof answer !== "string" || answer.trim() === "") {
+    throw new Error("Vibe API key is required");
+  }
+  const key = answer.trim();
+  const response = await doFetch(`${planBaseUrl()}/models`, {
+    headers: { authorization: `Bearer ${key}`, accept: "application/json" },
+    signal: boundedSignal(callbacks.signal),
+  });
+  if (!response.ok) {
+    throw new Error(`Vibe API key rejected (HTTP ${response.status})`);
+  }
+  await response.body?.cancel();
+  // A key works without tenant headers; this also warms the meter cache.
+  await refreshQuota(key, undefined, doFetch);
+  return {
+    access: key,
+    refresh: "",
+    expires: Number.MAX_SAFE_INTEGER,
+    mode: "api_key",
+  };
+}
+
+async function loginWithDeviceCode(
+  callbacks: PlanLoginCallbacks,
+  doFetch: typeof fetch,
 ): Promise<PlanCredentials> {
   const result = await startDeviceLogin({
     fetch: doFetch,
@@ -206,6 +293,10 @@ export async function refreshPlan(
   signal?: AbortSignal,
   doFetch?: typeof fetch,
 ): Promise<PlanCredentials> {
+  // A Vibe API key is long-lived; there is no refresh grant to spend it on.
+  if (credentials.mode === "api_key") {
+    return { ...credentials, expires: Number.MAX_SAFE_INTEGER };
+  }
   // OMP passes its refresh context ("auth-recovery") in the third-argument
   // slot; anything there that is not a function falls back to global fetch.
   const send: typeof fetch = typeof doFetch === "function" ? doFetch : fetch;
@@ -250,14 +341,14 @@ export async function refreshQuota(
   tenant: PlanTenant | undefined,
   doFetch: typeof fetch = fetch,
 ): Promise<PlanQuota | undefined> {
-  if (!tenant) return undefined;
   try {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${idToken}`,
+      accept: "application/json",
+    };
+    if (tenant) Object.assign(headers, planHeaders(tenant));
     const response = await doFetch(`${planBaseUrl()}/billing/budget`, {
-      headers: {
-        authorization: `Bearer ${idToken}`,
-        accept: "application/json",
-        ...planHeaders(tenant),
-      },
+      headers,
       signal: boundedSignal(),
     });
     if (!response.ok) return undefined;

@@ -34,6 +34,13 @@ bearer. Adding `x-external-organization-id` and `x-external-workspace-id`
 completes the authenticated request (B-3). What that request is billed to is a
 further decision, taken on the client identity the request claims.
 
+A Vibe **API key** is a second valid bearer. It reaches `/v1/models`,
+`/billing/budget`, and `/billing/subscription` without tenant headers, but a
+chat request with the key alone is an API client and drew
+`402 billing_api_budget_exhausted` once the API allowance was spent. The same
+key plus the Vibe shape returned `200` and moved only `vibe_budget` (B-15,
+B-16). The shape, not the credential type, is the switch.
+
 Three cases were measured on a live account, reading both meters around the
 turn:
 
@@ -256,6 +263,17 @@ read. A `402` here is a billing condition on the organization, not evidence
 about a turn: the ledger's `402` reading comes from a chat completion (B-3), so
 read the `code` (§1) before drawing a conclusion about the request shape.
 
+With a Vibe API key, neither tenant header is needed:
+
+```bash
+curl -sS https://api.mistral.ai/v1/billing/budget \
+  -H "Authorization: Bearer <Vibe API key>" \
+  -H "accept: application/json"
+```
+
+The same request with a key returns both meters; `/billing/subscription` returns
+`plan_name`, `payg_enabled`, `vibe_payg_enabled` and `enterprise`.
+
 ## 4. Credential lifecycle
 
 ### The id token is the bearer
@@ -268,6 +286,27 @@ Sign-in uses the CLI's public OIDC client, so the token is the same kind the CLI
 holds (B-8); client settings and endpoints live in
 `extensions/lib/device-auth.ts`, and the sign-in procedure in
 [guides/install.md](guides/install.md).
+
+### The API-key credential
+
+The login dialog's **Use an API key** option stores the pasted Vibe key in the
+same OMP OAuth credential, with `mode: "api_key"` and no refresh token. The
+provider's `getApiKey()` returns `credential.access`; `refreshPlan()` returns the
+credential unchanged instead of calling the token endpoint. No tenant is needed:
+the key reads `/billing/budget` and `/billing/subscription` with the bearer
+alone, and the quota cache is warmed without `x-external-*` headers.
+
+A Vibe key is not automatically a seat credential. The API decides by request
+shape (B-4, B-6): the same key without the Vibe client shape returned
+`402 billing_api_budget_exhausted`, while the shaped request returned `200` and
+moved only `vibe_budget` (B-15, B-16). Therefore the key path uses the same
+`vibeMetadata()` and headers as the browser path; the key is only the bearer.
+
+The same key works in Free mode, on a paid plan, and with pay-as-you-go enabled.
+Vibe Code spends the Vibe allowance before pay-as-you-go. The included monthly
+usage has two separate allowances, one for Vibe usage and one for API usage; a
+key used by another API client normally draws the latter, which is why the
+provider's shape is billing-critical.
 
 ### The provider id is the credential key
 

@@ -90,12 +90,19 @@ sequenceDiagram
   Note over OMP,API: Sign-in, once per credential
   OMP->>ENTRY: oauth.login callbacks
   ENTRY->>AUTH: loginPlan callbacks
-  AUTH->>DEV: startDeviceLogin
-  DEV->>API: OIDC discovery, device authorization, token poll
-  API-->>DEV: id token and refresh token
-  AUTH->>API: GET /users/me/workspaces
-  AUTH->>API: GET /billing/budget
-  AUTH-->>OMP: access, refresh, expires, tenant
+  alt Launch browser
+    AUTH->>DEV: startDeviceLogin
+    DEV->>API: OIDC discovery, device authorization, token poll
+    API-->>DEV: id token and refresh token
+    AUTH->>API: GET /users/me/workspaces
+    AUTH->>API: GET /billing/budget
+    AUTH-->>OMP: access, refresh, expires, tenant
+  else Use an API key
+    AUTH->>OMP: onPrompt, onProgress
+    AUTH->>API: GET /models
+    AUTH->>API: GET /billing/budget (no tenant)
+    AUTH-->>OMP: access (key), mode api_key
+  end
 
   Note over OMP,API: Refresh, before expiry
   OMP->>AUTH: refreshToken credentials, signal
@@ -150,8 +157,10 @@ Ordering that the design depends on:
 - The same hook removes `reasoning_content` from every message, because Mistral
   rejects that OpenAI field and carries replayed reasoning inside `content`
   (P-22).
-- The login prompt passes `Enter code: <code>` so OMP renders a copyable code
-  row; no `launchUrl` is supplied, which would add a second link (O-16).
+- The login prompt first presents the official method picker (`Launch browser`
+  or `Use an API key`); the browser branch then passes `Enter code: <code>` so
+  OMP renders a copyable code row. No `launchUrl` is supplied, which would add a
+  second link (O-16, O-24).
 - The status meter is session state: `session_start` fetches the meters, paints
   `ui.setStatus("mistral-vibe", ...)`, and arms `ctx.setInterval` at ten minutes;
   `session_shutdown` clears the timer (O-18). A headless session skips the
@@ -166,7 +175,8 @@ Ordering that the design depends on:
 | `extensions/index.ts` | default export, `sessionIdOf`, `liveQuota`, `quotaLine`, `quotaStatus`, `statusText`, `doctorText`, `probe` | Registers the provider, wires `before_provider_request` and the session lifecycle, paints the status meter, and serves `/mistral-vibe`. |
 | `extensions/lib/provider.ts` | `CATALOG`, `PLAN_MODEL_COUNT`, `LEVEL_ORDER`, `MAX_TOKENS`, `thinkingFor`, `effortMapOf`, `modelConfig`, `models`, `createPlanProvider`, `vibeMetadata`, `terminalOf`, `archOf`, `platformOf`, `planSessionId` | Owns every static description of a model and of the client, the per-request header function, and the clamp that keeps reasoning on the wire valid. |
 | `extensions/lib/request.ts` | `shapeRequestBody`, `privacyMode`, `turnFieldsFor` | Rewrites the per-call fields as the request leaves, strips `reasoning_content`, and derives the turn from the transcript. |
-| `extensions/lib/plan.ts` | `PLAN_PROVIDER_ID`, `planBaseUrl`, `planHeaders`, `loginPlan`, `refreshPlan`, `refreshQuota`, `readQuota`, `readTenant`, `discoverTenant` | Owns the credential lifecycle, the tenant choice and its cache, the quota cache, and the token retry policy. |
+| `extensions/lib/plan.ts` | `PLAN_PROVIDER_ID`, `LOGIN_TEXT`, `planBaseUrl`, `planHeaders`, `loginPlan`, `refreshPlan`, `refreshQuota`, `readQuota`, `readTenant`, `discoverTenant` | Owns the method picker, the OIDC and API-key credential lifecycle, the tenant choice and its cache, the quota cache, and the token retry policy. |
+| `extensions/lib/branding.ts` | `logoText`, `withLogo` | Reads the wordmark from `assets/` and prepends it to command output. |
 | `extensions/lib/device-auth.ts` | `oidcSettings`, `oidcEndpoints`, `startDeviceLogin`, `expiryOf`, `subjectOf` | OIDC discovery (cached, retried) and the device grant, parameterised by environment and injectable `fetch`. |
 | `extensions/lib/http.ts` | `httpTimeoutMs`, `boundedSignal` | Combines the caller's abort signal with a per-request deadline (default 15 s). |
 | `scripts/capture-proxy.ts` | mock and forward modes | Evidence tool; never loaded by OMP. |
@@ -182,6 +192,7 @@ nothing from the provider, so both can be reused by another harness unchanged.
 | State | Owner | Where | Lifetime |
 |---|---|---|---|
 | ID token, refresh token, expiry, tenant, subject | OMP credential store, keyed by the exact provider id (O-15) | `~/.omp/agent/agent.db` | Until logout, or a five-minute block after a failed refresh (B-11). |
+| Vibe API key, `mode: "api_key"`, no refresh | The same OMP credential store | `~/.omp/agent/agent.db` | Until logout or a new `/login`; no token refresh. |
 | Organization and workspace | Provider, tenant cache plus an in-memory memo | `~/.omp/mistral-vibe-tenant.json`, mode `0600` | Survives restarts; rewritten on sign-in, refresh, and discovery, and read by the header function on every request. |
 | Seat and API meters | Provider, quota cache | `~/.omp/mistral-vibe-quota.json`, mode `0600` | Overwritten on every successful budget read; read by the command and the watcher as a fallback. |
 | Status-bar entry | The session that owns it | OMP UI state, key `mistral-vibe` | From `session_start` to `session_shutdown`, refreshed every ten minutes. |
@@ -192,15 +203,17 @@ nothing from the provider, so both can be reused by another harness unchanged.
 
 The tenant and quota caches are the only files the provider writes. Both are
 created `0600`, both can be redirected for tests (`MISTRAL_VIBE_TENANT`,
-`MISTRAL_VIBE_QUOTA`), and neither holds a token. The credential is stored only
-by OMP, so `/logout` removes the single local copy of the refresh token.
+`MISTRAL_VIBE_QUOTA`), and neither holds a token. The tenant cache is used only
+by the browser credential; an API key reads the meters without it. The
+credential itself is stored only by OMP, so `/logout` removes the single local
+copy of the refresh token or the API key.
 
 ## Design decisions and tradeoffs
 
 | Decision | Reason | Tradeoff |
 |---|---|---|
 | No child process, no Python, no keyring slot | The API accepts the OIDC id token directly once the request names the tenant and the client shape (B-1, B-4, B-5). | The provider must reproduce the client identity itself, and any surface the CLI gains later has to be reimplemented. |
-| Device grant, not the CLI's login | The CLI authenticates with an API key and its own browser PKCE flow on a loopback port, separately from this provider (C-2); the extension uses the same public OIDC client on the device endpoint (B-8), which needs no redirect and no installed CLI. | The user approves a short code on a web page; the grant is independent of the CLI's state. |
+| Official method picker, two credentials | The CLI's setup wizard offers **Launch browser** or **Use an API key**; OMP can render the same choice with `onSelect`/`onPrompt` (O-24). The browser path keeps the redirect-free device grant (B-8); the key path stores a long-lived key inside the OAuth credential (O-25). | The key prompt is a plain TUI input in OMP 19.4.3; the plugin never logs or prints it. The browser path still uses a device code rather than the CLI's PKCE browser flow (C-2, C-7). |
 | Provider headers as a function | OMP 19.4.1 has no header hook but resolves a header function per request (O-6, O-20), which is the supported way to follow a sign-in. | The function gets no session context, so `x-affinity` stays one UUID per process and `prompt_cache_key` carries the session (P-18, Q-1). |
 | Static catalogue, no discovery | `discoverModels` and `fetchDynamicModels` never ran for an extension provider in 19.4.1 (O-9). | Ids, windows, and prices are maintained by hand; a new seat model needs a code change and a release (Q-4). |
 | Per-call rewrite instead of `extraBody` | `extraBody` is fixed when the model is registered, while the turn fields vary per call (S-3, O-7). | Every request passes through a hook, and the hook must recognise its own provider before touching anything. |

@@ -18,6 +18,7 @@ import {
 } from "./lib/plan.js";
 import { privacyMode, shapeRequestBody } from "./lib/request.js";
 import { boundedSignal, httpTimeoutMs } from "./lib/http.js";
+import { withLogo } from "./lib/branding.js";
 
 /** OMP's session id, the identity the CLI would put in the metadata. */
 function sessionIdOf(ctx: { sessionManager?: { getSessionId?: () => string } }): string {
@@ -137,19 +138,20 @@ export default function (pi: ExtensionAPI): void {
     },
     handler: async (args: string, ctx: CommandContext) => {
       const verb = args.trim();
+      const reply = (text: string) => withLogo(text);
       if (verb === "" || verb === "quota") {
         const quota = await liveQuota(ctx);
         if (ctx.hasUI) {
-          const text = quotaLine(quota);
+          const text = reply(quotaLine(quota));
           ctx.ui.notify?.(text);
           if (quota) paintStatus(ctx, quota);
           return text;
         }
-        return quotaLine(quota);
+        return reply(quotaLine(quota));
       }
       if (verb === "status") {
         const quota = await liveQuota(ctx);
-        const text = statusText(quota, sessionOf(ctx));
+        const text = reply(statusText(quota, sessionOf(ctx)));
         if (ctx.hasUI) {
           ctx.ui.notify?.(text);
           if (quota) paintStatus(ctx, quota);
@@ -157,7 +159,7 @@ export default function (pi: ExtensionAPI): void {
         return text;
       }
       if (verb === "doctor") {
-        const text = await doctorText(ctx);
+        const text = reply(await doctorText(ctx));
         if (ctx.hasUI) ctx.ui.notify?.(text);
         return text;
       }

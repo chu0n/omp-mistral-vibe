@@ -14,20 +14,29 @@ live material and an issue is visible before it can be fixed.
 
 ## Credential model
 
-**Extension.** The plugin authenticates with the account's OIDC **id token**,
-not an API key (B-1). `oauth.login` returns that token as the access value, the
-rotating refresh token and the expiry; OMP persists them in
-`~/.omp/agent/agent.db`. The plugin never writes a credential file.
+**Extension.** The plugin supports two credentials in OMP's OAuth slot:
+
+- **Launch browser:** the account's OIDC **id token** is the access value, with
+  a rotating refresh token and expiry (B-1).
+- **Use an API key:** a Vibe API key is the access value, marked
+  `mode: "api_key"`; it has no refresh token and is never refreshed (B-15).
+
+OMP persists either credential in `~/.omp/agent/agent.db`. The plugin never
+writes a credential file.
 
 - The id token lives about 15 minutes; OMP refreshes it before expiry (B-9).
 - Mistral rotates the refresh token on every refresh. A rotation whose response
   is lost cannot be recovered client-side and needs one `/login` (B-10, F-2).
+- The API key is long-lived. OMP 19.4.3's TUI login input is not masked; the
+  plugin never logs or prints the key, but the terminal may retain the pasted
+  line in scrollback. Use a dedicated key and rotate it if needed.
 - The provider id is `mistral-vibe`. OMP keys credentials by the exact id, so a
   credential under an older id is never read and cannot be migrated; one
   `/login` after the rename is required (O-15).
 - Two caches are created with mode `0600`: `mistral-vibe-tenant.json`
   (organization and workspace ids) and `mistral-vibe-quota.json` (seat meters).
-  Neither holds a token or authenticates anything.
+  Neither holds a token or authenticates anything. The tenant cache is only
+  used by the browser credential; an API key reads the meters without it.
 
 **Proxy.** `mistral-vibe-proxy` keeps its own credential in a per-user data directory:
 `%APPDATA%\mistral-vibe-proxy`, `~/Library/Application Support/mistral-vibe-proxy`, or
