@@ -12,6 +12,18 @@ the same metadata block, the same reasoning field. That shape is what the API
 measures when it decides which allowance pays for a turn (B-4, B-5, B-6). The
 dialect on the client side does not change the upstream body.
 
+## Provenance
+
+The method came from an earlier local `MistralVibeProxy` prototype: replace the
+client bearer, set the Vibe user-agent, metadata and affinity, default parallel
+tool calls, and forward. That script was the idea, not the specification. This
+implementation was rebuilt from the CLI 3.2.0 captures in
+[protocol/requests](../docs/protocol/requests.md) and does not copy the
+prototype's heuristics: a static process session id, a random per-call message
+id, `call_type` from tool-result presence, `x86_64` arch spelling, wildcard
+CORS, or scrubbing billing errors. Those either miss the measured shape or hide
+the `402` that tells an operator the turn left the seat.
+
 ## Vendor risk
 
 Mistral's notice of 24 November 2026 said third-party harness usage would count

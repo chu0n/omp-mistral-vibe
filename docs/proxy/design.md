@@ -10,6 +10,16 @@ the allowance by the client identity a request carries, not by the editor that
 sent it (B-4, B-6), so the proxy reproduces the captured CLI shape and rebuilds
 every body from an allowlist rather than forwarding what a client sent.
 
+## Provenance
+
+An earlier local `MistralVibeProxy` prototype established the basic relay
+method: swap in the Vibe bearer, set the client identity and metadata, and
+forward. It is the idea, not the reference. The measured captures in
+[protocol/requests](../protocol/requests.md) decide the fields; the prototype's
+static session id, random per-call message id, tool-presence `call_type`,
+`x86_64` arch spelling, wildcard CORS, and billing-error scrubbing are
+deliberately not carried forward.
+
 ## Scope and non-goals
 
 | In scope | Out of scope |
