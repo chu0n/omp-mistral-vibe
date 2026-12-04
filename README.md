@@ -431,8 +431,9 @@ CLI would do, not what the plugin does (C-1 to C-4).
 ## Optional proxy
 
 OMP users need nothing beyond the extension. For other clients, `proxy/` is a
-standalone server that speaks OpenAI Chat Completions, OpenAI Responses, and
-Anthropic Messages, and converts each into the Vibe-shaped request. Node.js
+standalone server that speaks OpenAI Chat Completions, legacy completions,
+OpenAI Responses, and Anthropic Messages, and converts each into the
+Vibe-shaped request. Node.js
 20.10 or newer, no dependencies, loopback by default, `node main.mjs login`
 then `node main.mjs serve` on `127.0.0.1:8790`. It never reads the CLI's
 credential store and refuses an unauthenticated non-loopback bind.

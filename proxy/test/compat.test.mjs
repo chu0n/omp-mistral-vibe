@@ -2,10 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   anthropicToChat,
+  completionRequestToChat,
   completionToMessage,
   completionToResponse,
+  completionToText,
   createAnthropicStream,
   createResponsesStream,
+  createTextCompletionStream,
+  estimateAnthropicInputTokens,
   responsesToChat,
 } from '../compat.mjs';
 
@@ -237,4 +241,40 @@ test('named SSE frames carry both event and data lines', async () => {
   const frame = formatNamedSse({ type: 'message_start', data: { type: 'message_start' } });
   assert.equal(frame.startsWith('event: message_start\ndata: '), true);
   assert.equal(ssePayloads(frame).length, 1);
+});
+
+
+test('a legacy completion prompt becomes one user chat turn', () => {
+  const chat = completionRequestToChat({
+    model: 'mistral-large-4-0',
+    prompt: 'reply ok',
+    max_tokens: 16,
+    temperature: 0.2,
+  });
+  assert.deepEqual(chat.messages, [{ role: 'user', content: 'reply ok' }]);
+  assert.equal(chat.max_tokens, 16);
+  assert.equal(chat.temperature, 0.2);
+});
+
+test('legacy completion output and stream chunks keep the text_completion shape', () => {
+  const text = completionToText(completion, { id: 'cmpl_1', model: 'mistral-large-4-0', created: 1_700_000_000 });
+  assert.equal(text.object, 'text_completion');
+  assert.equal(text.choices[0].text, 'Hello');
+
+  const writer = createTextCompletionStream({ id: 'cmpl_1', model: 'mistral-large-4-0', created: 1_700_000_000 });
+  const chunks = writer.push({
+    chunks: [{ choices: [{ index: 0, delta: { content: 'Hello' }, finish_reason: 'stop' }] }],
+  });
+  assert.equal(chunks[0].object, 'text_completion');
+  assert.equal(chunks[0].choices[0].text, 'Hello');
+  assert.equal(writer.finish()[0].choices[0].finish_reason, 'stop');
+});
+
+test('the Anthropic token estimate is positive and conservative', () => {
+  const tokens = estimateAnthropicInputTokens({
+    system: 'be brief',
+    messages: [{ role: 'user', content: 'reply ok' }],
+  });
+  assert.equal(tokens > 0, true);
+  assert.equal(tokens > 'reply ok'.length, true);
 });

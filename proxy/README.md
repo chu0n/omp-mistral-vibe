@@ -1,10 +1,11 @@
 # mistral-vibe-proxy
 
 An optional, standalone proxy for a Mistral Vibe seat. It speaks OpenAI Chat
-Completions, OpenAI Responses, and Anthropic Messages, and converts every one of
-them into the same Vibe-shaped upstream request. It is the companion to the OMP
-extension in this repository, and independent of it: the extension serves OMP,
-the proxy serves every other client, and neither imports the other.
+Completions, legacy completions, OpenAI Responses, and Anthropic Messages, and
+converts every one of them into the same Vibe-shaped upstream request. It is the
+companion to the OMP extension in this repository, and independent of it: the
+extension serves OMP, the proxy serves every other client, and neither imports
+the other.
 
 The proxy rebuilds the request shape captured from the Vibe CLI and documented
 in [protocol/requests](../docs/protocol/requests.md): the same client identity,
@@ -146,6 +147,17 @@ curl -s http://127.0.0.1:8790/v1/chat/completions \
 Open WebUI: *Admin, Settings, Connections, OpenAI*, URL
 `http://127.0.0.1:8790/v1`, key `none` or the `--token` value.
 
+### Legacy OpenAI completions
+
+```sh
+curl -s http://127.0.0.1:8790/v1/completions \
+  -H 'content-type: application/json' \
+  -d '{"model":"mistral-large-4-0","prompt":"reply ok","max_tokens":16}'
+```
+
+One string prompt per request. `echo`, `suffix`, `logprobs`, and `n` other
+than 1 are rejected; the proxy does not silently change those semantics.
+
 ### OpenAI Responses
 
 ```sh
@@ -177,8 +189,17 @@ export ANTHROPIC_API_KEY=<client token>
 ```
 
 Client tools, tool results, images, thinking levels, and streaming are
-translated. Server tools, documents, and `count_tokens` are not implemented;
-`stop_sequences`, `top_p`, and Anthropic `metadata` are dropped.
+translated. Server tools and documents are not implemented; `stop_sequences`,
+`top_p`, and Anthropic `metadata` are dropped.
+
+`GET /v1/models` returns the OpenAI list by default and the Anthropic
+`ModelInfo` list when the request carries `anthropic-version`. The same header
+selects the Anthropic shape for `GET /v1/models/<id>`. Claude Code can call both
+forms.
+
+`POST /v1/messages/count_tokens` returns a conservative estimate. It is marked
+`x-mistral-vibe-proxy-count: approximate`; there is no vendor tokenizer here, so
+do not treat it as billable or exact.
 
 ### OMP custom provider
 
@@ -234,8 +255,10 @@ token rather than exposing an unauthenticated port.
 | Route | Methods | Notes |
 |---|---|---|
 | `/v1/chat/completions` | `POST` | OpenAI Chat Completions; stream and non-stream; tools |
+| `/v1/completions` | `POST` | Legacy OpenAI completions; one string prompt; stream and non-stream |
 | `/v1/responses` | `POST` | OpenAI Responses; stream and non-stream; function tools |
 | `/v1/messages` | `POST` | Anthropic Messages; stream and non-stream; client tools |
+| `/v1/messages/count_tokens` | `POST` | Conservative input-token estimate, not exact |
 | `/v1/models` | `GET`, `HEAD` | The six seat models |
 | `/v1/models/<id>` | `GET`, `HEAD` | One model, case-insensitive id and aliases |
 | `/healthz` | `GET`, `HEAD` | Liveness only; no credential detail; no auth |
@@ -247,9 +270,9 @@ unlisted `Origin` is refused with `403` before that. An unknown route answers
 `404`; a known route with the wrong method answers `405` and an `Allow` header.
 
 Every model route above also answers without the `/v1` prefix. Nothing else
-exists: no legacy `/v1/completions`, no embeddings, OCR, audio, files, batches,
-`count_tokens`, server-side Responses state, or accounts pool. Discovery exists
-only through the six-model `/v1/models` list.
+exists: no embeddings, OCR, audio, files, batches, server-side Responses state,
+or accounts pool. Discovery exists only through the six-model `/v1/models`
+list.
 
 `GET /v1/models` returns ids, context windows, output caps, vision flags,
 `reasoning_effort` ladders, and list prices (USD per million tokens). A
@@ -282,6 +305,10 @@ both a list and a string.
 | `reasoning_content` (default) | Chat: `delta.reasoning_content`; Responses: a reasoning item and `reasoning_summary_text.delta`; Anthropic: a `thinking` block |
 | `content` | thinking is folded into the answer for every dialect, for strict clients |
 | `off` | thinking is dropped for every dialect |
+
+Legacy text completions have no reasoning field; the default drops reasoning
+there. Use `--thinking content` if a legacy client should see it folded into the
+text.
 
 `finish_reason: model_length` becomes `length`. Usage is preserved when the
 Chat client asks with `stream_options.include_usage`, is always included in a
@@ -369,8 +396,9 @@ the module map.
   `top_p`, and Anthropic `metadata` are dropped. Images inside a tool result
   are flattened to their text.
 - The adapters preserve thinking, tools, usage, and terminal events, but they
-  do not reproduce every field of the public APIs. The model list has one
-  shape: the OpenAI list.
+  do not reproduce every field of the public APIs.
+- `count_tokens` is a character-based estimate with a conservative divisor. It
+  is not an exact Mistral tokenizer and has no billing effect.
 - Message objects keep `role`, `content`, `tool_calls`, and `tool_call_id`.
   Replayed `reasoning_content` is dropped, because the API rejects it with
   `422` (P-22).

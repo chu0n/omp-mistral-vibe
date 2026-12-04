@@ -472,6 +472,112 @@ export function anthropicToChat(request) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Legacy OpenAI completions -> Chat Completions                       */
+/* ------------------------------------------------------------------ */
+
+/** Convert a legacy `/v1/completions` body into one user chat turn. */
+export function completionRequestToChat(request) {
+  if (!isObject(request)) throw new CompatError('The request body must be a JSON object.');
+  let prompt;
+  if (typeof request.prompt === 'string') prompt = request.prompt;
+  else if (Array.isArray(request.prompt) && request.prompt.length === 1 && typeof request.prompt[0] === 'string') {
+    prompt = request.prompt[0];
+  } else {
+    throw new CompatError('prompt must be one string; multiple prompts are not supported.', {
+      code: 'unsupported_parameter',
+      param: 'prompt',
+    });
+  }
+  if (request.n !== undefined && request.n !== 1) {
+    throw new CompatError('n is not supported: this proxy serves one completion per request.', {
+      code: 'unsupported_parameter',
+      param: 'n',
+    });
+  }
+  if (request.echo === true || request.suffix !== undefined || request.logprobs !== undefined) {
+    throw new CompatError('echo, suffix, and logprobs are not supported by this proxy.', {
+      code: 'unsupported_parameter',
+      param: request.echo === true ? 'echo' : request.suffix !== undefined ? 'suffix' : 'logprobs',
+    });
+  }
+
+  const payload = {
+    model: request.model,
+    messages: [{ role: 'user', content: prompt }],
+    stream: request.stream === true,
+  };
+  if (typeof request.temperature === 'number') payload.temperature = request.temperature;
+  if (Number.isInteger(request.max_tokens)) payload.max_tokens = request.max_tokens;
+  return payload;
+}
+
+/** Build a legacy `text_completion` from an assembled chat completion. */
+export function completionToText(completion, { id, model, created }) {
+  const choice = completion.choices?.[0] ?? {};
+  const message = choice.message ?? {};
+  const result = {
+    id,
+    object: 'text_completion',
+    created,
+    model,
+    choices: [{
+      text: typeof message.content === 'string' ? message.content : '',
+      index: 0,
+      logprobs: null,
+      finish_reason: choice.finish_reason ?? 'stop',
+    }],
+  };
+  if (completion.usage) result.usage = completion.usage;
+  return result;
+}
+
+/** Translate chat deltas into legacy `text_completion` stream chunks. */
+export function createTextCompletionStream({ id, model, created }) {
+  let finishReason;
+  const frame = (text, finish = null) => ({
+    id,
+    object: 'text_completion',
+    created,
+    model,
+    choices: [{ text, index: 0, logprobs: null, finish_reason: finish }],
+  });
+
+  return {
+    push({ chunks = [] } = {}) {
+      const out = [];
+      for (const chunk of chunks) {
+        for (const choice of chunk.choices ?? []) {
+          const text = choice.delta?.content;
+          if (typeof text === 'string' && text !== '') out.push(frame(text));
+          if (typeof choice.finish_reason === 'string') finishReason = choice.finish_reason;
+        }
+      }
+      return out;
+    },
+    finish() {
+      return [frame('', finishReason ?? 'stop')];
+    },
+    usage(usage) {
+      return { id, object: 'text_completion', created, model, choices: [], usage };
+    },
+  };
+}
+
+/**
+ * Approximate Anthropic input tokens without a vendor tokenizer. The estimate
+ * is deliberately conservative and only supports context budgeting; it never
+ * affects the upstream request or billing.
+ */
+export function estimateAnthropicInputTokens(request) {
+  const text = JSON.stringify({
+    system: request?.system,
+    messages: request?.messages,
+    tools: request?.tools,
+  });
+  return Math.max(1, Math.ceil((typeof text === 'string' ? text : '').length / 3));
+}
+
+/* ------------------------------------------------------------------ */
 /* Chat completion -> Responses object and stream                      */
 /* ------------------------------------------------------------------ */
 

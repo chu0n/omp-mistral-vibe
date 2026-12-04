@@ -652,3 +652,75 @@ test('Mistral public aliases resolve to the seat ids', async (t) => {
   await response.text();
   assert.equal(upstream.requests[0].body.model, 'mistral-large-4-0');
 });
+
+test('the legacy completions endpoint returns a text_completion with the Vibe shape', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const proxy = await startProxy(t, { upstream: upstream.url });
+
+  const response = await fetch(`${proxy.base}/v1/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'mistral-large-4-0', prompt: 'reply ok', max_tokens: 16 }),
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.object, 'text_completion');
+  assert.equal(body.choices[0].text, 'Hello');
+
+  const recorded = upstream.requests[0];
+  assert.equal(recorded.body.messages[0].content, 'reply ok');
+  assert.equal(recorded.body.metadata.client_name, 'vibe_client');
+  assert.equal(recorded.body.max_tokens, 16);
+});
+
+test('the legacy completions stream emits text_completion chunks and one [DONE]', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const proxy = await startProxy(t, { upstream: upstream.url });
+
+  const response = await fetch(`${proxy.base}/v1/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'mistral-large-4-0', prompt: 'reply ok', stream: true, stream_options: { include_usage: true } }),
+  });
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  assert.equal(text.includes('data: [DONE]'), true);
+
+  const chunks = text
+    .split('\n\n')
+    .filter((frame) => frame.startsWith('data: '))
+    .map((frame) => frame.slice(6))
+    .filter((payload) => payload !== '[DONE]')
+    .map((payload) => JSON.parse(payload));
+  assert.equal(chunks.some((chunk) => chunk.choices?.[0]?.text === 'Hello'), true);
+  assert.equal(chunks.some((chunk) => chunk.usage?.total_tokens === 5), true);
+});
+
+test('Anthropic clients get Anthropic model and count_tokens shapes', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const proxy = await startProxy(t, { upstream: upstream.url });
+
+  const models = await fetch(`${proxy.base}/v1/models`, { headers: { 'anthropic-version': '2023-06-01' } });
+  assert.equal(models.status, 200);
+  const list = await models.json();
+  assert.equal(list.has_more, false);
+  assert.equal(list.data.length, 6);
+  assert.equal(list.data[0].type, 'model');
+  assert.equal(typeof list.data[0].created_at, 'string');
+
+  const one = await fetch(`${proxy.base}/v1/models/mistral-large-4-0`, { headers: { 'anthropic-version': '2023-06-01' } });
+  assert.equal(one.status, 200);
+  assert.equal((await one.json()).display_name, 'Mistral Large 4');
+
+  const count = await fetch(`${proxy.base}/v1/messages/count_tokens`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({
+      model: 'mistral-large-4-0',
+      messages: [{ role: 'user', content: 'reply ok' }],
+    }),
+  });
+  assert.equal(count.status, 200);
+  assert.equal(count.headers.get('x-mistral-vibe-proxy-count'), 'approximate');
+  assert.equal((await count.json()).input_tokens > 0, true);
+});

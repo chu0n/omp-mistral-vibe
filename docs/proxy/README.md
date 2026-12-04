@@ -1,11 +1,11 @@
 # Proxy documentation
 
 This directory documents `proxy/`, the optional standalone proxy in this
-repository. It speaks OpenAI Chat Completions, OpenAI Responses, and Anthropic
-Messages, and converts all three into one Vibe-shaped upstream request. It is a
-separate artifact from the OMP extension: the extension registers a provider
-inside OMP, the proxy is a local HTTP server for any supported client, and
-neither imports the other.
+repository. It speaks OpenAI Chat Completions, legacy completions, OpenAI
+Responses, and Anthropic Messages, and converts all four into one Vibe-shaped
+upstream request. It is a separate artifact from the OMP extension: the
+extension registers a provider inside OMP, the proxy is a local HTTP server for
+any supported client, and neither imports the other.
 
 The root [documentation map](../README.md) covers the extension. These pages
 cover the proxy. Where a statement is shared, it cites the evidence ledger in
@@ -61,8 +61,8 @@ follow it.
 
 ## Scope
 
-These pages describe the shipped proxy: three client dialects, six seat models,
-one credential, one local server. They do not describe legacy
-`/v1/completions`, embeddings, OCR, audio, files, batches, server-side
-Responses state, Anthropic `count_tokens`, multiple accounts, or a management
-interface; the proxy implements none of those.
+These pages describe the shipped proxy: four chat dialects, six seat models,
+one credential, one local server. They do not describe embeddings, OCR, audio,
+files, batches, server-side Responses state, an exact Anthropic tokenizer,
+multiple accounts, or a management interface; the proxy implements none of
+those.

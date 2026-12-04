@@ -1,9 +1,9 @@
 # Proxy design
 
 `proxy/` is a standalone server for one Mistral Vibe seat. It accepts OpenAI
-Chat Completions, OpenAI Responses, and Anthropic Messages. It is optional,
-independent of the OMP extension, and implemented in plain ESM JavaScript on
-Node 20.10 or newer with no runtime dependencies.
+Chat Completions, legacy completions, OpenAI Responses, and Anthropic Messages.
+It is optional, independent of the OMP extension, and implemented in plain ESM
+JavaScript on Node 20.10 or newer with no runtime dependencies.
 
 The design follows one rule: the request shape is the contract. The API picks
 the allowance by the client identity a request carries, not by the editor that
@@ -24,8 +24,9 @@ deliberately not carried forward.
 
 | In scope | Out of scope |
 |---|---|
-| `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` | Legacy `/v1/completions`, embeddings, OCR, audio, files, batches |
-| Streaming and non-streaming for all three dialects | Server-side Responses state, `count_tokens`, built-in server tools |
+| `POST /v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages` | Embeddings, OCR, audio, files, batches |
+| Streaming and non-streaming for all four chat dialects | Server-side Responses state, exact tokenizer, built-in server tools |
+| Approximate Anthropic `count_tokens` and Anthropic model shapes | Billing or accounting from the estimate |
 | `GET /v1/models` and one model by id | Model catalogue discovery beyond the six ids |
 | `GET /healthz`, `/v1/proxy/status`, `/v1/proxy/quota` | Management UI, usage history, multi-account pools |
 | Six seat models with their ladders, prices, and aliases | Sharing a seat between people, resale, per-client quotas |
@@ -52,7 +53,7 @@ hand; there is no shared module and no parity test between them.
 | `main.mjs` | Command dispatch, Node version guard, startup banner, login output, shutdown | none; the entry point |
 | `config.mjs` | Flag parsing, environment merge, validation, defaults, help text | `parseArgv`, `resolveConfig`, `VERSION` |
 | `server.mjs` | HTTP server, routing, guards, shared chat pipeline, error mapping | `createProxyServer`, `mapUpstreamError` |
-| `compat.mjs` | Responses and Anthropic request conversion, response objects, named SSE writers | `responsesToChat`, `anthropicToChat`, `createResponsesStream`, `createAnthropicStream` |
+| `compat.mjs` | Legacy, Responses, and Anthropic request conversion; response objects; named SSE writers | `completionRequestToChat`, `responsesToChat`, `anthropicToChat`, `createTextCompletionStream`, `createResponsesStream`, `createAnthropicStream` |
 | `auth.mjs` | OIDC discovery, device grant, refresh, tenant discovery, credential manager | `CredentialManager`, `startDeviceLogin`, `AuthError` |
 | `store.mjs` | Data directory, atomic writes, lock file, worktree guard | `writeJsonAtomic`, `withLock`, `StoreError` |
 | `catalog.mjs` | Six models: ids, context, vision, ladders, maximum output, prices | `CATALOG`, `findModel`, `modelListPayload` |
@@ -88,14 +89,15 @@ flowchart LR
 5. Every other route checks the client token when `--token` is set. The token
    is accepted as `Authorization: Bearer`, `x-api-key`, or `api-key`; the
    comparison is constant-time over SHA-256 digests.
-6. The router matches eight route forms, with or without the `/v1` prefix and
+6. The router matches ten route forms, with or without the `/v1` prefix and
    with a doubled `/v1/v1` collapsed. Anything else is `404`, and a known route
    with the wrong method is `405` plus `Allow`.
-7. For the three model routes, the content type must contain
+7. For the model routes, the content type must contain
    `application/json` (`415`), the body must fit `--max-body-bytes` (`413`),
    and it must parse as a JSON object (`400`).
-8. `compat.mjs` converts a Responses or Anthropic body into the same chat
-   payload, or rejects a field that needs state the proxy does not keep.
+8. `compat.mjs` converts a legacy completion, Responses, or Anthropic body into
+   the same chat payload, or rejects a field that needs state the proxy does
+   not keep.
 9. The model id is resolved case-insensitively against the catalogue, after
    stripping a provider prefix and applying the public aliases; an unknown id
    is `404` with the six available ids in the message.
@@ -256,8 +258,10 @@ cannot depend on which SDK the client used.
 | Client route | Request conversion | Response conversion |
 |---|---|---|
 | `/v1/chat/completions` | none | Chat chunks or `chat.completion` |
+| `/v1/completions` | one string `prompt` to one user message | `text_completion` chunks or object |
 | `/v1/responses` | `input`, `instructions`, function tools, function call/output items, `reasoning.effort` | `response.*` events or a `response` object with `output_text` |
 | `/v1/messages` | `system`, text/image/tool blocks, client tools, `thinking`, `output_config.effort` | `message_start`/content events/`message_stop` or a `message` object |
+| `/v1/messages/count_tokens` | message/tool serialization | conservative `input_tokens` estimate |
 
 Responses function calls become assistant `tool_calls`, and
 `function_call_output` becomes a `tool` message. Anthropic `tool_use` becomes
@@ -268,13 +272,19 @@ reasoning item plus summary deltas, Anthropic uses a `thinking` block.
 
 The adapters are deliberately stateless. Responses `previous_response_id`,
 `conversation`, `background`, `item_reference`, file inputs, built-in tools,
-and structured `text.format` are rejected. Anthropic server tools, documents,
-and `count_tokens` are not implemented; `stop_sequences`, `top_p`, and
-Anthropic `metadata` are dropped. An unknown or unusable field fails with a
-typed error instead of being forwarded to the strict upstream schema.
+and structured `text.format` are rejected. Anthropic server tools and documents
+are not implemented; `stop_sequences`, `top_p`, and Anthropic `metadata` are
+dropped. An unknown or unusable field fails with a typed error instead of being
+forwarded to the strict upstream schema.
 
-Chat streams keep the `[DONE]` sentinel. Responses streams end with
-`response.completed` or `response.failed`; Anthropic streams end with
+`count_tokens` serializes the Anthropic body and divides its character count
+by three. It is conservative context budgeting, deliberately marked
+`x-mistral-vibe-proxy-count: approximate`, and never affects the upstream
+request or billing. `/v1/models` switches to Anthropic `ModelInfo` shapes when
+`anthropic-version` is present; otherwise it returns the OpenAI list.
+
+Chat and legacy completions keep the `[DONE]` sentinel. Responses streams end
+with `response.completed` or `response.failed`; Anthropic streams end with
 `message_stop` or an `error` event. The named-SSE writer emits both the
 `event:` name and the JSON `data:` line.
 
@@ -303,8 +313,8 @@ for usage, and includes the object in a non-stream response.
 A non-stream request is served from the same translated deltas: content,
 reasoning, and tool calls merged by index, `content: null` when the answer is
 only tool calls, and usage when the upstream sent it. Chat returns that
-`chat.completion` directly; Responses and Anthropic convert it into their own
-object. Because all paths share the translator, they cannot disagree.
+`chat.completion` directly; legacy, Responses, and Anthropic convert it into
+their own object. Because all paths share the translator, they cannot disagree.
 
 The SSE parser is incremental: it normalizes CRLF and a lone CR to LF, holds
 back a trailing CR that may pair with the next chunk, splits frames on a blank
@@ -387,7 +397,7 @@ The suite runs offline with `node --test` and needs no credential.
 | `test/translate.test.mjs` | SSE splits and CRLF, typed parts, modes, finish mapping, usage, assembly |
 | `test/compat.test.mjs` | Responses input/tools, Anthropic blocks/tools, response objects, named streams |
 | `test/auth-store.test.mjs` | Atomic writes, modes, lock, device grant, rotation, retry, single-flight |
-| `test/server.test.mjs` | Routing, guards, error mapping, all three dialects, tenant headers, watchdog, disconnect |
+| `test/server.test.mjs` | Routing, guards, error mapping, four chat dialects, Anthropic models and count, tenant headers, watchdog, disconnect |
 
 The HTTP tests start the real server on an ephemeral port and a local mock
 upstream, so the request shape and the response frames are exercised end to
@@ -415,10 +425,13 @@ end without reaching Mistral.
 
 - One credential and one account. There is no pool, no rotation across
   accounts, and no per-client accounting.
-- The three dialects share one stateless pipeline. Responses state, Anthropic
-  server tools, file inputs, and built-in vendor tools are not implemented.
+- The four chat dialects share one stateless pipeline. Responses state,
+  Anthropic server tools, file inputs, and built-in vendor tools are not
+  implemented.
 - Anthropic `stop_sequences`, `top_p`, and `metadata` are dropped, and images
   inside a tool result are flattened to text.
+- `count_tokens` is an estimate, not a tokenizer; it must not be used for
+  billing or exact context limits.
 - Image content is forwarded unchanged; its acceptance by the upstream schema
   is not verified here.
 - The proxy listens over plain HTTP. TLS termination, if any, belongs to a

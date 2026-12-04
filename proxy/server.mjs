@@ -10,7 +10,7 @@ import http from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { VERSION } from './config.mjs';
-import { MODEL_IDS, findModel, modelListPayload, modelPayload } from './catalog.mjs';
+import { MODEL_IDS, anthropicModelListPayload, anthropicModelPayload, findModel, modelListPayload, modelPayload } from './catalog.mjs';
 import { ShapeError, conversationKeyFor, shapeRequest, uuidFromHash } from './shape.mjs';
 import { createCompletionAccumulator, createSseParser, formatSse, translateChunk, usageChunk } from './translate.mjs';
 import { AuthError } from './auth.mjs';
@@ -18,10 +18,14 @@ import { StoreError } from './store.mjs';
 import {
   CompatError,
   anthropicToChat,
+  completionRequestToChat,
   completionToMessage,
   completionToResponse,
+  completionToText,
   createAnthropicStream,
   createResponsesStream,
+  createTextCompletionStream,
+  estimateAnthropicInputTokens,
   formatNamedSse,
   responsesToChat,
 } from './compat.mjs';
@@ -780,6 +784,96 @@ async function handleAnthropic(req, res, ctx) {
   logger?.info?.('messages.completed', { req: requestId, model: prepared.model.id, stream: true, upstream: prepared.upstreamStatus });
 }
 
+async function handleCompletions(req, res, ctx) {
+  const { logger, corsHeaders, requestId } = ctx;
+  const payload = await readJsonBody(req, res, ctx, corsHeaders);
+  if (!payload) return;
+
+  let chatPayload;
+  try {
+    chatPayload = completionRequestToChat(payload);
+  } catch (error) {
+    if (compatFailure(res, error, corsHeaders)) return;
+    throw error;
+  }
+
+  const prepared = await openChat({ payload: chatPayload, req, res, ctx, corsHeaders, requestId });
+  if (!prepared) return;
+
+  const id = `cmpl-${prepared.responseId.slice('chatcmpl-'.length)}`;
+  if (payload.stream !== true) {
+    const { completion, failure } = await collectChat(prepared, ctx, requestId);
+    if (failure) {
+      const failed = streamFailure(failure, prepared.controller);
+      if (failed.code === 'client_closed') return;
+      sendError(res, failed.timeout ? 504 : 502, {
+        message: failed.timeout ? 'The upstream stream went silent.' : 'The upstream stream failed.',
+        type: 'api_error',
+        code: failed.errorCode,
+      }, prepared.baseHeaders);
+      return;
+    }
+    sendJson(res, 200, completionToText(completion, {
+      id,
+      model: prepared.model.id,
+      created: prepared.created,
+    }), prepared.baseHeaders);
+    logger?.info?.('completions.completed', { req: requestId, model: prepared.model.id, stream: false, upstream: prepared.upstreamStatus });
+    return;
+  }
+
+  writeSseHead(res, prepared.baseHeaders, req);
+  const writer = createTextCompletionStream({ id, model: prepared.model.id, created: prepared.created });
+  const wantsUsage = payload.stream_options?.include_usage === true;
+  const { usage, failure } = await streamChat(prepared, ctx, requestId, async (result) => {
+    for (const frame of writer.push(result)) await writeFrame(res, formatSse(frame));
+  });
+
+  if (failure) {
+    const failed = streamFailure(failure, prepared.controller);
+    if (failed.code !== 'client_closed') {
+      await writeFrame(res, formatSse(errorEnvelope({
+        message: failed.message,
+        type: 'api_error',
+        code: failed.errorCode,
+      })));
+      logger?.warn?.('completions.stream_failed', { req: requestId, code: failed.code ?? 'unknown' });
+    }
+  } else {
+    for (const frame of writer.finish()) await writeFrame(res, formatSse(frame));
+    if (wantsUsage && usage) await writeFrame(res, formatSse(writer.usage(usage)));
+  }
+  await writeFrame(res, 'data: [DONE]\n\n');
+  if (!res.writableEnded) res.end();
+  logger?.info?.('completions.completed', { req: requestId, model: prepared.model.id, stream: true, upstream: prepared.upstreamStatus });
+}
+
+async function handleAnthropicCountTokens(req, res, ctx) {
+  const { corsHeaders } = ctx;
+  const payload = await readJsonBody(req, res, ctx, corsHeaders, sendAnthropicError);
+  if (!payload) return;
+  const model = findModel(payload.model);
+  if (!model) {
+    sendAnthropicError(res, 404, {
+      message: `Model '${String(payload.model ?? '').slice(0, 64)}' is not available.`,
+      type: 'invalid_request_error',
+      code: 'model_not_found',
+      param: 'model',
+    }, corsHeaders);
+    return;
+  }
+  try {
+    anthropicToChat(payload);
+  } catch (error) {
+    if (compatFailure(res, error, corsHeaders, sendAnthropicError)) return;
+    throw error;
+  }
+  sendJson(res, 200, { input_tokens: estimateAnthropicInputTokens(payload) }, {
+    ...corsHeaders,
+    'x-mistral-vibe-proxy-count': 'approximate',
+  });
+}
+
 async function handleStatus(res, ctx, corsHeaders) {
   const { config, credentials } = ctx;
   const status = await credentials.status();
@@ -836,7 +930,10 @@ async function handleRequest(req, res, ctx) {
   const method = req.method ?? 'GET';
   const url = new URL(req.url ?? '/', 'http://placeholder');
   const pathname = canonicalPath(url.pathname);
-  const routeError = pathname === '/v1/messages' ? sendAnthropicError : sendError;
+  const anthropicRequest = typeof req.headers['anthropic-version'] === 'string';
+  const routeError = pathname === '/v1/messages' || pathname === '/v1/messages/count_tokens'
+    ? sendAnthropicError
+    : sendError;
   const state = ctx.state;
   const logLine = { req: requestId, method, path: pathname };
 
@@ -884,7 +981,7 @@ async function handleRequest(req, res, ctx) {
         methodNotAllowed(res, ['GET', 'HEAD'], corsHeaders);
         return;
       }
-      sendJson(res, 200, modelListPayload(), corsHeaders);
+      sendJson(res, 200, anthropicRequest ? anthropicModelListPayload() : modelListPayload(), corsHeaders);
       return;
     }
 
@@ -905,7 +1002,7 @@ async function handleRequest(req, res, ctx) {
         sendError(res, 404, { message: `Model '${id.slice(0, 64)}' is not available.`, type: 'invalid_request_error', code: 'model_not_found', param: 'model' }, corsHeaders);
         return;
       }
-      sendJson(res, 200, modelPayload(model), corsHeaders);
+      sendJson(res, 200, anthropicRequest ? anthropicModelPayload(model) : modelPayload(model), corsHeaders);
       return;
     }
 
@@ -918,12 +1015,30 @@ async function handleRequest(req, res, ctx) {
       return;
     }
 
+    if (pathname === '/v1/completions') {
+      if (method !== 'POST') {
+        methodNotAllowed(res, ['POST'], corsHeaders);
+        return;
+      }
+      await handleCompletions(req, res, { ...ctx, requestId, corsHeaders });
+      return;
+    }
+
     if (pathname === '/v1/responses') {
       if (method !== 'POST') {
         methodNotAllowed(res, ['POST'], corsHeaders);
         return;
       }
       await handleResponses(req, res, { ...ctx, requestId, corsHeaders });
+      return;
+    }
+
+    if (pathname === '/v1/messages/count_tokens') {
+      if (method !== 'POST') {
+        methodNotAllowed(res, ['POST'], corsHeaders, sendAnthropicError);
+        return;
+      }
+      await handleAnthropicCountTokens(req, res, { ...ctx, requestId, corsHeaders });
       return;
     }
 

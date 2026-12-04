@@ -125,3 +125,32 @@ export function modelPayload(model) {
 export function modelListPayload() {
   return { object: 'list', data: CATALOG.map(modelEntry) };
 }
+
+const ANTHROPIC_CREATED_AT = new Date(CATALOG_CREATED * 1000).toISOString();
+
+/** An Anthropic ModelInfo object; capabilities are omitted as unknown. */
+export function anthropicModelPayload(model) {
+  return {
+    type: 'model',
+    id: model.id,
+    display_name: model.name,
+    created_at: ANTHROPIC_CREATED_AT,
+    capabilities: null,
+    deprecated_at: null,
+    lifecycle: 'active',
+    line: null,
+    max_input_tokens: model.contextWindow,
+    max_tokens: effectiveMaxOutput(model),
+    retires_at: null,
+  };
+}
+
+export function anthropicModelListPayload() {
+  const data = CATALOG.map(anthropicModelPayload);
+  return {
+    data,
+    has_more: false,
+    first_id: data[0]?.id ?? null,
+    last_id: data.at(-1)?.id ?? null,
+  };
+}
