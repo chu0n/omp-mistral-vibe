@@ -127,9 +127,9 @@ totals:
 
 The glyph fills from the bottom with `▁▂▃▄▅▆▇█`, rounded but never empty above
 0% and never full before 100%, as Vibe's `level()` gauge does. The unfilled top
-is painted with OMP's `selectedBg`, a track distinct from `statusLineBg`, so it
-reads as the dimmed remainder of a battery. The fill is accent below 75%, warning
-from 75%, and error from 90%;
+is painted with OMP's `borderMuted`, which stays gray on both the dark and light
+themes; `selectedBg` is nearly white on light and `statusLineBg` is the row
+itself. The fill is accent below 75%, warning from 75%, and error from 90%;
 `PAYG` accounts stay accent because usage past 100% is billed instead of paused.
 
 Set `MISTRAL_VIBE_BAR=full|mini` to override the width choice. `display off`

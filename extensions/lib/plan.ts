@@ -68,9 +68,10 @@ const VIBE_URL = "https://github.com/mistralai/mistral-vibe";
  * same prompt shape is sent here: a warning, the relevant links, and a typed
  * `yes` before any browser or network action.
  */
-export const RISK_ACCEPT = "yes";
-export const RISK_WARNING = [
-  "⚠ Mistral Vibe: use at your own risk",
+const RISK_ACCEPT = "yes";
+const RISK_LABEL = "at your own risk";
+const RISK_WARNING = [
+  `⚠ Mistral Vibe: use ${RISK_LABEL}`,
   "",
   "Mistral Vibe is a personal coding seat for the official client, not a general-purpose API plan. This plugin reuses your Vibe sign-in from another harness, so Mistral may treat the traffic as unexpected: the account can be limited, suspended, or closed, and usage still counts against your Vibe plan.",
   "",
@@ -100,14 +101,14 @@ export const LOGIN_TEXT = {
 
 /** Terminal list labels, where OMP has no group header. */
 export const LOGIN_METHOD_NAMES = {
-  browser: `Mistral Vibe — ${LOGIN_TEXT.browser} (${LOGIN_TEXT.browserRecommended})`,
-  apiKey: `Mistral Vibe — ${LOGIN_TEXT.apiKey}`,
+  browser: `Mistral Vibe — ${LOGIN_TEXT.browser} (${LOGIN_TEXT.browserRecommended}, ${RISK_LABEL})`,
+  apiKey: `Mistral Vibe — ${LOGIN_TEXT.apiKey} (${RISK_LABEL})`,
 } as const;
 
-/** Nested picker labels; the group header already names Mistral Vibe. */
+/** Nested picker labels and the host-owned login sheet title. */
 export const LOGIN_GROUP_LABELS = {
-  browser: `${LOGIN_TEXT.browser} (${LOGIN_TEXT.browserRecommended})`,
-  apiKey: LOGIN_TEXT.apiKey,
+  browser: `${LOGIN_TEXT.browser} (${LOGIN_TEXT.browserRecommended}, ${RISK_LABEL})`,
+  apiKey: `${LOGIN_TEXT.apiKey} (${RISK_LABEL})`,
 } as const;
 
 /** What OMP hands an extension provider's `oauth.login`. */

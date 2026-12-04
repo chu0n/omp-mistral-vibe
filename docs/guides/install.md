@@ -110,10 +110,10 @@ OMP shows one **Mistral Vibe (Launch browser or API key)** row; opening it
 shows the two methods in the official Vibe CLI words:
 
 ```text
-╭─ Mistral Vibe ─────────────────────────────────────────────╮
-│ ❯ Launch browser (Recommended)                              │
-│   Use an API key                                            │
-╰─────────────────────────────────────────────────────────────╯
+╭─ Mistral Vibe ────────────────────────────────────────────────╮
+│ ❯ Launch browser (Recommended, at your own risk)              │
+│   Use an API key (at your own risk)                           │
+╰───────────────────────────────────────────────────────────────╯
 ```
 
 | Method | Official text | Result |
@@ -127,7 +127,8 @@ omp login mistral-vibe-api-key    # Use an API key
 ```
 
 The terminal provider list has no group header; it shows **Mistral Vibe — Launch
-browser (Recommended)** and **Mistral Vibe — Use an API key** at the end. OMP's custom OAuth rows omit `loginGroup`, so the plugin installs a
+browser (Recommended, at your own risk)** and **Mistral Vibe — Use an API key
+(at your own risk)** at the end. OMP's custom OAuth rows omit `loginGroup`, so the plugin installs a
 non-enumerable getter keyed to the two ids. The alias stores into
 `mistral-vibe`, so both methods feed the same models and credential.
 
@@ -155,10 +156,17 @@ e.g., yes
 >
 ```
 
+OMP owns the sheet border and builds its title from the selected row, so the
+border reads `Launch browser (Recommended, at your own risk)` or `Use an API key
+(at your own risk)`; the plugin cannot add a separate `Login to Mistral Vibe`
+heading.
+
 Until the answer is `yes`, the plugin opens no browser, requests no device code,
-and sends no API request. A blank answer, `no`, or Escape ends the sign-in with
+and sends no API request. A blank answer or `no` ends the sign-in with
 `Mistral Vibe sign-in cancelled: risk not accepted`; no credential is stored.
-The prompt is sent with `riskAcknowledgement: true`, so OMP's RPC login path
+Escape is handled by OMP before the answer reaches the plugin, so it closes the
+sheet with `Login cancelled` instead. The prompt is sent with
+`riskAcknowledgement: true`, so OMP's RPC login path
 allows this one non-secret prompt before `onAuth` and still refuses secret
 input there (O-26). OMP's catalogue-level `loginWarning` cannot be set by an
 extension provider, so the plugin sends the same prompt shape itself.
@@ -219,7 +227,8 @@ Waiting for browser authorization (code: <user code>)…
 
 | Result | Message | Meaning |
 |---|---|---|
-| Risk not accepted | `Mistral Vibe sign-in cancelled: risk not accepted` | Nothing was opened or sent; run `/login` and type `yes` |
+| Risk not accepted | `Mistral Vibe sign-in cancelled: risk not accepted` | Blank answer or `no`; nothing was opened or sent |
+| Sheet closed | `Login cancelled` | Escape or close; nothing was opened or sent |
 | Approved | The prompt closes; the credential is stored | Continue to the first turn |
 | Not approved in time | `Vibe plan sign-in timeout: device approval did not finish in time` | Run `/login` again |
 | Rejected or failed | `Vibe plan sign-in failed: <detail>` | The detail is the OAuth error, for example a denied approval |

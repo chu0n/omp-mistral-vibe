@@ -38,7 +38,7 @@ provider.
 | Concern | Behavior |
 |---|---|
 | Transport | OpenAI-compatible Chat Completions against `https://api.mistral.ai/v1`. |
-| Authentication | `/login` shows one **Mistral Vibe** group with **Launch browser (Recommended)** and **Use an API key**. Both methods store into the same `mistral-vibe` OAuth credential. The browser flow keeps and refreshes the OIDC pair; the key flow stores a long-lived key and never calls the refresh endpoint. |
+| Authentication | `/login` shows one **Mistral Vibe** group with **Launch browser (Recommended, at your own risk)** and **Use an API key (at your own risk)**. Both methods store into the same `mistral-vibe` OAuth credential. The browser flow keeps and refreshes the OIDC pair; the key flow stores a long-lived key and never calls the refresh endpoint. |
 | Billing | The request carries the Vibe client shape, so turns bill the seat and the API meter stays flat. |
 | Models | Wire ids, context windows and vision flags from the seat catalogue; reasoning levels from the vendor model cards; prices from Mistral's list prices. |
 | Reasoning | Each model's accepted `reasoning_effort` values, resolved through OMP's real thinking keys and clamped per call. |
@@ -100,10 +100,10 @@ OMP shows one **Mistral Vibe (Launch browser or API key)** row; opening it
 shows the two methods in the official Vibe CLI words:
 
 ```text
-╭─ Mistral Vibe ─────────────────────────────────────────────╮
-│ ❯ Launch browser (Recommended)                              │
-│   Use an API key                                            │
-╰─────────────────────────────────────────────────────────────╯
+╭─ Mistral Vibe ────────────────────────────────────────────────╮
+│ ❯ Launch browser (Recommended, at your own risk)              │
+│   Use an API key (at your own risk)                           │
+╰───────────────────────────────────────────────────────────────╯
 ```
 
 | Method | Official text | What it does |
@@ -136,7 +136,8 @@ omp login mistral-vibe-api-key    # Use an API key
 ```
 
 The terminal provider list has no group header; it shows **Mistral Vibe — Launch
-browser (Recommended)** and **Mistral Vibe — Use an API key** at the end. The direct commands above are unambiguous.
+browser (Recommended, at your own risk)** and **Mistral Vibe — Use an API key
+(at your own risk)** at the end. The direct commands above are unambiguous.
 
 The browser method currently signs in to **Mistral AI** only. The official
 wizard's **Other** branch (a Mistral-compatible deployment on another domain) is
@@ -255,7 +256,7 @@ forms, switched with `/mistral-vibe display text|bar`:
 The filled circle means the meters are under 30 minutes old; it becomes `○`
 after that. The bar is ten cells: accent `█▏▎▍▌▋▊▉` for used, muted `░` for
 unused. Under 80 columns it collapses to Vibe's battery cell plus the compact
-money totals: `▁▂▃▄▅▆▇█`, filled from the bottom with OMP's `selectedBg` as the
+money totals: `▁▂▃▄▅▆▇█`, filled from the bottom with OMP's `borderMuted` as the
 dim remainder. The `ctx` suffix is opt-in and comes from `ctx.getContextUsage()`. It
 repaints at session start, after every turn, and every ten minutes (O-18,
 O-22). `/mistral-vibe` also completes its verbs and display modes in the TUI.

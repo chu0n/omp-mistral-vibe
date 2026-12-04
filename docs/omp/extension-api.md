@@ -276,7 +276,7 @@ windows and ladders, and a seat-catalogue change is a code change (M-1, Q-4).
 | `ctx.ui.notify(message, type?)` | `void` | One-shot command output. |
 | `ctx.ui.setStatus(key, text)` | `void` | Persistent status row; the meter or bar line uses it (O-18). |
 | `ctx.ui.theme.fg(color, text)` | `string` | Theme foreground for the status line; guarded because RPC has no theme (O-22). |
-| `ctx.ui.theme.bg(color, text)` | `string` | Theme background; the compact battery paints its empty top with `selectedBg`, not the row's own `statusLineBg`. |
+| `ctx.ui.theme.bg(color, text)` | `string` | Theme background; the compact battery paints its empty top with `borderMuted`, not the row's own `statusLineBg`. |
 | `ctx.getContextUsage()` | `{ tokens, contextWindow, percent } \| undefined` | Live context estimate for the bar form (O-22). |
 | `ctx.ui.setWidget(...)` | — | Persistent widget; available, not used (O-18). |
 | `ctx.setInterval(callback, ms)` | timer handle | Timer owned by the session and cleared with it (O-18). |

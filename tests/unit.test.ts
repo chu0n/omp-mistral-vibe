@@ -641,14 +641,6 @@ test("mini bar shows a battery cell and compact money", async () => {
 });
 
 test("battery fills from the bottom on the status track", async () => {
-  writeFileSync(process.env.MISTRAL_VIBE_QUOTA!, JSON.stringify({
-    usedPercent: 50,
-    budget: 150,
-    currency: "USD",
-    resetAt: "2027-01-01T00:00:00Z",
-    payg: false,
-    fetchedAt: Date.now(),
-  }));
   writeFileSync(process.env.MISTRAL_VIBE_UI!, JSON.stringify({ mode: "bar" }));
   process.env.MISTRAL_VIBE_BAR = "mini";
   const hooks: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
@@ -663,27 +655,45 @@ test("battery fills from the bottom on the status track", async () => {
     registerCommand: () => {},
     getThinkingLevel: () => "high",
   } as never);
-  await hooks.session_start({}, {
-    hasUI: true,
-    ui: {
-      setStatus: (_key: string, text: string | undefined) => { status = text; },
-      theme: {
-        fg: (color: string, text: string) => {
-          colors.push(`fg:${color}`);
-          return text;
-        },
-        bg: (color: string, text: string) => {
-          colors.push(`bg:${color}`);
-          return text;
-        },
+  const ui = {
+    setStatus: (_key: string, text: string | undefined) => { status = text; },
+    theme: {
+      fg: (color: string, text: string) => {
+        colors.push(`fg:${color}`);
+        return text;
+      },
+      bg: (color: string, text: string) => {
+        colors.push(`bg:${color}`);
+        return text;
       },
     },
-    setInterval: () => 1,
-    clearTimer: () => {},
-  });
-  expect(status).toBe("● 🦊 Mistral Vibe: ▄ 50% $75/$150");
+  };
+  const cases = [
+    { usedPercent: 0, status: "● 🦊 Mistral Vibe:   0% $0/$150" },
+    { usedPercent: 50, status: "● 🦊 Mistral Vibe: ▄ 50% $75/$150" },
+    { usedPercent: 99, status: "● 🦊 Mistral Vibe: ▇ 99% $149/$150" },
+    { usedPercent: 100, status: "● 🦊 Mistral Vibe: █ 100% $150/$150" },
+  ] as const;
+  for (const { usedPercent, status: expected } of cases) {
+    writeFileSync(process.env.MISTRAL_VIBE_QUOTA!, JSON.stringify({
+      usedPercent,
+      budget: 150,
+      currency: "USD",
+      resetAt: "2027-01-01T00:00:00Z",
+      payg: false,
+      fetchedAt: Date.now(),
+    }));
+    status = undefined;
+    await hooks.session_start({}, {
+      hasUI: true,
+      ui,
+      setInterval: () => 1,
+      clearTimer: () => {},
+    });
+    expect(status).toBe(expected);
+  }
   expect(colors).toContain("fg:accent");
-  expect(colors).toContain("bg:selectedBg");
+  expect(colors).toContain("bg:borderMuted");
 });
 
 test("display off clears the status row", async () => {
@@ -993,6 +1003,10 @@ test("the two OAuth ids share one nested /login group", () => {
   expect(other.loginGroup).toBeUndefined();
   expect(browser.name).toBe(LOGIN_GROUP_LABELS.browser);
   expect(key.name).toBe(LOGIN_GROUP_LABELS.apiKey);
+  expect(LOGIN_METHOD_NAMES.browser).toContain("at your own risk");
+  expect(LOGIN_METHOD_NAMES.apiKey).toContain("at your own risk");
+  expect(LOGIN_GROUP_LABELS.browser).toContain("at your own risk");
+  expect(LOGIN_GROUP_LABELS.apiKey).toContain("at your own risk");
   expect(other.name).toBe("OpenAI");
   expect(Object.keys(browser)).toEqual(["id", "name"]);
 });
