@@ -1,0 +1,540 @@
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  PLAN_MODEL_COUNT,
+  PLAN_PROVIDER_ID,
+  createPlanProvider,
+  planSessionId,
+} from "./lib/provider.js";
+import {
+  planBaseUrl,
+  planHeaders,
+  readQuota,
+  readTenant,
+  refreshQuota,
+  type PlanQuota,
+} from "./lib/plan.js";
+import { privacyMode, shapeRequestBody } from "./lib/request.js";
+import { boundedSignal, httpTimeoutMs } from "./lib/http.js";
+
+/** OMP's session id, the identity the CLI would put in the metadata. */
+function sessionIdOf(ctx: { sessionManager?: { getSessionId?: () => string } }): string {
+  try {
+    return ctx.sessionManager?.getSessionId?.() ?? planSessionId();
+  } catch {
+    return planSessionId();
+  }
+}
+
+interface StatusUi {
+  setStatus?: (key: string, text: string | undefined) => void;
+  notify?: (message: string, type?: "info" | "warning" | "error") => void;
+  theme?: { fg?: (color: string, text: string) => string };
+}
+
+interface ContextUsageLike {
+  tokens: number | null;
+  contextWindow: number;
+}
+
+interface CommandContext {
+  cwd: string;
+  hasUI: boolean;
+  ui: StatusUi;
+  modelRegistry?: {
+    getApiKeyForProvider?: (provider: string) => Promise<string | undefined>;
+  };
+  sessionManager?: { getSessionId?: () => string };
+  getContextUsage?: () => ContextUsageLike | undefined;
+  model?: { contextWindow?: number };
+}
+
+interface SessionContext extends CommandContext {
+  setInterval?: (callback: () => void, ms: number) => unknown;
+  clearTimer?: (timer: unknown) => void;
+}
+
+interface StatusContext {
+  ui?: StatusUi;
+  getContextUsage?: () => ContextUsageLike | undefined;
+  model?: { contextWindow?: number };
+}
+
+/** One provider, no child process: `/login` stores the plan token, turns use it. */
+export default function (pi: ExtensionAPI): void {
+  pi.registerProvider(PLAN_PROVIDER_ID, createPlanProvider());
+
+  // The transcript carries the per-call fields; the request hook writes them.
+  pi.on("before_provider_request", (event, ctx) =>
+    shapeRequestBody(event.payload, sessionIdOf(ctx), pi.getThinkingLevel()),
+  );
+
+  // A live seat meter in the status bar, refreshed on a timer that belongs to
+  // the session and dies with it. Extensions cannot write OMP settings; this is
+  // the read-only equivalent for the meters.
+  let quotaTimer: unknown;
+  let quotaCtx: SessionContext | undefined;
+  pi.on("session_start", async (_event, ctx) => {
+    const session = ctx as unknown as SessionContext;
+    if (!session.hasUI || typeof session.setInterval !== "function") return;
+    quotaCtx?.clearTimer?.(quotaTimer);
+    const paint = async () => {
+      const quota = await liveQuota(session);
+      if (quota) paintStatus(session, quota);
+    };
+    await paint();
+    quotaCtx = session;
+    quotaTimer = session.setInterval(() => {
+      void paint();
+    }, 600_000);
+  });
+  // The bar form carries context tokens, which move every turn. Repaint from
+  // the cached meters; no network on this path.
+  pi.on("turn_end", (_event, ctx) => {
+    const quota = readQuota();
+    if (quota) paintStatus(ctx as unknown as StatusContext, quota);
+  });
+  pi.on("session_shutdown", () => {
+    quotaCtx?.clearTimer?.(quotaTimer);
+    quotaCtx = undefined;
+    quotaTimer = undefined;
+  });
+
+  pi.registerCommand("mistral-vibe", {
+    description: "Vibe seat meters: quota | status | display [text|bar|off|ctx] | doctor",
+    getArgumentCompletions: (prefix) => {
+      const raw = prefix.trimStart();
+      const verbs = [
+        { value: "quota", label: "quota", description: "Seat meter, live read" },
+        { value: "status", label: "status", description: "Provider wiring" },
+        { value: "display", label: "display", description: "Status bar: text | bar | off | ctx" },
+        { value: "doctor", label: "doctor", description: "Credential and endpoint probes" },
+      ];
+      const display = [
+        { value: "display text", label: "text", description: "Percent and money" },
+        { value: "display bar", label: "bar", description: "Progress bar, one block when narrow" },
+        { value: "display off", label: "off", description: "Hide the status row" },
+        { value: "display ctx", label: "ctx", description: "Context fraction: on | off" },
+      ];
+      const context = [
+        { value: "display ctx on", label: "on", description: "Append ctx tokens/window" },
+        { value: "display ctx off", label: "off", description: "Drop the ctx fraction" },
+      ];
+      const match = (items: typeof verbs, text: string) =>
+        items.filter((item) => item.value.startsWith(text) || item.label.startsWith(text));
+      if (raw === "") return verbs;
+      if (!raw.startsWith("display")) return match(verbs, raw);
+      const rest = raw.slice("display".length).replace(/^\s+/, "");
+      if (rest === "") return display;
+      if (rest.startsWith("ctx")) {
+        const tail = rest.slice(3).trimStart();
+        return tail === "" ? context : match(context, raw);
+      }
+      if (rest.includes(" ")) return null;
+      return match(display, raw);
+    },
+    handler: async (args: string, ctx: CommandContext) => {
+      const verb = args.trim();
+      if (verb === "" || verb === "quota") {
+        const quota = await liveQuota(ctx);
+        if (ctx.hasUI) {
+          const text = quotaLine(quota);
+          ctx.ui.notify?.(text);
+          if (quota) paintStatus(ctx, quota);
+          return text;
+        }
+        return quotaLine(quota);
+      }
+      if (verb === "status") {
+        const quota = await liveQuota(ctx);
+        const text = statusText(quota, sessionOf(ctx));
+        if (ctx.hasUI) {
+          ctx.ui.notify?.(text);
+          if (quota) paintStatus(ctx, quota);
+        }
+        return text;
+      }
+      if (verb === "doctor") {
+        const text = await doctorText(ctx);
+        if (ctx.hasUI) ctx.ui.notify?.(text);
+        return text;
+      }
+      if (verb === "display" || verb.startsWith("display ")) {
+        const rest = verb.slice("display".length).trim();
+        const prefs = displayPrefs();
+        if (!rest) {
+          const quota = await liveQuota(ctx);
+          const preview =
+            prefs.mode === "off"
+              ? "(hidden)"
+              : quota
+                ? quotaStatus(quota, ctx)
+                : "no seat meters cached; run /login";
+          const pins = [
+            process.env[DISPLAY_ENV] ? DISPLAY_ENV : "",
+            process.env[CONTEXT_ENV] ? CONTEXT_ENV : "",
+          ].filter(Boolean);
+          const pinned = pins.length > 0 ? ` (pinned by ${pins.join(", ")})` : "";
+          const text = `Status display: ${prefs.mode}${pinned}; context ${prefs.context ? "on" : "off"}\n${preview}`;
+          if (ctx.hasUI) ctx.ui.notify?.(text);
+          return text;
+        }
+        const [action, value] = rest.split(/\s+/);
+        if (action === "ctx") {
+          const enabled = parseToggle(value);
+          if (enabled === undefined) return "Use `display ctx on` or `display ctx off`.";
+          saveDisplayPrefs({ context: enabled });
+          const cached = readQuota();
+          if (cached) paintStatus(ctx, cached);
+          const note = process.env[CONTEXT_ENV]
+            ? ` Saved, but ${CONTEXT_ENV} pins the effective value.`
+            : "";
+          const text = `Context line ${enabled ? "on" : "off"}.${note}`;
+          if (ctx.hasUI) ctx.ui.notify?.(text);
+          return text;
+        }
+        if (action === "text" || action === "bar" || action === "off") {
+          saveDisplayPrefs({ mode: action });
+          if (action === "off" && !process.env[DISPLAY_ENV]) {
+            clearStatus(ctx);
+          } else {
+            const quota = await liveQuota(ctx);
+            if (quota) paintStatus(ctx, quota);
+          }
+          const pinned = process.env[DISPLAY_ENV]
+            ? ` Saved, but ${DISPLAY_ENV} pins ${displayPrefs().mode}.`
+            : "";
+          const text = `Status display set to ${action}.${pinned}`;
+          if (ctx.hasUI) ctx.ui.notify?.(text);
+          return text;
+        }
+        return `Unknown display argument: ${rest}. Try \`display text\`, \`display bar\`, \`display off\` or \`display ctx on|off\`.`;
+      }
+      return `Unknown mistral-vibe argument: ${verb}. Try \`quota\`, \`status\`, \`display\` or \`doctor\`.`;
+    },
+  });
+}
+
+/**
+ * The command can read the live credential from OMP's registry, so the meters
+ * are fetched on demand instead of waiting for the next token rotation.
+ */
+async function liveQuota(ctx: {
+  modelRegistry?: CommandContext["modelRegistry"];
+}): Promise<PlanQuota | undefined> {
+  try {
+    const key = await ctx.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID);
+    if (typeof key === "string" && key.length > 0) {
+      const fresh = await refreshQuota(key, readTenant());
+      if (fresh) return fresh;
+    }
+  } catch {
+    // Fall back to the cache: the line still shows the last known meters.
+  }
+  return readQuota();
+}
+
+/** `$22.28/$150.00 (14.86% used) | Resets on 2027/01/01` */
+function quotaLine(quota: PlanQuota | undefined): string {
+  if (!quota) {
+    return "Vibe seat meters unknown: run /login (Mistral Vibe). They refresh at sign-in and on every token refresh.";
+  }
+  const used = (quota.budget * quota.usedPercent) / 100;
+  const format = quotaFormatter(quota);
+  const reset = quota.resetAt ? quota.resetAt.slice(0, 10).replaceAll("-", "/") : "unknown";
+  const minutes = Math.max(0, Math.round((Date.now() - quota.fetchedAt) / 60_000));
+  const line = `${format.format(used)}/${format.format(quota.budget)} (${quota.usedPercent.toFixed(2)}% used) | Resets on ${reset}`;
+  return minutes > 30 ? `${line}\nMeasured ${minutes} minutes ago; run /mistral-vibe quota to refresh.` : line;
+}
+
+function quotaFormatter(quota: PlanQuota): Intl.NumberFormat {
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: quota.currency,
+      currencyDisplay: "narrowSymbol",
+    });
+  } catch {
+    return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+  }
+}
+
+type DisplayMode = "text" | "bar" | "off";
+const DISPLAY_ENV = "MISTRAL_VIBE_STATUS";
+const ICON_ENV = "MISTRAL_VIBE_ICON";
+const CONTEXT_ENV = "MISTRAL_VIBE_CONTEXT";
+const BAR_ENV = "MISTRAL_VIBE_BAR";
+/** The fox is Mistral's mark; override with any glyph for a monochrome setup. */
+const DEFAULT_ICON = "🦊";
+const SUB_BLOCKS = " ▏▎▍▌▋▊▉█";
+const BAR_CELLS = 10;
+
+interface DisplayPrefs {
+  mode: DisplayMode;
+  context: boolean;
+}
+
+function displayFile(): string {
+  return process.env.MISTRAL_VIBE_UI ?? join(homedir(), ".omp", "mistral-vibe-ui.json");
+}
+
+function parseToggle(value: string | undefined): boolean | undefined {
+  if (value === undefined) return undefined;
+  const text = value.trim().toLowerCase();
+  if (["1", "on", "true", "yes"].includes(text)) return true;
+  if (["0", "off", "false", "no"].includes(text)) return false;
+  return undefined;
+}
+
+function savedDisplay(): DisplayPrefs {
+  try {
+    const saved = JSON.parse(readFileSync(displayFile(), "utf8")) as {
+      mode?: unknown;
+      context?: unknown;
+    };
+    return {
+      mode: saved.mode === "bar" || saved.mode === "off" ? saved.mode : "text",
+      context: saved.context === true,
+    };
+  } catch {
+    return { mode: "text", context: false };
+  }
+}
+
+function displayPrefs(): DisplayPrefs {
+  const saved = savedDisplay();
+  const pinned = process.env[DISPLAY_ENV];
+  const mode =
+    pinned === "bar" || pinned === "text" || pinned === "off" ? pinned : saved.mode;
+  const context = parseToggle(process.env[CONTEXT_ENV]) ?? saved.context;
+  return { mode, context };
+}
+
+function saveDisplayPrefs(patch: Partial<DisplayPrefs>): void {
+  const file = displayFile();
+  const next = { ...savedDisplay(), ...patch };
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(next)}
+`, { mode: 0o600 });
+}
+
+/** Full bar below this width; Vibe collapses to one block on narrow terminals. */
+function barStyle(): "full" | "mini" {
+  const pinned = process.env[BAR_ENV];
+  if (pinned === "full" || pinned === "mini") return pinned;
+  const columns = process.stdout.columns ?? 80;
+  return columns >= 80 ? "full" : "mini";
+}
+
+function statusIcon(): string {
+  const icon = process.env[ICON_ENV]?.trim();
+  return icon && icon !== "-" ? icon : DEFAULT_ICON;
+}
+
+/** Theme colors are optional: RPC and print modes have no theme. */
+function fg(ctx: StatusContext, color: string, text: string): string {
+  try {
+    return ctx.ui?.theme?.fg?.(color, text) ?? text;
+  } catch {
+    return text;
+  }
+}
+
+/** Ten accent blocks over muted unused cells; one block on a narrow terminal. */
+function usageBar(percent: number, ctx: StatusContext): string {
+  if (barStyle() === "mini") {
+    return fg(ctx, "accent", percent > 0 ? "█" : fg(ctx, "muted", "░"));
+  }
+  const clamped = Math.max(0, Math.min(100, percent));
+  const eighths = Math.round((clamped / 100) * BAR_CELLS * 8);
+  const full = Math.min(BAR_CELLS, Math.floor(eighths / 8));
+  const rest = eighths % 8;
+  const partial = full < BAR_CELLS && rest > 0 ? SUB_BLOCKS[rest] : "";
+  const used = "█".repeat(full) + partial;
+  const unused = "░".repeat(BAR_CELLS - full - (partial ? 1 : 0));
+  return fg(ctx, "accent", used) + fg(ctx, "muted", unused);
+}
+
+function compactMoney(quota: PlanQuota, value: number): string {
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: quota.currency,
+      currencyDisplay: "narrowSymbol",
+      maximumFractionDigits: 0,
+    }).format(value);
+  } catch {
+    return String(Math.round(value));
+  }
+}
+
+function compactTokens(value: number): string {
+  if (value >= 1_000_000) {
+    const millions = value / 1_000_000;
+    return `${millions.toFixed(Number.isInteger(millions) ? 0 : 1)}M`;
+  }
+  if (value >= 1_000) {
+    const thousands = value / 1_000;
+    return `${thousands.toFixed(Number.isInteger(thousands) ? 0 : 1)}k`;
+  }
+  return String(value);
+}
+
+function contextSuffix(ctx: StatusContext): string {
+  try {
+    const usage = ctx.getContextUsage?.();
+    const window = usage?.contextWindow ?? ctx.model?.contextWindow;
+    if (!window) return "";
+    const tokens = usage?.tokens == null ? "?" : compactTokens(usage.tokens);
+    return ` · ctx ${tokens}/${compactTokens(window)}`;
+  } catch {
+    return "";
+  }
+}
+
+/** `● 🦊 Mistral Vibe: 9.05% ($13.58/$150.00)` or the bar form. */
+function quotaStatus(quota: PlanQuota, ctx: StatusContext): string {
+  const prefs = displayPrefs();
+  if (prefs.mode === "off") return "";
+  const fresh = Date.now() - quota.fetchedAt < 30 * 60_000;
+  const dot = fg(ctx, fresh ? "accent" : "dim", fresh ? "●" : "○");
+  const icon = fg(ctx, "text", statusIcon());
+  const label = fg(ctx, "muted", "Mistral Vibe: ");
+  if (prefs.mode === "bar") {
+    const percent = Math.floor(quota.usedPercent);
+    const used = (quota.budget * quota.usedPercent) / 100;
+    const money =
+      barStyle() === "mini" ? ` ${compactMoney(quota, used)}/${compactMoney(quota, quota.budget)}` : "";
+    const suffix = prefs.context ? contextSuffix(ctx) : "";
+    return `${dot} ${icon} ${label}${usageBar(quota.usedPercent, ctx)} ${percent}%${money}${suffix}`;
+  }
+  const format = quotaFormatter(quota);
+  const used = (quota.budget * quota.usedPercent) / 100;
+  return `${dot} ${icon} ${label}${quota.usedPercent.toFixed(2)}% (${format.format(used)}/${format.format(quota.budget)})`;
+}
+
+function paintStatus(ctx: StatusContext, quota: PlanQuota): void {
+  try {
+    if (displayPrefs().mode === "off") {
+      ctx.ui?.setStatus?.("mistral-vibe", undefined);
+      return;
+    }
+    ctx.ui?.setStatus?.("mistral-vibe", quotaStatus(quota, ctx));
+  } catch {
+    // A host without a footer must not fail the command.
+  }
+}
+
+function clearStatus(ctx: StatusContext): void {
+  try {
+    ctx.ui?.setStatus?.("mistral-vibe", undefined);
+  } catch {
+    // Nothing to clear in a host without a footer.
+  }
+}
+
+function sessionOf(ctx: CommandContext): string {
+  try {
+    return ctx.sessionManager?.getSessionId?.() ?? planSessionId();
+  } catch {
+    return planSessionId();
+  }
+}
+
+function statusText(quota: PlanQuota | undefined, session: string): string {
+  const privacy =
+    privacyMode() === "strict" ? "strict (no machine fields)" : "CLI parity (os, arch, terminal)";
+  const api =
+    quota?.apiUsedPercent !== undefined
+      ? `; API allowance used ${quota.apiUsedPercent.toFixed(2)}%${quota.apiBudget ? ` of ${quota.apiBudget}` : ""}`
+      : "";
+  return [
+    `Provider ${PLAN_PROVIDER_ID}: ${PLAN_MODEL_COUNT} models, endpoint ${planBaseUrl()}`,
+    `Billing ${quota ? `Vibe plan (${quota.usedPercent.toFixed(2)}% used)${api}` : "unknown until /login"}`,
+    `Metadata ${privacy}; session ${session.slice(0, 8)}; thinking follows each model's ladder`,
+  ].join("\n");
+}
+
+/** A host fetch that ignores its abort signal still cannot hang the command. */
+function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  return Promise.race([promise, deadline]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+/** A one-shot connectivity check that never prints the credential itself. */
+async function doctorText(ctx: CommandContext): Promise<string> {
+  try {
+    let key: string | undefined;
+    try {
+      const lookup = Promise.resolve(ctx.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID));
+      key = await withDeadline(lookup, 2_000, undefined);
+    } catch {
+      key = undefined;
+    }
+    const [billing, models] = await Promise.all([
+      withDeadline(probe(`${planBaseUrl()}/billing/budget`, key), httpTimeoutMs() + 1_000, "timeout"),
+      withDeadline(probe(`${planBaseUrl()}/models`, key), httpTimeoutMs() + 1_000, "timeout"),
+    ]);
+    return [
+      `Endpoint ${planBaseUrl()}`,
+      `Credential ${key ? "present" : "missing — run /login"}`,
+      `Billing ${billing} | Models ${models}`,
+      `Session ${sessionOf(ctx).slice(0, 8)}`,
+    ].join("\n");
+  } catch (error) {
+    return `Doctor failed: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+async function probe(url: string, key: string | undefined): Promise<string> {
+  try {
+    const response = await fetch(url, {
+      headers: {
+        accept: "application/json",
+        ...(key ? { authorization: `Bearer ${key}` } : {}),
+        ...planHeaders(),
+      },
+      signal: boundedSignal(),
+    });
+    if (response.status === 520) return "HTTP 520 (Cloudflare outage)";
+    if (response.ok) return `HTTP ${response.status}`;
+    return `HTTP ${response.status}${probeDetail(await response.text())}`;
+  } catch {
+    return "unreachable";
+  }
+}
+
+/** A short reason for a failed probe; never an entire HTML error page. */
+function probeDetail(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  try {
+    const payload = JSON.parse(trimmed) as Record<string, unknown>;
+    const detail = payload.detail ?? payload.message ?? payload.error;
+    const value =
+      typeof detail === "string"
+        ? detail
+        : Array.isArray(detail)
+          ? detail
+              .map((item) =>
+                item && typeof item === "object" && "msg" in item
+                  ? String((item as { msg?: unknown }).msg ?? "")
+                  : "",
+              )
+              .filter(Boolean)
+              .join("; ")
+          : "";
+    if (value) return ` (${value.slice(0, 80)})`;
+  } catch {
+    // A non-JSON body is not evidence; keep the first line only.
+  }
+  if (trimmed.startsWith("<")) return " (upstream error page)";
+  return ` (${trimmed.replace(/\s+/g, " ").slice(0, 80)})`;
+}

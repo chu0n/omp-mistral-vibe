@@ -1,0 +1,6 @@
+# A credential or capture file must never be committed.
+*.key
+*.log
+.data/
+credentials.json
+credentials.json.tmp

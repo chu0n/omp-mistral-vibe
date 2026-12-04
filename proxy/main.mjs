@@ -1,0 +1,280 @@
+#!/usr/bin/env node
+/**
+ * mistral-vibe-proxy — an OpenAI-compatible proxy for a Mistral Vibe seat.
+ *
+ * `serve` is the default command. `login` runs the OIDC device grant and stores
+ * the credential in the per-user data directory; no token is ever printed.
+ */
+
+import process from 'node:process';
+import { CATALOG, MODEL_IDS } from './catalog.mjs';
+import { AuthError, CredentialManager } from './auth.mjs';
+import { ConfigError, VERSION, helpText, parseArgv, resolveConfig } from './config.mjs';
+import { createLogger } from './log.mjs';
+import { createProxyServer } from './server.mjs';
+import { StoreError, assertOutsideRepository, readSecretFile } from './store.mjs';
+
+const MIN_NODE = [20, 10];
+
+function assertNodeVersion() {
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  if (major < MIN_NODE[0] || (major === MIN_NODE[0] && minor < MIN_NODE[1])) {
+    console.error(`mistral-vibe-proxy needs Node >= ${MIN_NODE.join('.')} (found ${process.versions.node}).`);
+    process.exit(1);
+  }
+}
+
+function makeLogger(config) {
+  const logger = createLogger({ level: config.logLevel, format: config.logFormat });
+  logger.addSecret(config.token);
+  logger.addSecret(config.apiKey);
+  return logger;
+}
+
+/** Load `--api-key-file` into an effective config; the value stays in memory. */
+function withSecretFile(config) {
+  if (!config.apiKeyFile || config.apiKey) return config;
+  const apiKey = readSecretFile(config.apiKeyFile);
+  return Object.freeze({ ...config, apiKey });
+}
+
+function displayHost(host) {
+  return host === '::1' ? '[::1]' : host;
+}
+
+function formatQuota(quota) {
+  const seat = quota?.vibe_budget ?? {};
+  if (typeof seat.usage_percentage !== 'number') return undefined;
+  const currency = typeof seat.currency === 'string' ? seat.currency : 'USD';
+  const format = (value) => {
+    try {
+      return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(value);
+    } catch {
+      return Number(value).toFixed(2);
+    }
+  };
+  const line =
+    typeof seat.initial_budget === 'number'
+      ? `${format((seat.initial_budget * seat.usage_percentage) / 100)}/${format(seat.initial_budget)} (${seat.usage_percentage.toFixed(2)}% used)`
+      : `${seat.usage_percentage.toFixed(2)}% used`;
+  const api = quota?.api_budget?.usage_percentage;
+  const apiLine = typeof api === 'number' ? ` | API credit ${api.toFixed(2)}%` : '';
+  const reset = typeof seat.reset_at === 'string' ? ` | resets ${seat.reset_at.slice(0, 10)}` : '';
+  return `${line}${apiLine}${reset}`;
+}
+
+function registerShutdown(server) {
+  let closing = false;
+  const shutdown = (signal) => {
+    if (closing) return;
+    closing = true;
+    console.log(`${signal} received, shutting down.`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5_000).unref();
+  };
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    try {
+      process.on(signal, () => shutdown(signal));
+    } catch {
+      // Not every signal is available on every platform.
+    }
+  }
+}
+
+async function runServe(config) {
+  const effective = withSecretFile(config);
+  assertOutsideRepository(effective.dataDir);
+  const logger = makeLogger(effective);
+  const credentials = new CredentialManager({ config: effective, logger });
+  const server = createProxyServer({ config: effective, logger, credentials });
+
+  server.on('error', (error) => {
+    if (error?.code === 'EADDRINUSE') {
+      console.error(`Port ${effective.port} is already in use; pick another with --port.`);
+    } else {
+      console.error(`Server error: ${error?.code ?? error?.message ?? 'unknown'}.`);
+    }
+    process.exit(1);
+  });
+
+  await new Promise((resolve) => {
+    server.listen(effective.port, effective.host, resolve);
+  });
+
+  const address = server.address();
+  const port = address && typeof address === 'object' ? address.port : effective.port;
+  console.log(`mistral-vibe-proxy ${VERSION} listening on http://${displayHost(effective.host)}:${port}`);
+  console.log(`upstream ${effective.upstream} | shape ${effective.shape} | thinking ${effective.thinking} | privacy ${effective.privacy}`);
+  console.log(effective.apiKey ? 'auth static Vibe API key' : `auth OIDC device grant | data ${effective.dataDir}`);
+
+  if (effective.shape === 'vibe') {
+    console.log("note: the request shape is reproduced from the Vibe CLI captures in this repository. Third-party harness use of a Vibe seat is subject to Mistral's allowance rules; this proxy does not bypass billing and cannot promise the seat keeps paying.");
+  } else {
+    console.log('warning: shape=minimal sends no Vibe client shape, so turns may bill the API allowance instead of the Vibe seat.');
+  }
+  if (!effective.token) {
+    console.log('warning: no client token is set; any local process that can reach this port can use the credential. Set --token to require one.');
+  }
+
+  registerShutdown(server);
+}
+
+async function runLogin(config) {
+  assertOutsideRepository(config.dataDir);
+  const logger = makeLogger(config);
+  if (config.apiKey) {
+    console.log('note: a static API key is configured and takes precedence; the OIDC login below is still stored for later use.');
+  }
+  const credentials = new CredentialManager({
+    config,
+    logger,
+    onDeviceCode: (prompt) => {
+      const minutes = Math.max(1, Math.ceil(prompt.expiresInSeconds / 60));
+      console.log(`Approve code ${prompt.userCode} at ${prompt.completeUri || prompt.verificationUri}`);
+      console.log(`The code expires in ${minutes} minute${minutes === 1 ? '' : 's'}.`);
+    },
+  });
+  const result = await credentials.login();
+  const minutes = Math.max(0, Math.round((result.expiresAt - Date.now()) / 60_000));
+  console.log(`Signed in (account ${result.subjectPrefix}…); the id token expires in about ${minutes} minutes.`);
+  console.log(`Tenant ${result.tenantPrefix ?? 'unknown'} | data ${config.dataDir}`);
+  const quota = await credentials.quota().catch(() => undefined);
+  const line = quota ? formatQuota(quota) : undefined;
+  if (line) console.log(`Seat ${line}`);
+}
+
+async function runLogout(config) {
+  const credentials = new CredentialManager({ config });
+  credentials.clear();
+  console.log(`Credential removed from ${config.dataDir}.`);
+}
+
+async function runStatus(config) {
+  const credentials = new CredentialManager({ config });
+  const status = await credentials.status();
+  console.log(`data ${config.dataDir}`);
+  console.log(`upstream ${config.upstream} | shape ${config.shape} | thinking ${config.thinking}`);
+  console.log(`auth ${status.kind}${status.needsLogin ? ' (needs login)' : ''}`);
+  if (status.kind === 'oidc') {
+    console.log(`account ${status.subject ?? 'unknown'} | expires in ${status.expiresInSeconds}s | tenant ${status.tenantPrefix ?? 'unknown'}`);
+  }
+  if (status.kind === 'none') {
+    console.log('run `mistral-vibe-proxy login`, or set --api-key / VIBE_API_KEY.');
+    return;
+  }
+  if (status.kind === 'unreadable') {
+    console.log(`the credential file is unreadable (${status.detail ?? 'store_error'}); remove ${config.dataDir} and sign in again.`);
+    return;
+  }
+  const quota = await credentials.quota().catch((error) => {
+    console.log(`quota unavailable (${error instanceof AuthError ? error.code : 'error'})`);
+    return undefined;
+  });
+  const line = quota ? formatQuota(quota) : undefined;
+  if (line) console.log(`seat ${line}`);
+}
+
+async function runDoctor(config) {
+  const credentials = new CredentialManager({ config });
+  const credential = await credentials.ensure();
+  const headers = { accept: 'application/json', authorization: `Bearer ${credential.bearer}` };
+  if (credential.tenant) {
+    headers['x-external-organization-id'] = credential.tenant.organizationId;
+    headers['x-external-workspace-id'] = credential.tenant.workspaceId;
+  }
+  console.log(`upstream ${config.upstream}`);
+  console.log(`auth ${credential.kind}`);
+  for (const path of ['/models', '/billing/budget']) {
+    try {
+      const response = await fetch(`${config.upstream}${path}`, { headers, signal: AbortSignal.timeout(15_000) });
+      const note = response.status === 520 ? ' (Cloudflare outage)' : '';
+      console.log(`${path} HTTP ${response.status}${note}`);
+    } catch {
+      console.log(`${path} unreachable`);
+    }
+  }
+}
+
+async function runModels(config) {
+  const rows = CATALOG.map((model) => ({
+    id: model.id,
+    context: model.contextWindow,
+    vision: model.vision ? 'yes' : 'no',
+    reasoning: model.reasoning.join(', '),
+  }));
+  const width = Math.max(...rows.map((row) => row.id.length), 5);
+  for (const row of rows) {
+    console.log(`${row.id.padEnd(width)}  ${String(row.context).padStart(8)}  vision=${row.vision}  reasoning=${row.reasoning}`);
+  }
+  console.log(`\n${MODEL_IDS.length} models. Point a client at http://127.0.0.1:${config.port}/v1`);
+}
+
+async function main() {
+  assertNodeVersion();
+
+  let parsed;
+  try {
+    parsed = parseArgv(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(2);
+  }
+
+  const { options, positionals } = parsed;
+  if (options.help) {
+    console.log(helpText());
+    return;
+  }
+  if (options.version) {
+    console.log(`mistral-vibe-proxy ${VERSION}`);
+    return;
+  }
+
+  const command = positionals[0] ?? 'serve';
+  if (!['serve', 'login', 'logout', 'status', 'doctor', 'models'].includes(command)) {
+    console.error(`Unknown command ${command}. Run mistral-vibe-proxy --help.`);
+    process.exit(2);
+  }
+
+  let config;
+  try {
+    config = resolveConfig(options, { command });
+  } catch (error) {
+    console.error(error instanceof ConfigError ? error.message : 'Invalid configuration.');
+    process.exit(2);
+  }
+
+  try {
+    switch (command) {
+      case 'login':
+        await runLogin(withSecretFile(config));
+        break;
+      case 'logout':
+        await runLogout(config);
+        break;
+      case 'status':
+        await runStatus(withSecretFile(config));
+        break;
+      case 'doctor':
+        await runDoctor(withSecretFile(config));
+        break;
+      case 'models':
+        await runModels(config);
+        break;
+      default:
+        await runServe(config);
+        break;
+    }
+  } catch (error) {
+    if (error instanceof AuthError) {
+      console.error(error.message);
+    } else if (error instanceof ConfigError || error instanceof StoreError) {
+      console.error(error.message);
+    } else {
+      console.error(`mistral-vibe-proxy failed (${error instanceof Error ? error.code ?? error.name : 'error'}).`);
+    }
+    process.exit(1);
+  }
+}
+
+await main();

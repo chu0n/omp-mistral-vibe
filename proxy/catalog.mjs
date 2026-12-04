@@ -1,0 +1,108 @@
+/**
+ * The six seat models, mirrored from `extensions/lib/provider.ts`.
+ *
+ * There is no discovery: the ids, context windows, vision flags, reasoning
+ * ladders and list prices are the values the extension ships, which were read
+ * from the account's seat catalogue and the vendor model cards.
+ */
+
+export const CATALOG_CREATED = 1_700_000_000;
+const DEFAULT_MAX_OUTPUT = 32_000;
+
+export const CATALOG = [
+  {
+    id: 'mistral-large-4-0',
+    name: 'Mistral Large 4',
+    contextWindow: 1_000_000,
+    vision: true,
+    maxOutput: undefined,
+    reasoning: ['low', 'medium', 'high'],
+    pricing: { input: 0.7, output: 2.1, cache_read: 0.07, cache_write: 0 },
+  },
+  {
+    id: 'mistral-medium-latest',
+    name: 'Mistral Medium 3.5',
+    contextWindow: 262_144,
+    vision: true,
+    maxOutput: undefined,
+    reasoning: ['none', 'high'],
+    pricing: { input: 1.5, output: 7.5, cache_read: 0.15, cache_write: 0 },
+  },
+  {
+    id: 'zai-glm-5-3',
+    name: 'GLM 5.3 (Mistral Hosted)',
+    contextWindow: 1_000_000,
+    vision: false,
+    maxOutput: 128_000,
+    reasoning: ['low', 'high', 'max'],
+    pricing: { input: 1.4, output: 4.4, cache_read: 0.14, cache_write: 0 },
+  },
+  {
+    id: 'zai-glm-5-3-flash',
+    name: 'GLM 5.3 Flash',
+    contextWindow: 1_000_000,
+    vision: true,
+    maxOutput: 128_000,
+    reasoning: ['low', 'high', 'max'],
+    pricing: { input: 0.15, output: 0.5, cache_read: 0.03, cache_write: 0 },
+  },
+  {
+    id: 'zai-glm-5-3-flash-vibe-free',
+    name: 'GLM 5.3 Flash (Vibe free)',
+    contextWindow: 262_144,
+    vision: true,
+    maxOutput: undefined,
+    reasoning: ['low', 'high', 'max'],
+    pricing: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+  },
+  {
+    id: 'deepseek-v4-1-flash-1017',
+    name: 'DeepSeek V4.1 Flash',
+    contextWindow: 1_000_000,
+    vision: true,
+    maxOutput: 128_000,
+    reasoning: ['none', 'low', 'high', 'max'],
+    pricing: { input: 0.3, output: 1.2, cache_read: 0.007, cache_write: 0 },
+  },
+];
+
+export const MODEL_IDS = CATALOG.map((model) => model.id);
+
+export function effectiveMaxOutput(model) {
+  return model?.maxOutput ?? DEFAULT_MAX_OUTPUT;
+}
+
+export function findModel(id) {
+  if (typeof id !== 'string') return undefined;
+  const needle = id.trim().toLowerCase();
+  if (needle === '') return undefined;
+  return CATALOG.find((model) => model.id.toLowerCase() === needle);
+}
+
+export function modelEntry(model) {
+  return {
+    id: model.id,
+    object: 'model',
+    created: CATALOG_CREATED,
+    owned_by: 'mistralai',
+    type: 'chat',
+    context_length: model.contextWindow,
+    max_context_length: model.contextWindow,
+    max_output_tokens: effectiveMaxOutput(model),
+    capabilities: {
+      completion_chat: true,
+      function_calling: true,
+      vision: model.vision,
+    },
+    reasoning_effort: [...model.reasoning],
+    pricing: { ...model.pricing, unit: 'usd_per_million_tokens' },
+  };
+}
+
+export function modelPayload(model) {
+  return modelEntry(model);
+}
+
+export function modelListPayload() {
+  return { object: 'list', data: CATALOG.map(modelEntry) };
+}
