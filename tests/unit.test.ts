@@ -683,7 +683,7 @@ test("battery fills from the bottom on the status track", async () => {
   });
   expect(status).toBe("● 🦊 Mistral Vibe: ▄ 50% $75/$150");
   expect(colors).toContain("fg:accent");
-  expect(colors).toContain("bg:statusLineBg");
+  expect(colors).toContain("bg:selectedBg");
 });
 
 test("display off clears the status row", async () => {

@@ -355,7 +355,7 @@ function fg(ctx: StatusContext, color: string, text: string): string {
   }
 }
 
-/** Paints the battery's unfilled top as the status-line track. */
+/** Paints the battery's unfilled top as a track distinct from the status row. */
 function bg(ctx: StatusContext, color: string, text: string): string {
   try {
     return ctx.ui?.theme?.bg?.(color, text) ?? text;
@@ -366,7 +366,8 @@ function bg(ctx: StatusContext, color: string, text: string): string {
 
 /**
  * One cell that fills from the bottom, Vibe's compact form. The upper part is
- * the dim status background, so the glyph reads as a battery, not a full block.
+ * a dim selection-gray track, so the glyph reads as a battery, not a full block.
+ * `statusLineBg` would vanish into the row it is drawn on.
  */
 function battery(percent: number, ctx: StatusContext, payg: boolean): string {
   const clamped = Math.max(0, Math.min(100, percent));
@@ -375,7 +376,7 @@ function battery(percent: number, ctx: StatusContext, payg: boolean): string {
     clamped >= 100 ? BATTERY_LEVELS.length : clamped > 0 ? Math.min(7, Math.max(1, rounded)) : 0;
   const glyph = step === 0 ? " " : BATTERY_LEVELS[step - 1];
   const color = payg || clamped < 75 ? "accent" : clamped < 90 ? "warning" : "error";
-  return bg(ctx, "statusLineBg", fg(ctx, color, glyph));
+  return bg(ctx, "selectedBg", fg(ctx, color, glyph));
 }
 
 /** Ten accent blocks over muted unused cells; one battery cell when narrow. */

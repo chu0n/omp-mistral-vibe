@@ -255,7 +255,7 @@ forms, switched with `/mistral-vibe display text|bar`:
 The filled circle means the meters are under 30 minutes old; it becomes `○`
 after that. The bar is ten cells: accent `█▏▎▍▌▋▊▉` for used, muted `░` for
 unused. Under 80 columns it collapses to Vibe's battery cell plus the compact
-money totals: `▁▂▃▄▅▆▇█`, filled from the bottom with OMP's `statusLineBg` as the
+money totals: `▁▂▃▄▅▆▇█`, filled from the bottom with OMP's `selectedBg` as the
 dim remainder. The `ctx` suffix is opt-in and comes from `ctx.getContextUsage()`. It
 repaints at session start, after every turn, and every ten minutes (O-18,
 O-22). `/mistral-vibe` also completes its verbs and display modes in the TUI.
