@@ -3,8 +3,10 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  PLAN_API_KEY_PROVIDER_ID,
   PLAN_MODEL_COUNT,
   PLAN_PROVIDER_ID,
+  createPlanApiKeyProvider,
   createPlanProvider,
   planSessionId,
 } from "./lib/provider.js";
@@ -63,9 +65,11 @@ interface StatusContext {
   model?: { contextWindow?: number };
 }
 
-/** One provider, no child process: `/login` stores the plan token, turns use it. */
+/** One model provider and two login rows, no child process. */
 export default function (pi: ExtensionAPI): void {
   pi.registerProvider(PLAN_PROVIDER_ID, createPlanProvider());
+  // One OAuth row per method; both store into the model provider above.
+  pi.registerProvider(PLAN_API_KEY_PROVIDER_ID, createPlanApiKeyProvider());
 
   // The transcript carries the per-call fields; the request hook writes them.
   pi.on("before_provider_request", (event, ctx) =>
@@ -104,12 +108,12 @@ export default function (pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("mistral-vibe", {
-    description: "Vibe seat meters: quota | status | display [text|bar|off|ctx] | doctor",
+    description: "Vibe status: status | quota | display [text|bar|off|ctx] | doctor",
     getArgumentCompletions: (prefix) => {
       const raw = prefix.trimStart();
       const verbs = [
+        { value: "status", label: "status", description: "Provider, billing and session" },
         { value: "quota", label: "quota", description: "Seat meter, live read" },
-        { value: "status", label: "status", description: "Provider wiring" },
         { value: "display", label: "display", description: "Status bar: text | bar | off | ctx" },
         { value: "doctor", label: "doctor", description: "Credential and endpoint probes" },
       ];
@@ -139,7 +143,16 @@ export default function (pi: ExtensionAPI): void {
     handler: async (args: string, ctx: CommandContext) => {
       const verb = args.trim();
       const reply = (text: string) => withLogo(text);
-      if (verb === "" || verb === "quota") {
+      if (verb === "" || verb === "status") {
+        const quota = await liveQuota(ctx);
+        const text = reply(statusText(quota, sessionOf(ctx)));
+        if (ctx.hasUI) {
+          ctx.ui.notify?.(text);
+          if (quota) paintStatus(ctx, quota);
+        }
+        return text;
+      }
+      if (verb === "quota") {
         const quota = await liveQuota(ctx);
         if (ctx.hasUI) {
           const text = reply(quotaLine(quota));
@@ -148,15 +161,6 @@ export default function (pi: ExtensionAPI): void {
           return text;
         }
         return reply(quotaLine(quota));
-      }
-      if (verb === "status") {
-        const quota = await liveQuota(ctx);
-        const text = reply(statusText(quota, sessionOf(ctx)));
-        if (ctx.hasUI) {
-          ctx.ui.notify?.(text);
-          if (quota) paintStatus(ctx, quota);
-        }
-        return text;
       }
       if (verb === "doctor") {
         const text = reply(await doctorText(ctx));
@@ -448,14 +452,39 @@ function sessionOf(ctx: CommandContext): string {
 function statusText(quota: PlanQuota | undefined, session: string): string {
   const privacy =
     privacyMode() === "strict" ? "strict (no machine fields)" : "CLI parity (os, arch, terminal)";
+  const format = quota ? quotaFormatter(quota) : undefined;
+  const used = quota ? (quota.budget * quota.usedPercent) / 100 : 0;
+  const billing = quota
+    ? `Vibe plan · ${quota.usedPercent.toFixed(2)}% used · ${format!.format(used)} / ${format!.format(quota.budget)}`
+    : "unknown — run /login";
   const api =
-    quota?.apiUsedPercent !== undefined
-      ? `; API allowance used ${quota.apiUsedPercent.toFixed(2)}%${quota.apiBudget ? ` of ${quota.apiBudget}` : ""}`
-      : "";
+    quota?.apiUsedPercent === undefined
+      ? "unknown"
+      : `${quota.apiUsedPercent.toFixed(2)}% used${quota.apiBudget ? ` · ${format!.format(quota.apiBudget)} cap` : ""}`;
+  const reset = quota?.resetAt ? quota.resetAt.slice(0, 10).replaceAll("-", "/") : "unknown";
+  return table([
+    ["Provider", `${PLAN_PROVIDER_ID} · ${PLAN_MODEL_COUNT} models`],
+    ["Endpoint", planBaseUrl()],
+    ["Billing", billing],
+    ["API budget", api],
+    ["Resets", reset],
+    ["Session", session.slice(0, 8)],
+    ["Metadata", privacy],
+    ["Thinking", "per-model ladder"],
+  ]);
+}
+
+/** Two aligned columns; a new status field is one tuple, nothing else. */
+function table(rows: Array<[string, string]>): string {
+  const labelWidth = Math.max(...rows.map(([label]) => label.length));
+  const valueWidth = Math.max(...rows.map(([, value]) => value.length));
+  const rule = (left: string, middle: string, right: string) =>
+    `${left}${"─".repeat(labelWidth + 2)}${middle}${"─".repeat(valueWidth + 2)}${right}`;
   return [
-    `Provider ${PLAN_PROVIDER_ID}: ${PLAN_MODEL_COUNT} models, endpoint ${planBaseUrl()}`,
-    `Billing ${quota ? `Vibe plan (${quota.usedPercent.toFixed(2)}% used)${api}` : "unknown until /login"}`,
-    `Metadata ${privacy}; session ${session.slice(0, 8)}; thinking follows each model's ladder`,
+    "Mistral Vibe · status",
+    rule("┌", "┬", "┐"),
+    ...rows.map(([label, value]) => `│ ${label.padEnd(labelWidth)} │ ${value.padEnd(valueWidth)} │`),
+    rule("└", "┴", "┘"),
   ].join("\n");
 }
 

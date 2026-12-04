@@ -64,6 +64,20 @@ the whole instructions paragraph. `launchUrl` adds a second "local shortcut"
 line, so it is omitted. This provider therefore sends exactly
 `Enter code: <code>` alongside the verification URL (`extensions/lib/plan.ts`).
 
+### Custom login rows
+
+OMP 19.4.3's `OAuthController` has no `onSelect`, so a login flow cannot open a
+second in-dialog method picker. `getOAuthProviders()` also drops `loginGroup`
+from extension providers; only built-ins get a catalog group. A provider that
+offers two methods registers two OAuth ids and puts
+`storeCredentialsAs: "<model-provider>"` on the alias. `/login` then shows two
+rows, and both write the credential the model provider reads (O-24). The API-key
+flow is such an alias, `mistral-vibe-api-key` (O-25).
+
+`OAuthPrompt` masks a TUI field with `secret: true`; the older `type: "secret"`
+field is ignored. The terminal `omp login` readline path does not mask
+(`login-dialog.tsx`, `oauth-terminal.ts`).
+
 `registerProvider` projects each model through an internal allowlist, so
 **keys outside the projection are dropped silently** (O-1). There is no
 warning, no event, and no registration error: a misspelled key or a key copied

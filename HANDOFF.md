@@ -9,8 +9,8 @@ what still needs a live check. Read this with [README.md](README.md) and the
 | Item | Value |
 |---|---|
 | Branch | `main`, no remote configured |
-| Head | fresh `main`; the previous history was replaced before this rebuild |
-| Checks | `bun test` 96 pass / 0 fail; `npm run test:proxy` 65 pass / 0 fail; `omp plugin doctor` 5 ok |
+| Head | fresh `main`: baseline, provider feature, login/status fix |
+| Checks | `bun test` 98 pass / 0 fail; `npm run test:proxy` 65 pass / 0 fail; `omp plugin doctor` 3 ok |
 | Links | 0 broken across all Markdown |
 | Provider id | `mistral-vibe`; models are `mistral-vibe/<wire id>` |
 | OMP state | Every provider credential, session, history row, and log was cleared on the test machine before handoff |
@@ -25,13 +25,18 @@ what still needs a live check. Read this with [README.md](README.md) and the
 - Thinking: per-model effort ladders, clamped per call, with
   `compat.mistralReasoningContentParts` for the typed thinking stream
   (P-22, P-23, [reasoning](docs/reasoning.md)).
-- Login: the provider entry opens the official-style method picker. **Launch
-  browser** keeps the device-code callback (copyable `Enter code:` row, `onAuth`
-  fallback, O-16). **Use an API key** prints the official key page and asks for
-  a Vibe key; the key is stored inside OMP's OAuth credential with
-  `mode: "api_key"`, never refreshed, and the request shape still bills the
-  Vibe plan (O-24, O-25, B-15, B-16).
-- Logo: `assets/mistral-logo.txt` is printed above `quota`, `status`, and
+- Login: `/login` lists **Mistral Vibe — Launch browser (Recommended)** and
+  **Mistral Vibe — Use an API key**. The browser row keeps the device grant
+  (`Enter code:` through `onAuth`, O-16). The key row prints the official key
+  page and asks for a Vibe key; the key is stored inside OMP's OAuth credential
+  with `mode: "api_key"`, never refreshed, and the request shape still bills the
+  Vibe plan (O-24, O-25, B-15, B-16). The second row is an OAuth alias
+  (`mistral-vibe-api-key`) with `storeCredentialsAs: "mistral-vibe"`; OMP's
+  extension API cannot group rows under one nested picker.
+- Status: bare `/mistral-vibe` and `/mistral-vibe status` return the same
+  aligned table (provider, endpoint, billing, API budget, reset, session,
+  metadata, thinking). `quota` remains the one-line meter.
+- Logo: `assets/mistral-logo.txt` is printed above `status`, `quota`, and
   `doctor` output. `display` controls stay plain.
 - Auth resilience: 15 s deadline on every outbound call, 400/800 ms retries,
   `Retry-After` honoured and capped, OIDC discovery cached for one hour
@@ -50,10 +55,10 @@ what still needs a live check. Read this with [README.md](README.md) and the
 
 ## Required next step
 
-Run `/login` in OMP and choose **Mistral Vibe**. Use **Launch browser** for the
-account flow or **Use an API key** for a Vibe key. This is the first credential
-under the new id; the old `vibe` row was intentionally cleared. Until then OMP
-falls back to `mistral/devstral-medium-latest`, which bills the API allowance.
+Run `/login` in OMP and choose **Mistral Vibe — Launch browser (Recommended)**
+or **Mistral Vibe — Use an API key**. Both write the `mistral-vibe` credential.
+The old `vibe` row was intentionally cleared. Until then OMP falls back to
+`mistral/devstral-medium-latest`, which bills the API allowance.
 
 Then confirm, in this order:
 
@@ -90,17 +95,16 @@ Then confirm, in this order:
   fixes `provider.baseUrl` at registration, so a custom domain needs a
   restart-aware configuration design; `MISTRAL_VIBE_BASE` still works when set
   before launch.
-- **API-key prompt echo.** OMP 19.4.3 routes extension `onPrompt` through its
-  plain `Input` component even when the prompt type is `secret`; the plugin
-  never logs or prints the key, but the terminal's own input line and scrollback
-  may contain it. Use a dedicated Vibe key and rotate it if that matters.
-- **Terminal login choice.** OMP 19.4.3's `omp login mistral-vibe` auto-selects
-  the first OAuth option, so it always starts **Launch browser**. The TUI
-  `/login` is the path that shows the method picker and reaches **Use an API
-  key**; there is no provider-side flag to change that.
-- **Live TUI check.** The method picker, the API-key prompt, and the logo were
-  checked by unit tests and source inspection; a fresh interactive `/login`
-  remains the one manual check that cannot be automated here.
+- **Terminal key echo.** The TUI `/login` masks the API-key field because the
+  plugin sends `secret: true`. The terminal `omp login mistral-vibe-api-key`
+  path uses plain readline and echoes stdin, so its scrollback can retain the
+  key. The plugin never logs or prints it; use a dedicated key.
+- **Login grouping.** OMP's custom OAuth list has no `loginGroup` and its
+  `OAuthController` has no `onSelect`; the two Mistral Vibe rows sit next to
+  each other but are not a nested menu like a built-in provider (O-24).
+- **Live TUI check.** `omp login` was verified in an isolated profile and lists
+  both rows. A click-through of the interactive `/login` picker, the mask, and
+  the logo remains a manual check.
 - **Commit authors.** Every commit carries the repository owner's GitHub
   noreply identity (username plus a numeric id). Rewrite the author and
   committer before the first push if the repository must be handle-free;
@@ -117,8 +121,8 @@ Then confirm, in this order:
 - **Proxy live turn.** The proxy has unit and integration tests but was not
   exercised end to end against a live seat after the rename.
 - **RPC login dialog.** OMP's RPC login path in 19.4.3 supplies only `onAuth`,
-  so an RPC client sees the fallback text (URL plus instructions) and cannot
-  copy the code with Enter. The interactive dialog uses `onDeviceCode` (O-16).
+  so an RPC client sees the URL plus instructions and cannot copy the code with
+  Enter. The interactive dialog parses the same `Enter code:` text (O-16).
 
 ## Gotchas for the next agent
 
@@ -137,9 +141,9 @@ Then confirm, in this order:
 ## Verification commands
 
 ```bash
-bun test                       # extension, 96
+bun test                       # extension, 98
 npm run test:proxy             # proxy, 65
-omp plugin doctor              # 5 ok
+omp plugin doctor              # loaded, 0 errors
 omp models mistral-vibe        # after /login: 6 rows with prices
 ```
 

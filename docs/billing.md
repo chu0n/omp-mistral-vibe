@@ -239,11 +239,10 @@ back to the cache otherwise. The cache is `~/.omp/mistral-vibe-quota.json`
 reading is older than 30 minutes.
 
 Command output formats and every verb are specified in
-[guides/commands.md](guides/commands.md). In short: `/mistral-vibe` prints
+[guides/commands.md](guides/commands.md). In short: `/mistral-vibe quota` prints
 `$<used>/<budget> (<pct>% used) | Resets on <yyyy/mm/dd>`, and
-`/mistral-vibe status` adds the API guard clause, `API allowance used <pct>%`
-followed by ` of <budget>` when the API allowance is known. That clause is the
-cheap drift detector: it must stay flat across turns.
+`/mistral-vibe` (same as `status`) puts the API meter in the `API budget` row.
+That row is the cheap drift detector: it must stay flat across turns.
 
 ### curl recipe
 

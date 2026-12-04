@@ -6,16 +6,16 @@ the credential. `quota` and `status` read the meters live through OMP's
 credential registry; `doctor` probes the API endpoints directly.
 
 The command is registered by `extensions/index.ts` under the name
-`mistral-vibe`; its description reads "Show the Vibe seat meters; `display`
-switches text/bar".
+`mistral-vibe`; its description reads "Vibe status: status | quota | display
+[text|bar|off|ctx] | doctor".
 
 ## Invocation
 
 | Input | Result |
 |---|---|
-| `/mistral-vibe` | Same as `quota` |
+| `/mistral-vibe` | Same as `status` |
+| `/mistral-vibe status` | The aligned status table |
 | `/mistral-vibe quota` | The seat meter line, and a repaint of the status bar |
-| `/mistral-vibe status` | Three lines: provider, billing, metadata |
 | `/mistral-vibe doctor` | Four lines: endpoint, credential, two probe results, session |
 | `/mistral-vibe display` | The current status form and a preview line |
 | `/mistral-vibe display text` / `display bar` / `display off` | Saves the form or hides the row; repaints or clears it |
@@ -35,15 +35,15 @@ TUI when `ctx.hasUI` is true and always returns the same text, which is what the
 test suite reads.
 
 The wordmark in `assets/mistral-logo.txt` is prepended to the output of the
-default `quota` path, `status`, and `doctor`. Control verbs (`display` and its
+default `status` path, `quota`, and `doctor`. Control verbs (`display` and its
 sub-modes) stay plain text.
 
 Commands also run without a TUI: OMP's RPC mode accepts a `prompt` message whose
 text is the command, the handler runs, and no model request is made (O-19). That
 is how a script can query `doctor` without opening a session.
 
-The command registers `getArgumentCompletions`, so the TUI lists `quota`,
-`status`, `display`, and `doctor` with a description each, then `text`, `bar`,
+The command registers `getArgumentCompletions`, so the TUI lists `status`,
+`quota`, `display`, and `doctor` with a description each, then `text`, `bar`,
 `off`, and `ctx`, then `on`/`off`. OMP has no extension-level placeholder field;
 the description carries the verb list instead (O-23).
 
@@ -51,8 +51,8 @@ the description carries the verb list instead (O-23).
 
 | Verb | Reads the network | Reads the credential | Writes the quota cache | Paints the status bar |
 |---|---|---|---|---|
-| `quota` (default) | Yes, live; falls back to cache | Yes, through OMP's registry | On a live read | On a live read |
-| `status` | Same live read as `quota` | Yes | On a live read | On a live read |
+| `status` (default) | Yes, live; falls back to cache | Yes, through OMP's registry | On a live read | On a live read |
+| `quota` | Same live read as `status` | Yes | On a live read | On a live read |
 | `doctor` | Two `GET`s, no chat call | Yes, sent as a bearer | No | No |
 | `display` | Reads live meters for the preview | Yes | On a live read | Yes |
 | `display text` / `display bar` / `display off` | Reads live meters for text/bar | Yes | On a live read | Yes or clears |
@@ -160,7 +160,7 @@ reset date and the API-allowance line does not.
 | Situation | Result |
 |---|---|
 | No credential stored | Cache line if present, otherwise the "unknown" message |
-| Credential present but no tenant cache | `refreshQuota` returns nothing before any request; cache line or the "unknown" message |
+| Credential present but no tenant cache | The read still runs; tenant headers are added only when the cache has them (an API key does not need them) |
 | Budget endpoint answers non-2xx | Cache line or the "unknown" message; nothing is printed about the failure |
 | Budget endpoint unreachable or past the 15 s deadline | Same as above |
 | `200` without `vibe_budget.usage_percentage` | Same as above |
@@ -173,46 +173,47 @@ error, because a meter read must not break a session.
 
 ### Output
 
-```
-Provider mistral-vibe: <count> models, endpoint <base URL>
-Billing Vibe plan (<percent>% used)<API clause>
-Metadata <privacy mode>; session <session id prefix>; thinking follows each model's ladder
-```
-
-| Line | Field | Source |
-|---|---|---|
-| 1 | `<count>` | `PLAN_MODEL_COUNT`, the length of `CATALOG`, so a catalogue edit cannot mislabel it |
-| 1 | `<base URL>` | `planBaseUrl()` |
-| 2 | `<percent>% used` | The same live-then-cache read as `quota` |
-| 2 | `<API clause>` | `; API allowance used <percent>% of <budget>` when the cache holds an API meter; `of <budget>` only when `initial_budget` is a non-zero number |
-| 3 | `<privacy mode>` | `strict (no machine fields)` when `MISTRAL_VIBE_PRIVACY=strict`, else `CLI parity (os, arch, terminal)` |
-| 3 | `<session id prefix>` | The first eight characters of OMP's session id |
-| 3 | `thinking follows each model's ladder` | A constant; the ladders are in `CATALOG` |
-
-When no meter is available, line 2 becomes:
-
-```
-Billing unknown until /login
+```text
+Mistral Vibe · status
+┌────────────┬───────────────────────────────────────────┐
+│ Provider   │ mistral-vibe · <count> models              │
+│ Endpoint   │ <base URL>                                 │
+│ Billing    │ Vibe plan · <percent>% used · <used> / <budget> │
+│ API budget │ <percent>% used · <budget> cap             │
+│ Resets     │ <date>                                    │
+│ Session    │ <session id prefix>                       │
+│ Metadata   │ <privacy mode>                            │
+│ Thinking   │ per-model ladder                          │
+└────────────┴───────────────────────────────────────────┘
 ```
 
-With the API clause present, the same three lines read:
+The table is built by `table(rows)`: one tuple per field, widths measured from
+the rows, no dependency. A new field is one tuple.
 
-```
-Provider mistral-vibe: 6 models, endpoint https://api.mistral.ai/v1
-Billing Vibe plan (<percent>% used); API allowance used <percent>% of <budget>
-Metadata CLI parity (os, arch, terminal); session <session id prefix>; thinking follows each model's ladder
-```
+| Field | Source |
+|---|---|
+| `Provider` | `mistral-vibe` and `PLAN_MODEL_COUNT`, the length of `CATALOG` |
+| `Endpoint` | `planBaseUrl()` |
+| `Billing` | The same live-then-cache read as `quota` |
+| `API budget` | `api_budget` from the same cache; `unknown` when absent |
+| `Resets` | `vibe_budget.reset_at`, date only |
+| `Session` | The first eight characters of OMP's session id |
+| `Metadata` | `strict (no machine fields)` or `CLI parity (os, arch, terminal)` |
+| `Thinking` | A constant; the ladders are in `CATALOG` |
 
-The API-allowance clause is the drift guard. It should stay flat while turns are
+When no meter is available, `Billing` reads `unknown — run /login`, `API budget`
+and `Resets` read `unknown`.
+
+The API-allowance row is the drift guard. It should stay flat while turns are
 billed to the seat (B-3, B-4); movement means the request shape no longer
 selects the seat.
 
 ### Failure behavior
 
-`status` shares the quota read, so the failure table above applies to line 2
-only. Lines 1 and 3 cannot fail: the endpoint is an environment lookup, and the
-session id is read inside a `try` that falls back to the provider's per-process
-UUID.
+`status` shares the quota read, so the failure table above applies to `Billing`,
+`API budget`, and `Resets`. The other rows cannot fail: the endpoint is an
+environment lookup, and the session id is read inside a `try` that falls back to
+the provider's per-process UUID.
 
 ## `doctor`
 
@@ -303,19 +304,19 @@ The shapes above are stable enough to parse.
 | Percent with exactly two decimals | Yes |
 | Currency, grouping and decimal separator | Yes: locale pinned to `en-US` |
 | Reset date as `YYYY/MM/DD` | Yes, when the endpoint supplies it, which is the seat meter only (B-12) |
-| Model count on the `status` line | Yes: derived from `PLAN_MODEL_COUNT` |
+| Model count on the `Provider` row | Yes: derived from `PLAN_MODEL_COUNT` |
 
 ## Implementation map
 
 All symbols are in `extensions/index.ts` unless stated otherwise. The quota,
 tenant, base-URL and HTTP-deadline helpers live in `extensions/lib/plan.ts` and
 `extensions/lib/http.ts`; `privacyMode` lives in `extensions/lib/request.ts`;
-`PLAN_MODEL_COUNT` and `PLAN_PROVIDER_ID` live in
+`PLAN_MODEL_COUNT`, `PLAN_PROVIDER_ID` and `PLAN_API_KEY_PROVIDER_ID` live in
 `extensions/lib/provider.ts`.
 
 | Symbol | Role |
 |---|---|
-| `default export` | Registers the provider, the `before_provider_request` hook, the two session hooks and the command |
+| `default export` | Registers both OAuth rows, the `before_provider_request` hook, the two session hooks and the command |
 | `CommandContext` | The subset of OMP's command context the handler uses: `cwd`, `hasUI`, `ui.notify`, `modelRegistry`, `sessionManager` |
 | `SessionContext` | The context the status-bar hooks use: `hasUI`, `ui.setStatus`, `setInterval`, `clearTimer` |
 | `sessionIdOf` | Session id for the request hook, with a fallback to `planSessionId()` |
@@ -325,7 +326,8 @@ tenant, base-URL and HTTP-deadline helpers live in `extensions/lib/plan.ts` and
 | `quotaFormatter` | The fixed `en-US` currency format with `narrowSymbol` |
 | `quotaStatus` | The compact status-bar string |
 | `paintStatus` | Calls `ctx.ui.setStatus("mistral-vibe", …)` when the host exposes it |
-| `statusText` | Builds the three `status` lines |
+| `statusText` | Builds the `status` table rows |
+| `table` | Measures the two columns and draws the box |
 | `doctorText` | Runs both probes and builds the four `doctor` lines |
 | `probe` | One `GET`; maps a status to `HTTP <code>`, `HTTP 520 (Cloudflare outage)` or `unreachable` |
 | `probeDetail` | Extracts the short reason appended to a failed probe |

@@ -58,26 +58,37 @@ export interface PlanCredentials {
   [key: string]: unknown;
 }
 
+const KEY_URL = "https://chat.mistral.ai/code/extensions?focus=key";
+
 /** The two methods the official setup wizard offers, in its own words. */
 export const LOGIN_TEXT = {
-  methodTitle: "Welcome to Mistral Vibe — Choose your sign in method",
-  browser: "Launch browser (Recommended) — Sign in to Mistral AI Studio and finish setup automatically.",
-  apiKey: "Use an API key — Already have a key? Paste it manually instead.",
+  welcome: "Welcome to Mistral Vibe",
+  methodTitle: "Choose your sign in method",
+  browser: "Launch browser",
+  browserRecommended: "Recommended",
+  browserDetail: "Sign in to Mistral AI Studio and finish setup automatically.",
+  apiKey: "Use an API key",
+  apiKeyDetail: "Already have a key? Paste it manually instead.",
   keyTitle: "Get your Mistral API key",
-  keyHint: "Visit Mistral Vibe to generate or copy your Vibe key",
-  keyUrl: "https://chat.mistral.ai/code/extensions?focus=key",
+  keyHint: `Visit ${KEY_URL} to generate or copy your Vibe key`,
+  keyUrl: KEY_URL,
   pasteKey: "Paste API key",
   configTitle: "Learn more about Vibe configurations",
   configUrl: "https://github.com/mistralai/mistral-vibe?tab=readme-ov-file#configuration",
+} as const;
+
+/** OMP lists one row per OAuth id; these labels carry the official method names. */
+export const LOGIN_METHOD_NAMES = {
+  browser: `Mistral Vibe — ${LOGIN_TEXT.browser} (${LOGIN_TEXT.browserRecommended})`,
+  apiKey: `Mistral Vibe — ${LOGIN_TEXT.apiKey}`,
 } as const;
 
 /** What OMP hands an extension provider's `oauth.login`. */
 export interface PlanLoginCallbacks {
   onAuth?(info: { url: string; launchUrl?: string; instructions?: string }): void;
   /**
-   * OMP's device-code prompt: the link is shown above the code, Enter copies
-   * the code and opens the browser. Preferred over `onAuth`, which cannot
-   * make the code copyable.
+   * A richer host can render the code row directly. OMP does not pass this;
+   * it receives `onAuth` with `Enter code: <code>` instead.
    */
   onDeviceCode?(info: {
     userCode: string;
@@ -87,16 +98,11 @@ export interface PlanLoginCallbacks {
     intervalSeconds?: number;
     expiresInSeconds?: number;
   }): void;
-  /** OMP's login dialog selector; labels carry the official descriptions. */
-  onSelect?(prompt: {
-    message: string;
-    options: Array<{ id: string; label: string }>;
-  }): Promise<string | undefined>;
-  /** OMP's prompt; terminal hosts honor `type: "secret"` and mask the key. */
+  /** OMP's prompt; `secret` masks the key in hosts that support masking. */
   onPrompt?(prompt: {
-    type?: "secret";
     message: string;
     placeholder?: string;
+    secret?: boolean;
   }): Promise<string>;
   onProgress?(message: string): void;
   signal?: AbortSignal;
@@ -126,30 +132,15 @@ export function planHeaders(tenant: PlanTenant | undefined = readTenant()) {
     : {};
 }
 
-/** Sign in with the official method picker, then the chosen credential. */
+/** Sign in with one explicit method; OMP registers one login row per method. */
 export async function loginPlan(
   callbacks: PlanLoginCallbacks = {},
+  method: "browser" | "api_key" = "browser",
   doFetch: typeof fetch = fetch,
 ): Promise<PlanCredentials> {
-  const method = await chooseLoginMethod(callbacks);
   return method === "api_key"
     ? loginWithApiKey(callbacks, doFetch)
     : loginWithDeviceCode(callbacks, doFetch);
-}
-
-async function chooseLoginMethod(
-  callbacks: PlanLoginCallbacks,
-): Promise<"browser" | "api_key"> {
-  if (typeof callbacks.onSelect !== "function") return "browser";
-  const choice = await callbacks.onSelect({
-    message: LOGIN_TEXT.methodTitle,
-    options: [
-      { id: "browser", label: LOGIN_TEXT.browser },
-      { id: "api_key", label: LOGIN_TEXT.apiKey },
-    ],
-  });
-  if (choice === "browser" || choice === "api_key") return choice;
-  throw new Error("Login cancelled");
 }
 
 async function loginWithApiKey(
@@ -158,13 +149,11 @@ async function loginWithApiKey(
 ): Promise<PlanCredentials> {
   callbacks.onProgress?.(LOGIN_TEXT.keyTitle);
   callbacks.onProgress?.(LOGIN_TEXT.keyHint);
-  callbacks.onProgress?.(LOGIN_TEXT.keyUrl);
   callbacks.onProgress?.(LOGIN_TEXT.configTitle);
   callbacks.onProgress?.(LOGIN_TEXT.configUrl);
   const answer = await callbacks.onPrompt?.({
-    type: "secret",
+    secret: true,
     message: LOGIN_TEXT.pasteKey,
-    placeholder: "Mistral Vibe API key",
   });
   if (typeof answer !== "string" || answer.trim() === "") {
     throw new Error("Vibe API key is required");

@@ -3,12 +3,22 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { archOf, createPlanProvider, PLAN_MODEL_COUNT, terminalOf, thinkingFor, vibeMetadata } from "../extensions/lib/provider.js";
+import {
+  archOf,
+  createPlanApiKeyProvider,
+  createPlanProvider,
+  PLAN_API_KEY_PROVIDER_ID,
+  PLAN_MODEL_COUNT,
+  terminalOf,
+  thinkingFor,
+  vibeMetadata,
+} from "../extensions/lib/provider.js";
 import { shapeRequestBody } from "../extensions/lib/request.js";
 import { expiryOf, oidcEndpoints } from "../extensions/lib/device-auth.js";
 import { logoText } from "../extensions/lib/branding.js";
 import { boundedSignal } from "../extensions/lib/http.js";
 import {
+  LOGIN_METHOD_NAMES,
   LOGIN_TEXT,
   loginPlan,
   planBaseUrl,
@@ -178,18 +188,17 @@ test("API-key login keeps the pasted Vibe key and reads the meters without a ten
   }) as unknown as typeof fetch;
 
   const progress: string[] = [];
-  let labels: string[] = [];
-  const credentials = await loginPlan({
-    onSelect: async (prompt) => {
-      labels = prompt.options.map((option) => option.label);
-      return "api_key";
+  const credentials = await loginPlan(
+    {
+      onPrompt: async (prompt) => {
+        expect(prompt.message).toBe(LOGIN_TEXT.pasteKey);
+        expect(prompt.secret).toBe(true);
+        return "  vibe-key-1234567890  ";
+      },
+      onProgress: (message) => progress.push(message),
     },
-    onPrompt: async (prompt) => {
-      expect(prompt.message).toBe(LOGIN_TEXT.pasteKey);
-      return "  vibe-key-1234567890  ";
-    },
-    onProgress: (message) => progress.push(message),
-  });
+    "api_key",
+  );
 
   expect(credentials).toEqual({
     access: "vibe-key-1234567890",
@@ -197,9 +206,7 @@ test("API-key login keeps the pasted Vibe key and reads the meters without a ten
     expires: Number.MAX_SAFE_INTEGER,
     mode: "api_key",
   });
-  expect(labels[0]).toContain("Launch browser");
-  expect(labels[1]).toContain("Use an API key");
-  expect(progress).toContain(LOGIN_TEXT.keyUrl);
+  expect(progress).toContain(LOGIN_TEXT.keyHint);
   expect(seen.map((request) => request.url)).toEqual([
     `${planBaseUrl()}/models`,
     `${planBaseUrl()}/billing/budget`,
@@ -239,10 +246,12 @@ test("an empty API key is rejected before any request", async () => {
   }) as unknown as typeof fetch;
 
   await expect(
-    loginPlan({
-      onSelect: async () => "api_key",
-      onPrompt: async () => "   ",
-    }),
+    loginPlan(
+      {
+        onPrompt: async () => "   ",
+      },
+      "api_key",
+    ),
   ).rejects.toThrow("Vibe API key is required");
   expect(calls).toBe(0);
 });
@@ -420,14 +429,21 @@ test("the command reports the cached seat meters", async () => {
   });
 
   expect(text).toStartWith(logoText());
-  expect(text).toContain("$13.58/$150.00 (9.05% used) | Resets on 2027/01/01");
+  expect(text).toContain("Mistral Vibe · status");
+  expect(text).toContain("mistral-vibe · 6 models");
+  expect(text).toContain("Vibe plan · 9.05% used · $13.58 / $150.00");
+  expect(text).toContain("100.00% used · $15.00 cap");
+  expect(text).toContain("2027/01/01");
   const status = await registered["mistral-vibe"].handler("status", {
     hasUI: false,
     ui: { notify: () => {} },
   });
-  expect(status).toStartWith(logoText());
-  expect(status).toContain("Provider mistral-vibe: 6 models");
-  expect(status).toContain("API allowance used 100.00% of 15");
+  expect(status).toBe(text);
+  const quota = await registered["mistral-vibe"].handler("quota", {
+    hasUI: false,
+    ui: { notify: () => {} },
+  });
+  expect(quota).toContain("$13.58/$150.00 (9.05% used) | Resets on 2027/01/01");
   await expect(registered["mistral-vibe"].handler("bogus", { hasUI: false, ui: { notify: () => {} } })).resolves.toContain(
     "Unknown mistral-vibe argument: bogus",
   );
@@ -616,7 +632,7 @@ test("argument completions cover every verb and display mode", async () => {
     getThinkingLevel: () => "high",
   } as never);
   const values = (prefix: string) => (options!.getArgumentCompletions!(prefix) ?? []).map((item) => item.value);
-  expect(values("")).toEqual(["quota", "status", "display", "doctor"]);
+  expect(values("")).toEqual(["status", "quota", "display", "doctor"]);
   expect(values("d")).toEqual(["display", "doctor"]);
   expect(values("display ")).toEqual(["display text", "display bar", "display off", "display ctx"]);
   expect(values("display ctx ")).toEqual(["display ctx on", "display ctx off"]);
@@ -824,7 +840,7 @@ test("pricing is the real list price, and only the free tier is zero", () => {
   expect(PLAN_MODEL_COUNT).toBe(6);
   const provider = createPlanProvider();
   const byId = new Map(provider.models.map((model) => [model.id, model]));
-  expect(provider.oauth.name).toBe("Mistral Vibe");
+  expect(provider.oauth.name).toBe(LOGIN_METHOD_NAMES.browser);
   expect(provider.oauth.getApiKey({ access: "key", refresh: "", expires: 1 })).toBe("key");
   expect(byId.get("mistral-large-4-0")?.cost).toEqual({
     input: 0.7,
@@ -856,4 +872,27 @@ test("pricing is the real list price, and only the free tier is zero", () => {
     expect(model.compat?.supportsReasoningEffort).toBe(true);
     expect(model.compat?.mistralReasoningContentParts).toBe(true);
   }
+});
+
+test("the API-key login is a second OAuth row stored in the model provider", () => {
+  const alias = createPlanApiKeyProvider();
+  expect(PLAN_API_KEY_PROVIDER_ID).toBe("mistral-vibe-api-key");
+  expect(alias.oauth.name).toBe(LOGIN_METHOD_NAMES.apiKey);
+  expect(alias.oauth.storeCredentialsAs).toBe("mistral-vibe");
+  expect(alias.oauth.name).toContain(LOGIN_TEXT.apiKey);
+});
+
+test("the plugin registers both login rows", async () => {
+  const providers: Array<{ id: string; config: { oauth?: { storeCredentialsAs?: string } } }> = [];
+  const plugin = (await import("../extensions/index.js")).default;
+  plugin({
+    registerProvider: (id: string, config: { oauth?: { storeCredentialsAs?: string } }) =>
+      providers.push({ id, config }),
+    on: () => {},
+    registerCommand: () => {},
+    getThinkingLevel: () => "high",
+  } as never);
+
+  expect(providers.map((entry) => entry.id)).toEqual(["mistral-vibe", "mistral-vibe-api-key"]);
+  expect(providers[1].config.oauth?.storeCredentialsAs).toBe("mistral-vibe");
 });

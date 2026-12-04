@@ -42,7 +42,7 @@ Undocumented or measured-only surfaces, by risk:
 | `thinking`, `cost`, `contextWindow`, `maxTokens` and the rest of the model projection | Yes (O-1) | A key leaving the allowlist is silently dropped. |
 | `before_provider_request` payload replacement | Yes (O-7) | A read-only payload would freeze per-call fields. |
 | `after_provider_response` headers-only, 2xx-only | Measured (O-17) | No impact while it is unused, but it rules the event out for usage. |
-| `onDeviceCode` login dialog (O-16) | Measured in 19.4.3 | A change drops the copy-and-open Enter action and the URL line; the `onAuth` fallback still signs in. |
+| `onAuth` code-row parsing (O-16) | Measured in 19.4.3 | A change drops the copy-and-open Enter action and the URL line; the same URL and code still print as text. |
 | `getContextUsage()` and `ui.theme.fg` (O-22) | Yes (types) | A change removes the context fraction or the theme colors from the bar form only. |
 
 ## Contractual versus incidental
@@ -59,7 +59,7 @@ provider. An incidental surface may change freely; nothing here is built on it.
 | `after_provider_response` being headers-only and 2xx-only (O-17) | Contractual, unused | No handler reads it, and it can never carry usage. |
 | `session_start` and `session_shutdown` with `ui.setStatus` and managed timers (O-18) | Contractual for the status row | A change costs the meter line, not a turn. |
 | A command reachable through RPC `prompt` with an `id` (O-19) | Contractual for headless checks | Diagnostics in CI avoid a model request only through this path. |
-| The `onDeviceCode` dialog (O-16) | Incidental | A miss falls back to `onAuth`; the grant still works, but the code is not copyable. |
+| The `Enter code:` row parser (O-16) | Incidental | A miss still prints the URL and code; only copy-on-Enter is lost. |
 | `turn_start` payload `{ turnIndex, timestamp }` (O-8) | Contractual as a payload, unused | The event fires per model call, so it cannot mark a user turn (S-2). |
 | `session_before_compact` firing before compaction (O-8) | Contractual as a timing, unused | Compaction is classified from the transcript instead (S-4). |
 | `compat.*` semantics listed above (O-11, O-12) | Contractual | They decide the bytes on the wire. |

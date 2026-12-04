@@ -83,13 +83,21 @@ catalogue:
 - `off` sends `none` for Medium 3.5 and DeepSeek V4.1 Flash, and omits
   `reasoning_effort` for the models whose ladder has no `none` (R-2, R-5).
 
-Before sign-in, `/mistral-vibe status` reports the wiring and an empty billing
-line (the wordmark is omitted from this sample):
+Before sign-in, `/mistral-vibe` (same as `/mistral-vibe status`) reports the
+wiring and an empty billing line (the wordmark is omitted from this sample):
 
-```
-Provider mistral-vibe: 6 models, endpoint <base URL>
-Billing unknown until /login
-Metadata <privacy mode>; session <session id prefix>; thinking follows each model's ladder
+```text
+Mistral Vibe · status
+┌────────────┬──────────────────────────────────┐
+│ Provider   │ mistral-vibe · 6 models          │
+│ Endpoint   │ <base URL>                       │
+│ Billing    │ unknown — run /login             │
+│ API budget │ unknown                          │
+│ Resets     │ unknown                          │
+│ Session    │ <session id prefix>              │
+│ Metadata   │ <privacy mode>                   │
+│ Thinking   │ per-model ladder                 │
+└────────────┴──────────────────────────────────┘
 ```
 
 A missing group, or an unknown `/mistral-vibe` command, means OMP did not load
@@ -97,18 +105,23 @@ the extension: re-run `omp plugin link .` from the checkout and restart.
 
 ## Sign in
 
-In the TUI, run `/login`; from a terminal, `omp login mistral-vibe`. The
-provider entry is named **Mistral Vibe**. Selecting it opens the same method
-picker as `vibe --setup`:
+In the TUI, run `/login`; from a terminal, pick one of the two direct commands.
+OMP lists both methods in the official Vibe CLI words:
 
-| Option | Official text | Result |
+| Login entry | Official text | Result |
 |---|---|---|
-| **Launch browser** (Recommended) | Sign in to Mistral AI Studio and finish setup automatically. | The Vibe account device-code flow below. |
-| **Use an API key** | Already have a key? Paste it manually instead. | A Vibe key generated from Code › Vibe CLI, stored as a long-lived credential. |
+| **Mistral Vibe — Launch browser (Recommended)** | Sign in to Mistral AI Studio and finish setup automatically. | The Vibe account device-code flow below. |
+| **Mistral Vibe — Use an API key** | Already have a key? Paste it manually instead. | A Vibe key generated from Code › Vibe CLI, stored as a long-lived credential. |
 
-In the TUI, `/login` opens this picker. The terminal command `omp login
-mistral-vibe` has no method flag and takes the first option (**Launch browser**);
-use the TUI when you want **Use an API key**.
+```text
+omp login mistral-vibe            # Launch browser
+omp login mistral-vibe-api-key    # Use an API key
+```
+
+OMP's extension API lists one OAuth row per id and has no `loginGroup` field;
+the second id stores into `mistral-vibe`, so both rows feed the same models and
+the same credential. Built-in providers such as OpenAI use a catalog group
+instead, which an extension cannot add.
 
 The browser method currently signs in to **Mistral AI** only. The official
 wizard's **Other** branch (a Mistral-compatible deployment on another domain) is
@@ -119,8 +132,7 @@ requires a restart-aware configuration design.
 
 ```text
 Get your Mistral API key
-Visit Mistral Vibe to generate or copy your Vibe key
-https://chat.mistral.ai/code/extensions?focus=key
+Visit https://chat.mistral.ai/code/extensions?focus=key to generate or copy your Vibe key
 Learn more about Vibe configurations
 https://github.com/mistralai/mistral-vibe?tab=readme-ov-file#configuration
 ```
@@ -137,8 +149,9 @@ This is the reason the key path exists and the reason the shape is not optional.
 
 ### What the browser prompt shows
 
-The provider sends OMP the device-code callback (`onDeviceCode`), which the
-interactive login dialog renders as a copyable action (O-16):
+The provider sends OMP `onAuth({url, instructions})`, which the interactive
+login dialog renders as a copyable action when the instructions match OMP's
+`Enter code: <code>` pattern (O-16):
 
 | Line | Content |
 |---|---|
@@ -147,14 +160,10 @@ interactive login dialog renders as a copyable action (O-16):
 | Status | `Waiting for authentication...` until approval or expiry |
 
 Approving in the browser finishes the poll; no code has to be selected or pasted
-back into the terminal. Hosts without `onDeviceCode` fall back to
-`onAuth({url, instructions})`, which prints the same URL and code as plain text
-(O-16).
-
-This choice is presentation only. The device grant, the poll interval, the
-`slow_down` handling, the token exchange, and the refresh path are identical on
-both callbacks; a host without `onDeviceCode` still signs in. If a future OMP
-release drops the callback, the fallback keeps login working.
+back into the terminal. OMP receives the URL and code through `onAuth`. A richer
+host can receive the same values through `onDeviceCode`, but OMP 19.4.3 does not
+call it. The device grant, poll interval, `slow_down` handling, token exchange,
+and refresh path are identical either way.
 
 The code expires after the server's `expires_in` (ten minutes when omitted).
 Polling uses the server's `interval` (5 seconds when omitted, never below one

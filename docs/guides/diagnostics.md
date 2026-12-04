@@ -28,15 +28,15 @@ the tenant headers, not at the model.
 | `402 billing_api_budget_exhausted` after choosing an API key | The key is valid but the request lost the Vibe client shape, so it drew the API allowance | Check the provider's `user-agent`, `x-affinity`, and metadata; this is shape drift, not a bad key | B-15, F-3 |
 | `402 billing_api_budget_exhausted` | The request is shaped like an API client, not the Vibe client, so it bills the API allowance and that allowance is spent | Restore the client shape: `user-agent`, `x-affinity`, metadata with `call_source: "vibe_code"` | B-3, F-3 |
 | `402` on a turn that otherwise looks correct | The client shape is missing or was stripped before the request left | Inspect a request capture; confirm the provider, not a passthrough, is serving the model | B-3, B-6 |
-| `/mistral-vibe status` shows `API allowance used` rising | Turns are billing the API allowance while the seat stays flat | Treat as shape drift, not as a quota problem | B-4 |
+| `/mistral-vibe status` shows the `API budget` row rising | Turns are billing the API allowance while the seat stays flat | Treat as shape drift, not as a quota problem | B-4 |
 | `No API key found for mistral-vibe`, clears by itself within five minutes | OMP blocked the provider after a refresh throw (scope `oauth-refresh-failure`) | Wait for the block to expire; no action if the block clears | B-11, F-1 |
 | `No API key found for mistral-vibe`, does not clear | The refresh token was rotated and the response never arrived, so the stored token is dead | `/login` once, when the token endpoint answers | B-10, F-2 |
 | `Vibe plan refresh failed (HTTP <code>) — run /login mistral-vibe again` | A non-retryable answer from the token endpoint, for example `invalid_grant` | `/login`; if the code is `4xx`, retrying the same credential cannot help | B-10 |
 | Sign-in says `Vibe workspace discovery failed (HTTP <code>)` | `GET /users/me/workspaces` failed during login | Check the code; `5xx` is upstream, `401` is the fresh id token | B-8 |
 
-The `API allowance used` clause in `status` is the drift guard. It must stay
-flat while turns are billed to the seat; see [../billing.md](../billing.md) for
-how the bucket is chosen and how to cross-check it with the budget endpoint.
+The `API budget` row in `status` is the drift guard. It must stay flat while
+turns are billed to the seat; see [../billing.md](../billing.md) for how the
+bucket is chosen and how to cross-check it with the budget endpoint.
 
 ### Refresh failure after a 520
 

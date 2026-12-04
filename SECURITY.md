@@ -27,9 +27,11 @@ writes a credential file.
 - The id token lives about 15 minutes; OMP refreshes it before expiry (B-9).
 - Mistral rotates the refresh token on every refresh. A rotation whose response
   is lost cannot be recovered client-side and needs one `/login` (B-10, F-2).
-- The API key is long-lived. OMP 19.4.3's TUI login input is not masked; the
-  plugin never logs or prints the key, but the terminal may retain the pasted
-  line in scrollback. Use a dedicated key and rotate it if needed.
+- The API key is long-lived. The TUI `/login` field is masked because the
+  plugin sends `secret: true`; the terminal `omp login mistral-vibe-api-key`
+  path does not mask echoed stdin, so that terminal may retain the pasted line
+  in scrollback. The plugin never logs or prints the key. Use a dedicated key
+  and rotate it if needed.
 - The provider id is `mistral-vibe`. OMP keys credentials by the exact id, so a
   credential under an older id is never read and cannot be migrated; one
   `/login` after the rename is required (O-15).

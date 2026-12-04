@@ -22,10 +22,10 @@ Both supported credentials can reach the seat:
 - **Launch browser** — the Vibe account's OIDC device-code flow.
 - **Use an API key** — a Vibe key generated from Code › Vibe CLI.
 
-The API-key path is not a second `api_key` provider method. The key is stored
-inside the provider's OAuth credential, and every request still carries the Vibe
-client shape. A key used without that shape falls back to the API allowance; the
-provider exists precisely to prevent that.
+The API-key path is not OMP's generic `api_key` method; it is a second OAuth
+login row. The key is stored inside the model provider's OAuth credential, and
+every request still carries the Vibe client shape. A key used without that shape
+falls back to the API allowance; the provider exists precisely to prevent that.
 
 The repository also carries two companions. `proxy/` is an optional standalone
 OpenAI-compatible server for clients that are not OMP.
@@ -37,7 +37,7 @@ findings. Neither is needed to run the provider.
 | Concern | Behavior |
 |---|---|
 | Transport | OpenAI-compatible Chat Completions against `https://api.mistral.ai/v1`. |
-| Authentication | OMP's login dialog offers **Launch browser** (Vibe account device code) and **Use an API key** (a Vibe key pasted into the same OAuth credential slot). The browser flow stores and refreshes the OIDC pair; the key flow stores a long-lived key and never calls the refresh endpoint. |
+| Authentication | OMP lists two Mistral Vibe login entries: **Launch browser (Recommended)** and **Use an API key**. Both store into the same `mistral-vibe` OAuth credential. The browser flow keeps and refreshes the OIDC pair; the key flow stores a long-lived key and never calls the refresh endpoint. |
 | Billing | The request carries the Vibe client shape, so turns bill the seat and the API meter stays flat. |
 | Models | Wire ids, context windows and vision flags from the seat catalogue; reasoning levels from the vendor model cards; prices from Mistral's list prices. |
 | Reasoning | Each model's accepted `reasoning_effort` values, resolved through OMP's real thinking keys and clamped per call. |
@@ -95,16 +95,25 @@ Inside OMP:
 /login
 ```
 
-Choose **Mistral Vibe**. OMP opens the same method picker as `vibe --setup`:
+OMP lists both sign-in methods, using the official Vibe CLI words:
 
-| Option | Text in the dialog | What it does |
+| Login entry | Official option text | What it does |
 |---|---|---|
-| **Launch browser** (Recommended) | Sign in to Mistral AI Studio and finish setup automatically. | Runs the Vibe account's device-code flow; approve the short code in the browser. |
-| **Use an API key** | Already have a key? Paste it manually instead. | Accepts a Vibe key from Code › Vibe CLI and stores it as a long-lived credential. |
+| **Mistral Vibe — Launch browser (Recommended)** | Sign in to Mistral AI Studio and finish setup automatically. | Runs the Vibe account's device-code flow; approve the short code in the browser. |
+| **Mistral Vibe — Use an API key** | Already have a key? Paste it manually instead. | Accepts a Vibe key from Code › Vibe CLI and stores it as a long-lived credential. |
 
-In the TUI, `/login` opens this picker. The terminal command `omp login
-mistral-vibe` has no method flag and takes the first option (**Launch browser**);
-use the TUI when you want **Use an API key**.
+OMP's extension login surface has no nested method picker and no `loginGroup`
+field; those are reserved for built-in catalog providers. A second OAuth id
+with `storeCredentialsAs: "mistral-vibe"` is the native extension equivalent:
+`/login` shows two selectable rows, and both write the one credential the model
+provider reads.
+
+From a terminal, the rows are addressable directly:
+
+```text
+omp login mistral-vibe            # Launch browser
+omp login mistral-vibe-api-key    # Use an API key
+```
 
 The browser method currently signs in to **Mistral AI** only. The official
 wizard's **Other** branch (a Mistral-compatible deployment on another domain) is
@@ -115,8 +124,7 @@ The API-key screen shows the official links before the prompt:
 
 ```text
 Get your Mistral API key
-Visit Mistral Vibe to generate or copy your Vibe key
-https://chat.mistral.ai/code/extensions?focus=key
+Visit https://chat.mistral.ai/code/extensions?focus=key to generate or copy your Vibe key
 Learn more about Vibe configurations
 https://github.com/mistralai/mistral-vibe?tab=readme-ov-file#configuration
 ```
@@ -196,8 +204,8 @@ plugins and skills are OMP's own and need no configuration here.
 
 | Command | Output |
 |---|---|
-| `/mistral-vibe` or `/mistral-vibe quota` | The seat meters, fetched live through OMP's credential registry when possible, otherwise the cache. Also paints the status-bar meter. |
-| `/mistral-vibe status` | Provider wiring: catalogue count, endpoint, seat meter, API-allowance guard, metadata mode, session prefix, thinking note. |
+| `/mistral-vibe` or `/mistral-vibe status` | The status table: provider and catalogue count, endpoint, seat meter, API-allowance guard, reset date, session prefix, metadata mode, thinking note. Also paints the status-bar meter. |
+| `/mistral-vibe quota` | The seat meter line, fetched live through OMP's credential registry when possible, otherwise the cache. Also paints the status-bar meter. |
 | `/mistral-vibe doctor` | Credential presence plus live HTTP probes of the billing and model endpoints, with a short reason on a non-200. Never prints the token. |
 | `/mistral-vibe display text|bar|off` | Switches or hides the status-bar form; saves it to `~/.omp/mistral-vibe-ui.json`. Bare `display` prints the current mode, the context setting, and a preview. |
 | `/mistral-vibe display ctx on|off` | Shows or hides the `ctx tokens/window` suffix; off by default because OMP's footer already reports context. |
@@ -228,17 +236,26 @@ Vibe. The `ctx` suffix is opt-in and comes from `ctx.getContextUsage()`. It
 repaints at session start, after every turn, and every ten minutes (O-18,
 O-22). `/mistral-vibe` also completes its verbs and display modes in the TUI.
 
-Status format:
+Status format (`/mistral-vibe` and `/mistral-vibe status`):
 
-```
-Provider mistral-vibe: <count> models, endpoint <base URL>
-Billing Vibe plan (<percent>% used); API allowance used <percent>% of <budget>
-Metadata CLI parity (os, arch, terminal); session <session id prefix>; thinking follows each model's ladder
+```text
+Mistral Vibe · status
+┌────────────┬───────────────────────────────────────────┐
+│ Provider   │ mistral-vibe · <count> models              │
+│ Endpoint   │ <base URL>                                 │
+│ Billing    │ Vibe plan · <percent>% used · <used> / <budget> │
+│ API budget │ <percent>% used · <budget> cap             │
+│ Resets     │ <date>                                    │
+│ Session    │ <session id prefix>                       │
+│ Metadata   │ CLI parity (os, arch, terminal)           │
+│ Thinking   │ per-model ladder                          │
+└────────────┴───────────────────────────────────────────┘
 ```
 
-The model count is the length of the catalogue, not a literal, and the
-API-allowance line is a guard rather than a target: it must stay flat while
-turns run on the seat. If it moves, the request shape has drifted.
+The table is one tuple per row; widths are measured, not hard-coded. The model
+count is the length of the catalogue, not a literal, and `API budget` is a guard
+rather than a target: it must stay flat while turns run on the seat. If it
+moves, the request shape has drifted.
 
 Doctor failure example:
 
