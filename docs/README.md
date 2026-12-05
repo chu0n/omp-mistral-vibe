@@ -1,109 +1,78 @@
-# Documentation map
+# Documentation
 
-This documentation covers one thing: the Mistral Vibe seat consumed by a
-coding agent, so that the agent uses the account's seat and not its API
-allowance. It is written for four audiences — users, integrators, maintainers,
-and researchers — and every load-bearing statement traces back to the evidence
-ledger or to the source, not to prose alone.
+The documentation set is flat: pages live directly under `docs/`, the proxy package keeps its README beside its code, and each page owns one concern. Pick the task you have, then follow the links for depth.
 
-## Documents
+## Start here
 
-| Document | Audience | Purpose |
-|---|---|---|
-| [README](../README.md) | user | The provider at a glance: model table, billing in one paragraph, install, login, commands, environment. |
-| [CONTRIBUTING](../CONTRIBUTING.md) | maintainer | Contribution workflow: setup, checks, change procedures, evidence discipline. |
-| [SECURITY](../SECURITY.md) | user, maintainer | Supported versions, private vulnerability reporting, and the credential and logging model. |
-| [docs/README](README.md) | user, integrator, maintainer, researcher | This map: audiences, reading paths, conventions, maintenance rule. |
-| [architecture](architecture.md) | maintainer | Module boundaries and the path from sign-in to a streamed, shaped request. |
-| [findings](findings.md) | researcher, maintainer | Canonical evidence ledger: IDs (`B-`, `P-`, `R-`, `M-`, `O-`, `S-`, `C-`, `F-`), evidence class, status, code location; open questions (`Q-`). |
-| [billing](billing.md) | integrator, maintainer | Which allowance a request reaches, the request shape that decides it, and how to verify the meters. |
-| [pricing](pricing.md) | user, maintainer | List prices, context windows, output caps, and their sources. |
-| [reasoning](reasoning.md) | integrator, maintainer | Per-model effort ladders, the clamp, and typed thinking parts. |
-| [protocol/requests](protocol/requests.md) | integrator | Headers, body keys, the metadata block, per-call fields, and the fields the API rejects. |
-| [protocol/streaming](protocol/streaming.md) | integrator | SSE framing, typed content parts, and observed timing. |
-| [protocol/sessions](protocol/sessions.md) | integrator | Session identity, turn boundaries, and the prefix cache. |
-| [omp/extension-api](omp/extension-api.md) | integrator | The OMP extension surface: model keys that survive projection, events, and credential and session access. |
-| [omp/compatibility](omp/compatibility.md) | maintainer | Version matrix: what each OMP release supports and what changed. |
-| [guides/install](guides/install.md) | user | Install, sign in, and verify the provider. |
-| [guides/commands](guides/commands.md) | user | The `/mistral-vibe` commands and their output. |
-| [guides/diagnostics](guides/diagnostics.md) | user, maintainer | Stalls, outages, credential blocks, and the timing capture. |
-| [guides/capture-proxy](guides/capture-proxy.md) | researcher, maintainer | The capture proxy: mock and forward modes, log schema, and how to point a client at it. |
-| [guides/porting](guides/porting.md) | integrator | Building a Vibe-plan provider for another harness. |
-| [proxy/README](../proxy/README.md) | user, integrator | The optional standalone proxy: install, sign in, serve, point a client at it, and its security and limits. |
-| [proxy/design](proxy/design.md) | integrator, maintainer | The proxy's modules, request lifecycle, shaping and translation rules, error map, and limits. |
-| [proxy/security](proxy/security.md) | user, maintainer | The proxy's threat model, credential store, guards, redaction, and known limits. |
+| Page | Read it when |
+|---|---|
+| [getting-started.md](getting-started.md) | You have a checkout and need the provider installed, signed in, verified with a first turn, logged out, or removed. |
+| [user-guide.md](user-guide.md) | The provider works and you want the commands, status bar, configuration, model choices, or privacy controls. |
 
-## Reading paths
+New to the project? Read the [project README](../README.md) first, then getting-started.
 
-**Install and use.** [guides/install](guides/install.md) →
-[guides/commands](guides/commands.md) → [pricing](pricing.md). The first two
-get a signed-in provider serving turns; the third explains the numbers the
-spend meter shows. The standalone proxy has its own install, sign-in, and
-client setup in [proxy/README](../proxy/README.md).
+## Guides
 
-**Understand billing.** [billing](billing.md) →
-[protocol/requests](protocol/requests.md) → the `B-` findings in
-[findings](findings.md). The point of the sequence is that the seat is chosen
-by the request shape, not by the editor, so the relevant code is the metadata
-and header construction, not the sign-in.
+| Page | Read it when |
+|---|---|
+| [diagnostics.md](diagnostics.md) | A turn fails, stalls, or is slow; `doctor` reports an error; the meters disagree; a credential block or timeout is suspected. |
+| [porting.md](porting.md) | You want the same Vibe-seat client in another harness, or you need the contract and test checklist rather than this OMP implementation. |
+| [proxy/README.md](../proxy/README.md) | You want the standalone proxy: install, sign in, serve, connect a client, endpoints, flags, and limits. |
 
-**Port to another harness.** [guides/porting](guides/porting.md) →
-[findings](findings.md) → [protocol/requests](protocol/requests.md) →
-[reasoning](reasoning.md) → [pricing](pricing.md) →
-[omp/extension-api](omp/extension-api.md). The porting guide is the recipe;
-the ledger is the evidence behind each step; the OMP page is what a host
-surface must be able to express. A host that can set only an OpenAI base URL
-uses the [standalone proxy](../proxy/README.md) instead of registering a
-provider.
+## Reference
 
-**Maintain and upgrade.** [architecture](architecture.md) →
-[findings](findings.md) → [omp/compatibility](omp/compatibility.md) →
-[guides/capture-proxy](guides/capture-proxy.md) →
-[guides/diagnostics](guides/diagnostics.md). Start with the module map, then
-check which release the statements depend on and how to re-measure them.
+| Page | Read it when |
+|---|---|
+| [billing.md](billing.md) | You need to know which allowance a turn reaches, how the budget endpoint is read, or how the credential lifecycle works. |
+| [models.md](models.md) | You need the catalogue: wire ids, context windows, output caps, prices, free tier, and reasoning ladders. |
+| [protocol.md](protocol.md) | You need the wire contract: headers, metadata, per-call fields, streaming, and session identity. |
+| [architecture.md](architecture.md) | You need the components, request lifecycle, state ownership, or the reason behind a module boundary. |
+| [omp.md](omp.md) | You need the OMP extension surface this provider relies on, the version matrix, or the upgrade gates. |
+| [proxy-internals.md](proxy-internals.md) | You need the proxy's modules, dialect translation, request guards, error map, or known limits. |
+| [evidence.md](evidence.md) | You need to know how a claim was established, how confident it is, or what remains open. |
 
-## Document conventions
+## Project
 
-- **Evidence classes live in [findings](findings.md).** Measured, Verified in
-  code, Documented, and Open are defined there once. Every other document
-  cites a finding ID — `(B-4)`, `(P-13)` — and does not restate its
-  confidence. A claim with no finding is either code-level and marked as such
-  or it does not belong in the prose.
-- **Version provenance is explicit.** Any statement that can change with a
-  release names the version it was checked against, inline: "captured against
-  CLI 3.2.0 and OMP 19.4.1". The running list of what changed per release
-  lives in [omp/compatibility](omp/compatibility.md).
-- **No secrets, no personal data.** Documentation and capture logs carry no
-  token, credential value, organization or workspace id, email address, or
-  absolute local path. Placeholders are angle-bracketed — `<id token>`,
-  `<org id>`, `<session id>`, `<workspace id>` — and API examples use
-  `https://api.mistral.ai/v1`. The capture proxy records the `authorization`
-  header as a length only.
-- **Link, do not duplicate.** Each fact has one home. A document that needs a
-  fact states it in a sentence and links to the owner, so a correction happens
-  once.
-- **Unsettled items go to the ledger.** A question that cannot be answered
-  from a capture, the code, or a vendor document becomes a `Q-` entry in
-  [findings](findings.md), not a hedge in the prose. Nothing is described as
-  planned or forthcoming; the documents describe what exists.
+| Page | Read it when |
+|---|---|
+| [README.md](../README.md) | You want the project overview, quick start, command and model summaries, or documentation map. |
+| [HANDOFF.md](../HANDOFF.md) | You need the current release state, known caveats, and deferred work. |
+| [SECURITY.md](../SECURITY.md) | You need the credential model, logging rules, proxy exposure model, or the private reporting channel. |
+| [LICENSE](../LICENSE) | You need the license terms. |
 
-## Maintenance rule
+## Contributing
 
-A change in behavior updates [findings](findings.md) and every affected
-document in the same commit. A code change with a stale ledger is a defect,
-not a follow-up.
+| Page | Read it when |
+|---|---|
+| [CONTRIBUTING.md](../CONTRIBUTING.md) | You are preparing a change: workflow, checks, evidence discipline, and change procedures. |
+| [development.md](development.md) | You need local setup, the two test suites, the repository layout, or the release checks. |
 
-1. Add or amend the finding. Keep the ID stable, set the evidence class and
-   status, and point at the code location that implements it.
-2. Update the documents that depend on it in the same commit — including
-   [proxy/README](../proxy/README.md) when the companion's behavior changes —
-   and follow the links that point at them.
-3. A price, model id, context window, or output cap changes in one place in
-   the code and in [pricing](pricing.md) in the same commit.
-4. An OMP release updates [omp/compatibility](omp/compatibility.md) and
-   re-checks [omp/extension-api](omp/extension-api.md); a capability that
-   regressed is removed rather than footnoted.
-5. A capture that contradicts a finding revises the finding first. The prose
-   follows the ledger, never the other way round.
-6. A statement that cannot be sourced is marked Open in the ledger, with the
-   test that would settle it, and is not hardened in a guide.
+## Which page for which task
+
+| Task | Read |
+|---|---|
+| Install, sign in, run a first turn, uninstall | [getting-started.md](getting-started.md) |
+| Check usage, change the status bar, choose a model, switch sign-in method | [user-guide.md](user-guide.md) |
+| Understand why a turn billed the API allowance | [billing.md](billing.md), then [diagnostics.md](diagnostics.md) |
+| Look up a price, context window, output cap, or thinking level | [models.md](models.md) |
+| See the exact headers and request body | [protocol.md](protocol.md) |
+| Understand the code layout or a design tradeoff | [architecture.md](architecture.md) |
+| Check whether an OMP release is supported | [omp.md](omp.md) |
+| Diagnose `401`, `402`, a block, a timeout, or a stall | [diagnostics.md](diagnostics.md) |
+| Run or connect the standalone proxy | [proxy/README.md](../proxy/README.md) |
+| Change the proxy or audit its guards | [proxy-internals.md](proxy-internals.md) |
+| Build the same client for another harness | [porting.md](porting.md) |
+| Verify a claim or review the open questions | [evidence.md](evidence.md) |
+| Run tests or prepare a release | [development.md](development.md), [CONTRIBUTING.md](../CONTRIBUTING.md) |
+
+## Conventions
+
+- Links are relative. Commands run from the repository root unless a heading says otherwise.
+- No document carries a credential value, tenant id, account email, or absolute local path. Placeholders are angle-bracketed: `<repository-url>`, `<id token>`, `<org id>`, `<session id>`.
+- A statement that can change with a release names the version it was checked against. The tested OMP release is `19.4.4`.
+- Each fact has one home. A page that needs a fact states it briefly and links to the owner rather than restating the detail.
+- Claims are sourced from the code, a live capture, or vendor documentation. An unsettled question is recorded in [evidence.md](evidence.md) rather than softened in a guide.
+
+## Adding or moving a page
+
+The set is intentionally flat; do not add subdirectories under `docs/`. Add a new page to the matching section above, give it one purpose, and link it from the page that sends a reader there. A behavior change updates the page that owns it in the same commit.
