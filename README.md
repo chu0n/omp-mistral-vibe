@@ -2,7 +2,13 @@
 
 Mistral Vibe as a native Oh My Pi (OMP) provider: the seat's six models, OMP's own login and sessions, and no side process.
 
-Install from a checkout, then sign in inside OMP:
+Install from the registry, then sign in inside OMP:
+
+```sh
+omp plugin install omp-mistral-vibe
+```
+
+Working on the source instead:
 
 ```sh
 git clone <repository-url> omp-mistral-vibe
@@ -81,14 +87,12 @@ There are no runtime dependencies and no build step.
 ### 1. Install
 
 ```sh
-git clone <repository-url> omp-mistral-vibe
-cd omp-mistral-vibe
-omp plugin link .
+omp plugin install omp-mistral-vibe
 omp plugin list
 omp plugin doctor
 ```
 
-`omp plugin list` shows `omp-mistral-vibe@0.1.0`. `omp plugin doctor` lists the plugin and a summary with zero errors. Start a new OMP session after linking.
+`omp plugin list` shows `omp-mistral-vibe@0.1.0`. `omp plugin doctor` lists the plugin and a summary with zero errors. Start a new OMP session after installing. From a checkout, `omp plugin link .` in the repository does the same job.
 
 ### 2. Sign in
 
@@ -231,7 +235,7 @@ cd proxy && node --test test/
 omp plugin doctor
 ```
 
-Current verified state: `bun test` passes 178 tests across 7 files, of which 63 are extension tests and 115 are proxy tests; the proxy suite also passes 115 tests when run alone; `omp plugin doctor` reports 5 ok, 0 warnings, 0 errors in the tested OMP `19.4.4` profile (the total includes every installed plugin).
+Current verified state: `bun test` passes 179 tests across 7 files, of which 64 are extension tests and 115 are proxy tests; the proxy suite also passes 115 tests when run alone; `omp plugin doctor` reports 5 ok, 0 warnings, 0 errors in the tested OMP `19.4.4` profile (the total includes every installed plugin).
 
 ```text
 extensions/          provider registration, commands, request shaping, auth
