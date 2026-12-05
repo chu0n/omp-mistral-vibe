@@ -410,6 +410,76 @@ API log; and the response is re-framed, so upstream headers such as
 `content-encoding` are dropped. A decode error behind the proxy is not evidence
 of a compressed upstream unless the `encoding` field says so.
 
+## Releasing
+
+The package is on npm, but nothing on this machine publishes it. A version
+reaches the registry only through GitHub Actions, and a release is a version
+bump plus a tag.
+
+### What the workflow does
+
+`.github/workflows/release.yml` fires on any pushed tag starting with `v`:
+
+1. `bun test` must pass.
+2. The tag is compared with `package.json`. `v0.2.0` against `0.2.0` passes; a
+   mismatch fails before anything is uploaded.
+3. `npm publish --provenance` uploads the tarball with a signed statement naming
+   this repository and commit. npm accepts it because the package lists that
+   workflow under Settings → Trusted Publishers, so there is no token, no
+   one-time code, and no security key in the release path.
+
+Watch a release with `gh run list --workflow release.yml`, then
+`gh run watch <id>`, or on the Actions tab.
+
+### Cutting a version
+
+```sh
+git switch main && git pull
+bun test                      # know the suite is green before tagging
+npm version patch             # or minor, or major
+git push origin main --follow-tags
+gh release create v0.1.2 --generate-notes
+```
+
+`npm version patch` edits `package.json`, commits it, and creates the tag;
+`--follow-tags` pushes the tag, and the tag is what starts the release. The tree
+must be clean, or the command refuses to run.
+
+Choosing the number: `patch` for a fix with no new surface, `minor` for a new
+model, command verb, or option, `major` for anything that changes what a caller
+gets from the provider. The plugin exposes no library API, so `major` is rare.
+
+### What a version means on npm
+
+- A published version is immutable. `npm publish` on an existing version fails,
+  and the tarball cannot be replaced, only superseded.
+- Unpublishing is possible only within 72 hours, and by then a cache or lockfile
+  may already hold the version. Treat every publish as permanent.
+- `latest` is the dist-tag everyone installs; this workflow always moves it.
+- A failed run usually published nothing. Fix the cause, then bump again rather
+  than reusing the number: a reused version fails if the first attempt landed.
+- To warn about a bad version without deleting it:
+  `npm deprecate omp-mistral-vibe@0.1.1 "reason"`.
+
+### What ships
+
+`package.json` lists `files: ["extensions"]`, so the tarball is that directory
+plus `package.json`, `README.md` and `LICENSE`. Tests, `docs/`, `scripts/` and
+`proxy/` stay out. The page's README is the file as it stood at publish time, so
+a README edit needs a release before npm shows it. Inspect the contents before
+tagging with `npm pack --dry-run`.
+
+### Local publishing is not the route
+
+`npm publish` from this machine is refused: the account requires a second factor
+for writes, and trusted publishing is what CI uses instead. Do not add a token
+to make it work. The only npm commands needed locally are read-only —
+`npm view`, `npm pack --dry-run`, `npm trust list`.
+
+Keep this checkout linked with `omp plugin link .`. Running
+`omp plugin install omp-mistral-vibe` here would replace the working tree with
+the frozen registry copy, which is what users get and not what you are editing.
+
 ## Commits and review
 
 - One concern per commit, with the changed behavior in the message.
