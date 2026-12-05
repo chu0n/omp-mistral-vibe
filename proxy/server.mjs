@@ -64,7 +64,14 @@ function sendCredentialFailure(res, error, corsHeaders, writeError = sendError) 
     return true;
   }
   if (error instanceof StoreError) {
-    writeError(res, 500, { message: error.message, type: 'api_error', code: 'credential_unreadable' }, corsHeaders);
+    // A lock wait is transient and worth a retry; a corrupt file is not.
+    const busy = error.code === 'busy';
+    writeError(
+      res,
+      busy ? 503 : 500,
+      { message: error.message, type: 'api_error', code: busy ? 'credential_busy' : 'credential_unreadable' },
+      busy ? { ...corsHeaders, 'retry-after': '2' } : corsHeaders,
+    );
     return true;
   }
   return false;
@@ -156,7 +163,7 @@ function corsHeadersFor(origin) {
     'access-control-allow-origin': origin,
     'access-control-allow-methods': 'GET, POST, OPTIONS',
     'access-control-allow-headers': 'authorization, content-type, x-api-key, api-key, anthropic-version, anthropic-beta, openai-beta',
-    'access-control-expose-headers': 'x-request-id, x-mistral-vibe-proxy, x-mistral-vibe-proxy-upstream-status',
+    'access-control-expose-headers': 'x-request-id, x-mistral-vibe-proxy, x-mistral-vibe-proxy-upstream-status, retry-after',
     'access-control-max-age': '600',
     vary: 'origin',
   };
@@ -318,6 +325,7 @@ async function consumeUpstream({ upstream, controller, config, logger, requestId
   const decoder = new TextDecoder('utf-8');
   let usage;
   let stopped = false;
+  let terminal = false;
   let failure;
   let idleTimer;
 
@@ -332,6 +340,7 @@ async function consumeUpstream({ upstream, controller, config, logger, requestId
     if (stopped) return;
     if (payload === '[DONE]') {
       stopped = true;
+      terminal = true;
       return;
     }
     let parsed;
@@ -340,6 +349,9 @@ async function consumeUpstream({ upstream, controller, config, logger, requestId
     } catch {
       logger?.debug?.('upstream.sse.unparsable', { req: requestId });
       return;
+    }
+    if (Array.isArray(parsed?.choices) && parsed.choices.some((choice) => typeof choice?.finish_reason === 'string')) {
+      terminal = true;
     }
     const result = translateChunk(parsed, translateOptions);
     await onResult(result);
@@ -367,6 +379,13 @@ async function consumeUpstream({ upstream, controller, config, logger, requestId
     failure = error;
   } finally {
     if (idleTimer) clearTimeout(idleTimer);
+  }
+
+  // A clean socket close is not a finished answer. Accept either an explicit
+  // [DONE] sentinel or a finish_reason; anything else means the upstream hung
+  // up mid-stream and the client must see a fault, not a short success.
+  if (!failure && !terminal) {
+    failure = withCode(new Error('The upstream stream ended before a completion marker.'), 'upstream_truncated');
   }
 
   return { usage, failure };
@@ -452,19 +471,28 @@ async function openChat({ payload, req, res, ctx, corsHeaders, requestId, writeE
     logger?.debug?.('request.fields_dropped', { req: requestId, fields: shaped.dropped.join(',') });
   }
 
-  let credential;
-  try {
-    credential = await credentials.ensure();
-  } catch (error) {
-    if (sendCredentialFailure(res, error, corsHeaders, writeError)) return null;
-    throw error;
-  }
-
   const controller = new AbortController();
   const onClose = () => {
     if (!res.writableEnded) controller.abort(withCode(new Error('The client closed the connection.'), 'client_closed'));
   };
   res.on('close', onClose);
+
+  let credential;
+  try {
+    credential = await credentials.ensure();
+  } catch (error) {
+    if (controller.signal.aborted || req.aborted || res.destroyed) {
+      logger?.info?.('chat.client_closed', { req: requestId });
+      return null;
+    }
+    if (sendCredentialFailure(res, error, corsHeaders, writeError)) return null;
+    throw error;
+  }
+
+  if (controller.signal.aborted || req.aborted || res.destroyed) {
+    logger?.info?.('chat.client_closed', { req: requestId });
+    return null;
+  }
 
   const headersTimer = config.timeoutMs > 0
     ? setTimeout(() => controller.abort(withCode(new Error('The upstream API did not answer in time.'), 'upstream_timeout')), config.timeoutMs)
@@ -558,12 +586,17 @@ async function streamChat(prepared, ctx, requestId, onResult) {
 function streamFailure(failure, controller) {
   const code = errorCodeOf(failure, controller);
   const timeout = code === 'upstream_idle' || code === 'upstream_timeout';
+  const truncated = code === 'upstream_truncated';
   return {
     code,
     timeout,
-    message: timeout ? 'The upstream stream went silent and was closed.' : 'The upstream stream failed.',
+    message: timeout
+      ? 'The upstream stream went silent and was closed.'
+      : truncated
+        ? 'The upstream stream ended before a completion marker.'
+        : 'The upstream stream failed.',
     type: 'api_error',
-    errorCode: timeout ? 'upstream_idle_timeout' : 'upstream_stream_failed',
+    errorCode: timeout ? 'upstream_idle_timeout' : truncated ? 'upstream_truncated' : 'upstream_stream_failed',
   };
 }
 

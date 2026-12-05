@@ -82,6 +82,26 @@ test('Responses rejects stateful references instead of silently losing context',
   );
 });
 
+test('Responses rejects an unknown input content part instead of dropping it', () => {
+  assert.throws(
+    () => responsesToChat({
+      model: 'mistral-large-4-0',
+      input: [{ role: 'user', content: [{ type: 'input_text', text: 'hi' }, { type: 'input_audio' }] }],
+    }),
+    /input_audio.*not supported/,
+  );
+});
+
+test('Responses reports top_p as null because the proxy drops it', () => {
+  const response = completionToResponse(completion, {
+    id: 'resp_1',
+    model: 'mistral-large-4-0',
+    createdAt: 1_700_000_000,
+    request: { input: 'hi', top_p: 0.1 },
+  });
+  assert.equal(response.top_p, null);
+});
+
 test('a Chat completion becomes a Responses object with output_text and usage', () => {
   const response = completionToResponse(completion, {
     id: 'resp_1',
@@ -120,6 +140,23 @@ test('the Responses stream emits text and a completed response', () => {
   const completed = events.at(-1).data.response;
   assert.equal(completed.output_text, 'Hello');
   assert.equal(completed.usage.total_tokens, 5);
+});
+
+test('a length-limited Responses stream ends with response.incomplete', () => {
+  const writer = createResponsesStream({
+    id: 'resp_1',
+    model: 'mistral-large-4-0',
+    createdAt: 1_700_000_000,
+    request: { input: 'hi' },
+  });
+  writer.start();
+  writer.push({ chunks: [{ choices: [{ index: 0, delta: { content: 'Hello' }, finish_reason: null }] }] });
+  writer.push({ chunks: [{ choices: [{ index: 0, delta: {}, finish_reason: 'length' }] }] });
+  const events = writer.close();
+
+  assert.equal(events.at(-1).type, 'response.incomplete');
+  assert.equal(events.at(-1).data.response.status, 'incomplete');
+  assert.deepEqual(events.at(-1).data.response.incomplete_details, { reason: 'max_output_tokens' });
 });
 
 test('a streamed Responses function call reports arguments and one completed item', () => {
@@ -233,6 +270,31 @@ test('Anthropic streamed tool input is accumulated into one tool_use block', () 
   assert.equal(start.data.content_block.type, 'tool_use');
   const delta = events.find((event) => event.type === 'content_block_delta');
   assert.equal(delta.data.delta.type, 'input_json_delta');
+});
+
+test('Anthropic waits for a split tool name before starting the block', () => {
+  const writer = createAnthropicStream({ id: 'msg_1', model: 'mistral-large-4-0' });
+  writer.start();
+  const first = writer.push({
+    chunks: [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'toolu_1', function: { name: 'get_' } }] } }] }],
+  });
+  const second = writer.push({
+    chunks: [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { name: 'weather', arguments: '{}' } }] } }] }],
+  });
+  const start = [...first, ...second].find((event) => event.type === 'content_block_start');
+  assert.equal(start.data.content_block.name, 'get_weather');
+  assert.equal(start.data.content_block.type, 'tool_use');
+});
+
+test('Anthropic rejects a non-positive max_tokens instead of using the 32k default', () => {
+  assert.throws(
+    () => anthropicToChat({
+      model: 'mistral-large-4-0',
+      max_tokens: 0,
+      messages: [{ role: 'user', content: 'hi' }],
+    }),
+    /max_tokens must be a positive integer/,
+  );
 });
 
 // Keep the parser helper used above honest about named SSE frames.

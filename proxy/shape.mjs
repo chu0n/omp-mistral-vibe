@@ -25,6 +25,7 @@ const HANDLED_KEYS = new Set([
   'stream',
   'stream_options',
   'tools',
+  'tool_choice',
   'parallel_tool_calls',
   'reasoning_effort',
   'reasoning',
@@ -281,6 +282,7 @@ export function shapeRequest({
   if (tools.length > 0) {
     body.tools = tools;
     body.parallel_tool_calls = typeof request.parallel_tool_calls === 'boolean' ? request.parallel_tool_calls : true;
+    if (request.tool_choice !== undefined && request.tool_choice !== null) body.tool_choice = request.tool_choice;
   }
 
   const effort = clampEffort(model, effortFromRequest(request));

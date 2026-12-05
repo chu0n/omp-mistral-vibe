@@ -34,7 +34,7 @@ function shape(overrides = {}, extra = {}) {
     model: MODEL,
     sessionId: SESSION,
     shape: 'vibe',
-    version: '3.2.0',
+    version: '3.2.1',
     privacy: 'full',
     env: {},
     platform: 'win32',
@@ -56,7 +56,7 @@ test('the metadata block carries the seat-billing identity', () => {
   assert.equal(body.metadata.os, 'windows');
   assert.equal(body.metadata.arch, 'amd64');
   assert.equal(body.metadata.os_version, '10.0.26300');
-  assert.equal(body.metadata.version, '3.2.0');
+  assert.equal(body.metadata.version, '3.2.1');
 });
 
 test('strict privacy drops the machine fingerprint and keeps the billing block', () => {
@@ -107,6 +107,15 @@ test('parallel_tool_calls appears only with tools', () => {
 
   const explicit = shape({ tools: [{ type: 'function', function: { name: 'bash' } }], parallel_tool_calls: false }).body;
   assert.equal(explicit.parallel_tool_calls, false);
+});
+
+test('tool_choice reaches the upstream body when tools are present', () => {
+  const { body, dropped } = shape({
+    tools: [{ type: 'function', function: { name: 'bash', parameters: {} } }],
+    tool_choice: { type: 'function', function: { name: 'bash' } },
+  });
+  assert.deepEqual(body.tool_choice, { type: 'function', function: { name: 'bash' } });
+  assert.equal(dropped.includes('tool_choice'), false);
 });
 
 test('reasoning effort is read from reasoning_effort, reasoning.effort and thinking', () => {
@@ -200,7 +209,7 @@ test('platform, arch and terminal use the CLI spelling', () => {
   assert.equal(terminalOf({ WT_SESSION: '1' }), 'windows_terminal');
   assert.equal(terminalOf({ TERM_PROGRAM: 'vscode' }), 'vscode');
   assert.equal(terminalOf({}), 'unknown');
-  assert.equal(metadataBlock({ sessionId: 's', messageId: 'm', callType: 'main_call', version: '3.2.0', env: {}, platform: 'linux', arch: 'arm64', osRelease: '6.1' }).arch, 'arm64');
+  assert.equal(metadataBlock({ sessionId: 's', messageId: 'm', callType: 'main_call', version: '3.2.1', env: {}, platform: 'linux', arch: 'arm64', osRelease: '6.1' }).arch, 'arm64');
 });
 
 test('the catalogue exposes the six seat models with ladders and prices', () => {

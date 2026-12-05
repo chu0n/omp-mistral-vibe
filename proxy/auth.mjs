@@ -8,16 +8,40 @@
  * token is used, and only one refresh may run at a time across processes.
  */
 
+import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { credentialPath, lockPath, readJson, removeFile, tenantPath, withLock, writeJsonAtomic } from './store.mjs';
+import { assertOutsideRepository, credentialPath, lockPath, readJson, removeFile, tenantPath, withLock, writeJsonAtomic } from './store.mjs';
 
 const REFRESH_SKEW_MS = 120_000;
 const REQUEST_TIMEOUT_MS = 15_000;
+const QUOTA_TIMEOUT_MS = 15_000;
+const DEFAULT_CONSOLE_ORIGIN = 'https://console.mistral.ai';
+const CONSOLE_API_PATH = '/api';
+const SIGNIN_TIMEOUT_MS = 30_000;
+const SIGNIN_POLL_MS = 3_000;
+const SIGNIN_MAX_FAILURES = 3;
+const SIGNIN_MAX_RETRY_MS = 30_000;
 
 /** The caller's signal plus a per-request deadline; a dead socket must not hang login. */
 function bounded(signal) {
   const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   return signal ? AbortSignal.any([signal, deadline]) : deadline;
+}
+
+/** The configured browser console; an origin only, so the /api split stays fixed. */
+function resolveConsoleOrigin(value) {
+  const raw = typeof value === 'string' && value.trim() !== '' ? value.trim() : DEFAULT_CONSOLE_ORIGIN;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+  let url;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    throw new AuthError('browser_login_invalid', 'The configured console must be an http(s) origin.');
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new AuthError('browser_login_invalid', 'The configured console must be an http(s) origin without a path.');
+  }
+  return url.origin;
 }
 
 export class AuthError extends Error {
@@ -84,6 +108,29 @@ async function postForm(fetchImpl, url, fields, signal) {
   return { response, payload };
 }
 
+/**
+ * A 5xx or a dropped socket leaves the request unsettled rather than answered, so
+ * a device poll or a sign-in exchange retries it instead of discarding an
+ * approval; the issuer rejects a spent one-time code with a 4xx, not a retry.
+ */
+async function postFormRetry(fetchImpl, url, fields, signal) {
+  let last;
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      last = await postForm(fetchImpl, url, fields, signal);
+      if (last.response.status < 500 && last.response.status !== 429) return last;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      lastError = error;
+    }
+    if (attempt < 2) await delay(400 * 2 ** attempt);
+  }
+  // A dead socket is not an HTTP answer: surface the real failure.
+  if (!last) throw lastError ?? new AuthError('device_unreachable', 'The sign-in service could not be reached.', { status: 503, retryable: true });
+  return last;
+}
+
 function readTokenResponse(payload, settings, now) {
   const idToken = payload?.id_token;
   if (typeof idToken !== 'string') return undefined;
@@ -108,7 +155,7 @@ function readTokenResponse(payload, settings, now) {
  */
 export async function startDeviceLogin({ fetchImpl = fetch, settings, onDeviceCode, timeoutMs, signal, now = Date.now, minIntervalMs = 1_000 } = {}) {
   const meta = await oidcEndpoints(settings.issuer, fetchImpl, signal);
-  const { response: started, payload: startPayload } = await postForm(fetchImpl, meta.deviceEndpoint, {
+  const { response: started, payload: startPayload } = await postFormRetry(fetchImpl, meta.deviceEndpoint, {
     client_id: settings.clientId,
     scope: settings.scope,
     audience: settings.audience,
@@ -137,8 +184,12 @@ export async function startDeviceLogin({ fetchImpl = fetch, settings, onDeviceCo
 
   while (now() < deadline) {
     if (signal?.aborted) throw new AuthError('device_login_cancelled', 'Sign-in was cancelled.');
-    await delay(intervalMs);
-    const { payload: poll } = await postForm(fetchImpl, meta.tokenEndpoint, {
+    try {
+      await delay(intervalMs, undefined, { signal });
+    } catch {
+      throw new AuthError('device_login_cancelled', 'Sign-in was cancelled.');
+    }
+    const { payload: poll } = await postFormRetry(fetchImpl, meta.tokenEndpoint, {
       grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
       device_code: deviceCode,
       client_id: settings.clientId,
@@ -158,6 +209,186 @@ export async function startDeviceLogin({ fetchImpl = fetch, settings, onDeviceCo
   }
 
   throw new AuthError('device_login_timeout', 'Device approval did not finish in time.');
+}
+
+/**
+ * The console browser sign-in used by the Vibe CLI and OMP's native Mistral
+ * provider. The exchange mints a normal API key tied to the Vibe plan, so no
+ * refresh token or OIDC tenant is involved.
+ */
+export async function browserSignIn({
+  fetchImpl = fetch,
+  onAuth,
+  signal,
+  now = Date.now,
+  sleep = delay,
+  pollIntervalMs = SIGNIN_POLL_MS,
+  consoleOrigin = DEFAULT_CONSOLE_ORIGIN,
+} = {}) {
+  if (typeof onAuth !== 'function') {
+    throw new AuthError('browser_login_no_host', 'Browser sign-in needs a host that can show the approval URL.');
+  }
+  const sleepFor = async (milliseconds) => {
+    if (signal?.aborted) throw new AuthError('browser_login_cancelled', 'Sign-in was cancelled.');
+    await sleep(milliseconds, undefined, { signal });
+  };
+  const request = async (url, init) => {
+    if (signal?.aborted) throw new AuthError('browser_login_cancelled', 'Sign-in was cancelled.');
+    const timeout = AbortSignal.timeout(SIGNIN_TIMEOUT_MS);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    try {
+      const response = await fetchImpl(url, { ...init, signal: combined });
+      const payload = await response.json().catch(() => undefined);
+      return { response, payload };
+    } catch (error) {
+      if (signal?.aborted) throw new AuthError('browser_login_cancelled', 'Sign-in was cancelled.');
+      if (error?.name === 'TimeoutError') throw new AuthError('browser_login_timeout', 'The sign-in request timed out.');
+      throw new AuthError('browser_login_unreachable', 'The sign-in service could not be reached.', { status: 503, retryable: true });
+    }
+  };
+  consoleOrigin = resolveConsoleOrigin(consoleOrigin);
+  const consoleUrl = (value, basePath, label) => {
+    let url;
+    try {
+      url = new URL(String(value));
+    } catch {
+      throw new AuthError('browser_login_invalid', `The sign-in service returned an invalid ${label}.`);
+    }
+    if (url.origin !== consoleOrigin || (url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`))) {
+      throw new AuthError('browser_login_invalid', `The sign-in service returned an unexpected ${label}.`);
+    }
+    return url.href;
+  };
+
+  const verifier = randomBytes(64).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const started = await request(`${consoleOrigin}${CONSOLE_API_PATH}/vibe/sign-in`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code_challenge: challenge, code_challenge_method: 'S256' }),
+  });
+  if (!started.response.ok) {
+    throw new AuthError('browser_login_start_failed', `The sign-in could not start (HTTP ${started.response.status}).`, { status: 502, retryable: started.response.status >= 500 });
+  }
+  const processId = started.payload?.process_id;
+  const signInUrl = consoleUrl(started.payload?.sign_in_url, '', 'sign-in URL');
+  const pollUrl = consoleUrl(started.payload?.poll_url, CONSOLE_API_PATH, 'poll URL');
+  const expiresAt = Date.parse(started.payload?.expires_at);
+  if (typeof processId !== 'string' || processId === '' || !Number.isFinite(expiresAt)) {
+    throw new AuthError('browser_login_invalid', 'The sign-in service returned an incomplete process.');
+  }
+  if (expiresAt <= now()) throw new AuthError('browser_login_expired', 'The sign-in expired before it started.');
+
+  onAuth?.({ url: signInUrl, instructions: 'Sign in with your Mistral account and approve Mistral Vibe.' });
+
+  let failures = 0;
+  let exchangeToken;
+  while (now() < expiresAt) {
+    let response;
+    let payload;
+    try {
+      const polled = await request(pollUrl, { headers: { accept: 'application/json' } });
+      response = polled.response;
+      payload = polled.payload;
+    } catch (error) {
+      if (error instanceof AuthError && error.code === 'browser_login_cancelled') throw error;
+      failures += 1;
+      if (failures >= SIGNIN_MAX_FAILURES) {
+        throw new AuthError('browser_login_unavailable', 'The sign-in status stayed unavailable.');
+      }
+      const remaining = expiresAt - now();
+      if (remaining <= 0) break;
+      await sleepFor(Math.min(pollIntervalMs, remaining));
+      continue;
+    }
+
+    if (response.status === 410) throw new AuthError('browser_login_expired', 'The sign-in expired; run `login` again.');
+    if (response.status === 429) {
+      failures = 0;
+      const headerMs = Number(response.headers.get('retry-after-ms'));
+      const headerSeconds = Number(response.headers.get('retry-after'));
+      const requestedMs = Number.isFinite(headerMs)
+        ? headerMs
+        : Number.isFinite(headerSeconds)
+          ? headerSeconds * 1_000
+          : pollIntervalMs;
+      const waitMs = Math.min(Math.max(requestedMs, pollIntervalMs), SIGNIN_MAX_RETRY_MS);
+      const remaining = expiresAt - now();
+      if (remaining <= 0) break;
+      await sleepFor(Math.min(waitMs, remaining));
+      continue;
+    }
+    if (!response.ok) {
+      failures += 1;
+      if (failures >= SIGNIN_MAX_FAILURES) {
+        throw new AuthError('browser_login_unavailable', `The sign-in status is unavailable (HTTP ${response.status}).`);
+      }
+      const remaining = expiresAt - now();
+      if (remaining <= 0) break;
+      await sleepFor(Math.min(pollIntervalMs, remaining));
+      continue;
+    }
+    const status = payload?.status;
+    if (typeof status !== 'string') {
+      failures += 1;
+      if (failures >= SIGNIN_MAX_FAILURES) {
+        throw new AuthError('browser_login_unavailable', 'The sign-in status is unreadable.');
+      }
+      const remaining = expiresAt - now();
+      if (remaining <= 0) break;
+      await sleepFor(Math.min(pollIntervalMs, remaining));
+      continue;
+    }
+    failures = 0;
+    if (status === 'pending') {
+      const remaining = expiresAt - now();
+      if (remaining <= 0) break;
+      await sleepFor(Math.min(pollIntervalMs, remaining));
+      continue;
+    }
+    if (status === 'completed') {
+      if (typeof payload?.exchange_token !== 'string' || payload.exchange_token === '') {
+        throw new AuthError('browser_login_incomplete', 'The sign-in completed without an exchange token.');
+      }
+      exchangeToken = payload.exchange_token;
+      break;
+    }
+    if (status === 'expired') throw new AuthError('browser_login_expired', 'The sign-in expired; run `login` again.');
+    if (status === 'denied') throw new AuthError('browser_login_denied', 'The sign-in was denied.');
+    if (status === 'error') {
+      throw new AuthError('browser_login_failed', typeof payload?.message === 'string' && payload.message ? payload.message : 'The sign-in failed.');
+    }
+    throw new AuthError('browser_login_invalid', `The sign-in returned an unknown state (${String(status).slice(0, 32)}).`);
+  }
+  if (!exchangeToken) throw new AuthError('browser_login_expired', 'The sign-in expired; run `login` again.');
+
+  const exchangeUrl = `${consoleOrigin}${CONSOLE_API_PATH}/vibe/sign-in/${encodeURIComponent(processId)}/exchange`;
+  const exchangeInit = {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ exchange_token: exchangeToken, code_verifier: verifier }),
+  };
+  let exchanged;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      exchanged = await request(exchangeUrl, exchangeInit);
+      if (exchanged.response.status < 500 && exchanged.response.status !== 429) break;
+    } catch (error) {
+      if (signal?.aborted || attempt >= 2) throw error;
+    }
+    if (attempt >= 2) break;
+    await sleepFor(400 * 2 ** attempt);
+  }
+  if (exchanged.response.status === 403 && exchanged.payload?.error_code === 9004) {
+    throw new AuthError('browser_login_workspace', "This workspace can't be used for Mistral Vibe; sign in again and pick another workspace.");
+  }
+  if (!exchanged.response.ok) {
+    throw new AuthError('browser_login_exchange_failed', `The sign-in exchange failed (HTTP ${exchanged.response.status}).`, { status: 502 });
+  }
+  if (typeof exchanged.payload?.api_key !== 'string' || exchanged.payload.api_key === '') {
+    throw new AuthError('browser_login_incomplete', 'The sign-in exchange returned no API key.');
+  }
+  return exchanged.payload.api_key;
 }
 
 /**
@@ -246,15 +477,18 @@ export class CredentialManager {
   #logger;
   #now;
   #onDeviceCode;
+  #onAuth;
   #refreshing;
   #needsLogin = false;
 
-  constructor({ config, fetchImpl = fetch, logger, now = Date.now, onDeviceCode } = {}) {
+  constructor({ config, fetchImpl = fetch, logger, now = Date.now, onDeviceCode, onAuth } = {}) {
+    assertOutsideRepository(config.dataDir);
     this.#config = config;
     this.#fetch = fetchImpl;
     this.#logger = logger;
     this.#now = now;
     this.#onDeviceCode = onDeviceCode;
+    this.#onAuth = onAuth;
   }
 
   get paths() {
@@ -268,9 +502,23 @@ export class CredentialManager {
   #read() {
     const record = readJson(this.paths.credentials);
     if (!record || typeof record !== 'object') return undefined;
+    if (record.kind === 'api_key') {
+      return typeof record.apiKey === 'string' && record.apiKey !== '' ? record : undefined;
+    }
     if (typeof record.idToken !== 'string') return undefined;
     if (!record.tenant) {
-      const tenant = readJson(this.paths.tenant);
+      // The tenant file is a cache, not the credential. A damaged copy must not
+      // brick every request; drop it and let discovery find the tenant again.
+      let tenant;
+      try {
+        tenant = readJson(this.paths.tenant);
+      } catch {
+        try {
+          removeFile(this.paths.tenant);
+        } catch {
+          // Read-only or missing parent: ignore the cache and continue.
+        }
+      }
       if (tenant && typeof tenant.organizationId === 'string' && typeof tenant.workspaceId === 'string') {
         record.tenant = { organizationId: tenant.organizationId, workspaceId: tenant.workspaceId };
       }
@@ -298,64 +546,122 @@ export class CredentialManager {
       this.#needsLogin = true;
       throw new AuthError('credential_missing', 'No credential found. Run `mistral-vibe-proxy login` (or set --api-key).', { status: 401 });
     }
+    if (record.kind === 'api_key') {
+      return { kind: 'key', bearer: record.apiKey, tenant: undefined };
+    }
     if (record.expiresAt - this.#now() > REFRESH_SKEW_MS) {
-      return { kind: 'oidc', bearer: record.idToken, tenant: record.tenant };
+      const tenant = record.tenant ?? (await this.#discoverTenant(record));
+      return { kind: 'oidc', bearer: record.idToken, tenant };
     }
 
     if (!this.#refreshing) {
-      this.#refreshing = this.#refresh(record).finally(() => {
+      this.#refreshing = this.#refresh().finally(() => {
         this.#refreshing = undefined;
       });
     }
     return this.#refreshing;
   }
 
-  async #refresh(record) {
+  async #discoverTenant(record) {
+    return withLock(this.paths.lock, async () => {
+      const current = this.#read();
+      if (current?.tenant) return current.tenant;
+      if (current?.kind === 'api_key') {
+        // A browser login replaced the record while this request waited.
+        throw new AuthError('credential_changed', 'The credential changed while waiting; retry the request.', { status: 503, retryable: true });
+      }
+      if (!current) {
+        this.#needsLogin = true;
+        throw new AuthError('credential_missing', 'No credential found. Run `mistral-vibe-proxy login` (or set --api-key).', { status: 401 });
+      }
+      const tenant = await discoverTenant(current.idToken, {
+        fetchImpl: this.#fetch,
+        baseUrl: this.#config.upstream,
+        workspaceId: this.#config.workspaceId,
+        organizationId: this.#config.organizationId,
+      });
+      this.#write({ ...current, tenant });
+      return tenant;
+    });
+  }
+
+  async #refresh() {
     const settings = settingsFor(this.#config);
 
     return withLock(this.paths.lock, async () => {
-      // Another process may have refreshed while this one waited for the lock.
+      // Another process may have refreshed or logged out while this one waited.
       const current = this.#read();
-      if (current && current.expiresAt - this.#now() > REFRESH_SKEW_MS) {
+      if (current?.kind === 'api_key') {
+        return { kind: 'key', bearer: current.apiKey, tenant: undefined };
+      }
+      if (!current) {
+        this.#needsLogin = true;
+        throw new AuthError('credential_missing', 'No credential found. Run `mistral-vibe-proxy login` (or set --api-key).', { status: 401 });
+      }
+      if (current.expiresAt - this.#now() > REFRESH_SKEW_MS) {
         return { kind: 'oidc', bearer: current.idToken, tenant: current.tenant };
       }
-      const usable = current ?? record;
-      if (!usable?.refreshToken) {
+      if (!current.refreshToken) {
         this.#needsLogin = true;
         throw new AuthError('credential_expired', 'The credential has expired. Run `mistral-vibe-proxy login` again.', { status: 401 });
       }
 
       let next;
       try {
-        next = await refreshCredential(usable, { fetchImpl: this.#fetch, settings, now: this.#now });
+        next = await refreshCredential(current, { fetchImpl: this.#fetch, settings, now: this.#now });
       } catch (error) {
         if (error instanceof AuthError && error.retryable) throw error;
         this.#needsLogin = true;
         throw new AuthError('credential_expired', 'The credential could not be refreshed. Run `mistral-vibe-proxy login` again.', { status: 401 });
       }
 
-      const tenant = next.tenant ?? usable.tenant ?? (await discoverTenant(next.idToken, {
+      const tenant = next.tenant ?? current.tenant;
+      const stored = { ...next, kind: 'oidc', version: 1, ...(tenant ? { tenant } : {}) };
+      // The refresh token is single-use: persist the rotation before any
+      // tenant lookup that could fail.
+      this.#write(stored);
+      const resolved = tenant ?? (await discoverTenant(next.idToken, {
         fetchImpl: this.#fetch,
         baseUrl: this.#config.upstream,
         workspaceId: this.#config.workspaceId,
         organizationId: this.#config.organizationId,
       }));
+      if (resolved !== tenant) this.#write({ ...stored, tenant: resolved });
 
-      const stored = { ...next, kind: 'oidc', version: 1, tenant };
-      this.#write(stored);
       this.#needsLogin = false;
       this.#logger?.info?.('credential.refreshed', { generation: stored.refreshGeneration });
-      return { kind: 'oidc', bearer: stored.idToken, tenant };
+      return { kind: 'oidc', bearer: stored.idToken, tenant: resolved };
     });
   }
 
-  async login() {
+  /** Store the console's long-lived Vibe key after confirming its seat meter. */
+  async loginBrowser({ signal } = {}) {
+    const apiKey = await browserSignIn({ fetchImpl: this.#fetch, onAuth: this.#onAuth, signal, consoleOrigin: this.#config.console });
+    const quota = await this.#quotaFor(apiKey, undefined);
+    const stored = {
+      kind: 'api_key',
+      version: 1,
+      apiKey,
+      updatedAt: new Date(this.#now()).toISOString(),
+    };
+    await withLock(this.paths.lock, async () => {
+      this.#write(stored);
+      removeFile(this.paths.tenant);
+    });
+    this.#needsLogin = false;
+    this.#logger?.info?.('credential.stored', { kind: 'api_key' });
+    return { kind: 'api_key', quota };
+  }
+
+  /** The undocumented OIDC fallback; kept for hosts where the browser cannot run. */
+  async loginDeviceCode({ signal } = {}) {
     const settings = settingsFor(this.#config);
     const tokens = await startDeviceLogin({
       fetchImpl: this.#fetch,
       settings,
       onDeviceCode: this.#onDeviceCode,
       now: this.#now,
+      signal,
     });
     if (!tokens.refreshToken) {
       throw new AuthError('login_no_refresh_token', 'The sign-in response carried no refresh token.');
@@ -380,7 +686,9 @@ export class CredentialManager {
       tenant,
       updatedAt: new Date(this.#now()).toISOString(),
     };
-    this.#write(stored);
+    await withLock(this.paths.lock, async () => {
+      this.#write(stored);
+    });
     this.#needsLogin = false;
     this.#logger?.info?.('credential.stored', { kind: 'oidc' });
     return {
@@ -401,6 +709,7 @@ export class CredentialManager {
       return { kind: 'unreadable', needsLogin: true, detail: error instanceof Error ? error.code ?? 'store_error' : 'store_error' };
     }
     if (!record) return { kind: 'none', needsLogin: true };
+    if (record.kind === 'api_key') return { kind: 'key', needsLogin: this.#needsLogin };
     return {
       kind: 'oidc',
       needsLogin: this.#needsLogin,
@@ -413,25 +722,33 @@ export class CredentialManager {
   /** Both seats meters, read through the credential the proxy already holds. */
   async quota() {
     const credential = await this.ensure();
-    const headers = { accept: 'application/json', authorization: `Bearer ${credential.bearer}` };
-    if (credential.tenant) {
-      headers['x-external-organization-id'] = credential.tenant.organizationId;
-      headers['x-external-workspace-id'] = credential.tenant.workspaceId;
+    return this.#quotaFor(credential.bearer, credential.tenant);
+  }
+
+  async #quotaFor(bearer, tenant) {
+    const headers = { accept: 'application/json', authorization: `Bearer ${bearer}` };
+    if (tenant) {
+      headers['x-external-organization-id'] = tenant.organizationId;
+      headers['x-external-workspace-id'] = tenant.workspaceId;
     }
     let response;
     try {
-      const signal = this.#config.timeoutMs > 0 ? AbortSignal.timeout(this.#config.timeoutMs) : undefined;
+      const timeout = this.#config.timeoutMs > 0 ? Math.min(this.#config.timeoutMs, QUOTA_TIMEOUT_MS) : 0;
+      const signal = timeout > 0 ? AbortSignal.timeout(timeout) : undefined;
       response = await this.#fetch(`${this.#config.upstream}/billing/budget`, { headers, signal });
     } catch {
       throw new AuthError('quota_unavailable', 'The budget endpoint could not be reached.', { status: 503, retryable: true });
     }
     if (!response.ok) {
-      throw new AuthError('quota_unavailable', `The budget endpoint answered HTTP ${response.status}.`, { status: 503, retryable: true });
+      const rejected = response.status === 401 || response.status === 403;
+      throw rejected
+        ? new AuthError('quota_rejected', `The budget endpoint rejected the credential (HTTP ${response.status}).`, { status: 401 })
+        : new AuthError('quota_unavailable', `The budget endpoint answered HTTP ${response.status}.`, { status: 503, retryable: response.status >= 500 || response.status === 429 });
     }
     const payload = await response.json().catch(() => undefined);
     const seat = payload?.vibe_budget;
     if (!seat || typeof seat.usage_percentage !== 'number') {
-      throw new AuthError('quota_unavailable', 'The budget endpoint returned no seat meter.', { status: 503 });
+      throw new AuthError('seat_missing', 'The budget endpoint returned no seat meter; this key would bill API credits.', { status: 403 });
     }
     const pickNumbers = (source, keys) => {
       const out = {};
@@ -446,9 +763,11 @@ export class CredentialManager {
     };
   }
 
-  clear() {
-    removeFile(this.paths.credentials);
-    removeFile(this.paths.tenant);
-    removeFile(this.paths.lock);
+  async clear() {
+    await withLock(this.paths.lock, async () => {
+      removeFile(this.paths.credentials);
+      removeFile(this.paths.tenant);
+      this.#needsLogin = true;
+    });
   }
 }

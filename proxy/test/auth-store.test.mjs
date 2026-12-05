@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,14 +9,13 @@ import {
   StoreError,
   assertOutsideRepository,
   credentialPath,
-  fileMode,
   lockPath,
   readJson,
   tenantPath,
   withLock,
   writeJsonAtomic,
 } from '../store.mjs';
-import { AuthError, CredentialManager, refreshCredential, startDeviceLogin } from '../auth.mjs';
+import { AuthError, CredentialManager, browserSignIn, refreshCredential, startDeviceLogin } from '../auth.mjs';
 import { nullLogger } from '../log.mjs';
 
 const SETTINGS = {
@@ -45,7 +45,7 @@ test('an atomic write lands, parses, and is mode 0600 on POSIX', (t) => {
   const file = credentialPath(dir);
   writeJsonAtomic(file, { hello: 'world' });
   assert.deepEqual(readJson(file), { hello: 'world' });
-  if (process.platform !== 'win32') assert.equal(fileMode(file), 0o600);
+  if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.equal(readFileSync(file, 'utf8').includes('world'), true);
 });
 
@@ -99,6 +99,47 @@ test('the lock is exclusive, honours its timeout, and steals a stale lock', asyn
   assert.equal(stolen, 'stolen');
 });
 
+test('a lock wait reports a busy code, not a corrupt store', async (t) => {
+  const dir = tempDir(t);
+  const lock = lockPath(dir);
+  let release;
+  const holding = withLock(lock, async () => {
+    await new Promise((resolve) => {
+      release = resolve;
+    });
+  });
+  await delay(30);
+
+  const error = await withLock(lock, async () => 'never', { timeoutMs: 50 }).catch((caught) => caught);
+  assert.ok(error instanceof StoreError);
+  assert.equal(error.code, 'busy');
+
+  release();
+  await holding;
+});
+
+test('a lock holder does not remove a lock another owner took over', async (t) => {
+  const dir = tempDir(t);
+  const lock = lockPath(dir);
+  let release;
+  let entered;
+  const ready = new Promise((resolve) => {
+    entered = resolve;
+  });
+  const holding = withLock(lock, async () => {
+    entered();
+    await new Promise((resolve) => {
+      release = resolve;
+    });
+  });
+
+  await ready;
+  writeFileSync(lock, `999999 ${Date.now()} other-token`);
+  release();
+  await holding;
+  assert.equal(readFileSync(lock, 'utf8').includes('other-token'), true);
+});
+
 test('the device grant polls through authorization_pending and returns tokens', async () => {
   let tokenCalls = 0;
   const fetchImpl = async (url) => {
@@ -133,6 +174,29 @@ test('the device grant polls through authorization_pending and returns tokens', 
   assert.equal(tokens.refreshToken, 'refresh-1');
   assert.equal(tokens.expiresAt, 2_000_000);
   assert.equal(tokenCalls, 2);
+});
+
+test('a 5xx during the device poll is retried, not treated as a dead grant', async () => {
+  let tokenCalls = 0;
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/.well-known/openid-configuration')) {
+      return json({ device_authorization_endpoint: 'https://issuer.test/device', token_endpoint: 'https://issuer.test/token' });
+    }
+    if (url === 'https://issuer.test/device') {
+      return json({ device_code: 'device-1', user_code: 'ABCD-EFGH', verification_uri: 'https://issuer.test/verify', expires_in: 60, interval: 1 });
+    }
+    if (url === 'https://issuer.test/token') {
+      tokenCalls += 1;
+      if (tokenCalls === 1) return new Response('<html>bad gateway</html>', { status: 520, headers: { 'content-type': 'text/html' } });
+      if (tokenCalls === 2) return json({ error: 'authorization_pending' });
+      return json({ id_token: idToken({ sub: 'user-1', exp: 2_000 }), refresh_token: 'refresh-1', expires_in: 900 });
+    }
+    throw new Error(`unexpected url ${url}`);
+  };
+
+  const tokens = await startDeviceLogin({ fetchImpl, settings: SETTINGS, minIntervalMs: 1 });
+  assert.equal(tokens.subject, 'user-1');
+  assert.equal(tokenCalls, 3);
 });
 
 test('a rejected device grant fails with the provider error, never a token', async () => {
@@ -238,6 +302,235 @@ test('a static key short-circuits the store', async (t) => {
   assert.equal(credential.tenant, undefined);
 });
 
+test('a manager refuses a data directory inside a git worktree', (t) => {
+  const dir = tempDir(t);
+  const repository = join(dir, 'repo');
+  mkdirSync(join(repository, '.git'), { recursive: true });
+  assert.throws(
+    () => new CredentialManager({ config: managerConfig(repository), logger: nullLogger() }),
+    (error) => error instanceof StoreError && /git worktree/.test(error.message),
+  );
+});
+
+test('a corrupt tenant cache is dropped and rediscovered', async (t) => {
+  const dir = tempDir(t);
+  writeJsonAtomic(credentialPath(dir), {
+    kind: 'oidc',
+    idToken: idToken({ sub: 'user-1', exp: 2_000 }),
+    refreshToken: 'refresh-1',
+    expiresAt: 2_000_000,
+    subject: 'user-1',
+  });
+  writeFileSync(tenantPath(dir), '{"organizationId":');
+
+  const manager = new CredentialManager({
+    config: managerConfig(dir),
+    fetchImpl: async (url) => {
+      if (String(url).includes('/users/me/workspaces')) {
+        return json({ workspaces: [{ id: 'ws-1', organization_id: 'org-1' }] });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    },
+    logger: nullLogger(),
+    now: () => 1_100_000,
+  });
+
+  const credential = await manager.ensure();
+  assert.deepEqual(credential.tenant, { organizationId: 'org-1', workspaceId: 'ws-1' });
+  assert.deepEqual(readJson(tenantPath(dir)), {
+    organizationId: 'org-1',
+    workspaceId: 'ws-1',
+    discoveredAt: new Date(1_100_000).toISOString(),
+  });
+});
+
+test('browser sign-in stores only the minted Vibe key', async (t) => {
+  const dir = tempDir(t);
+  let challenge = '';
+  let verifier = '';
+  const fetchImpl = async (url, init) => {
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+    if (url === 'https://console.mistral.ai/api/vibe/sign-in') {
+      challenge = body.code_challenge;
+      return json({
+        process_id: 'proc-1',
+        sign_in_url: 'https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1',
+        poll_url: 'https://console.mistral.ai/api/vibe/sign-in/proc-1',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    if (url.endsWith('/proc-1')) return json({ status: 'completed', exchange_token: 'xt-1' });
+    if (url.endsWith('/exchange')) {
+      verifier = body.code_verifier;
+      return json({ api_key: 'minted-vibe-key' });
+    }
+    if (url.includes('/billing/budget')) {
+      return json({ vibe_budget: { usage_percentage: 2, initial_budget: 150, currency: 'USD' } });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  };
+  const opened = [];
+  const manager = new CredentialManager({
+    config: managerConfig(dir),
+    fetchImpl,
+    logger: nullLogger(),
+    onAuth: (info) => opened.push(info),
+  });
+
+  const result = await manager.loginBrowser();
+
+  assert.equal(result.kind, 'api_key');
+  assert.equal(result.quota.vibe_budget.usage_percentage, 2);
+  assert.equal(createHash('sha256').update(verifier).digest('base64url'), challenge);
+  assert.equal(opened[0].url, 'https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1');
+  const stored = readJson(credentialPath(dir));
+  assert.equal(stored.kind, 'api_key');
+  assert.equal(stored.apiKey, 'minted-vibe-key');
+  assert.equal(readJson(tenantPath(dir)), undefined);
+  assert.deepEqual(await manager.ensure(), { kind: 'key', bearer: 'minted-vibe-key', tenant: undefined });
+  assert.equal((await manager.status()).kind, 'key');
+});
+
+test('browser sign-in follows a configured console origin', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push(url);
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+    if (url === 'https://console.example.com/api/vibe/sign-in') {
+      return json({
+        process_id: 'proc-1',
+        sign_in_url: 'https://console.example.com/codestral/cli/authenticate?process_id=proc-1',
+        poll_url: 'https://console.example.com/api/vibe/sign-in/proc-1',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    if (url.endsWith('/proc-1')) return json({ status: 'completed', exchange_token: 'xt-1' });
+    if (url.endsWith('/exchange')) return json({ api_key: 'custom-console-key' });
+    throw new Error(`unexpected request: ${url}`);
+  };
+  const key = await browserSignIn({ fetchImpl, onAuth: () => {}, consoleOrigin: 'https://console.example.com/' });
+  assert.equal(key, 'custom-console-key');
+  assert.equal(seen[0], 'https://console.example.com/api/vibe/sign-in');
+});
+
+test('the sign-in exchange retries a 5xx instead of losing the approval', async () => {
+  let exchanges = 0;
+  const fetchImpl = async (url) => {
+    if (url === 'https://console.mistral.ai/api/vibe/sign-in') {
+      return json({
+        process_id: 'proc-1',
+        sign_in_url: 'https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1',
+        poll_url: 'https://console.mistral.ai/api/vibe/sign-in/proc-1',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    if (url === 'https://console.mistral.ai/api/vibe/sign-in/proc-1') {
+      return json({ status: 'completed', exchange_token: 'xt-1' });
+    }
+    if (url.endsWith('/exchange')) {
+      exchanges += 1;
+      if (exchanges === 1) return new Response('<html>bad gateway</html>', { status: 520, headers: { 'content-type': 'text/html' } });
+      return json({ api_key: 'key-1' });
+    }
+    throw new Error(`unexpected url ${url}`);
+  };
+
+  const key = await browserSignIn({ fetchImpl, onAuth: () => {} });
+  assert.equal(key, 'key-1');
+  assert.equal(exchanges, 2);
+});
+
+test('a dead socket during device start surfaces the network error, not HTTP 0', async () => {
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/.well-known/openid-configuration')) {
+      return json({ device_authorization_endpoint: 'https://issuer.test/device', token_endpoint: 'https://issuer.test/token' });
+    }
+    throw new TypeError('fetch failed');
+  };
+
+  await assert.rejects(
+    () => startDeviceLogin({ fetchImpl, settings: SETTINGS, minIntervalMs: 1 }),
+    /fetch failed/,
+  );
+});
+
+test('browser sign-in refuses an off-origin poll URL before opening it', async () => {
+  let opened = false;
+  const fetchImpl = async (url) => {
+    if (url === 'https://console.mistral.ai/api/vibe/sign-in') {
+      return json({
+        process_id: 'proc-1',
+        sign_in_url: 'https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1',
+        poll_url: 'https://console.mistral.ai/api-evil/proc-1',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    throw new Error('the malicious poll URL must never be requested');
+  };
+
+  await assert.rejects(
+    () => browserSignIn({ fetchImpl, onAuth: () => { opened = true; } }),
+    (error) => error instanceof AuthError && error.code === 'browser_login_invalid',
+  );
+  assert.equal(opened, false);
+});
+
+test('browser sign-in retries transient polls and caps Retry-After', async () => {
+  const now = Date.now();
+  const waits = [];
+  const polls = [
+    new TypeError('fetch failed'),
+    new Response('{}', { status: 429, headers: { 'content-type': 'application/json', 'retry-after-ms': '50000' } }),
+    json({ status: 'completed', exchange_token: 'xt-1' }),
+  ];
+  const fetchImpl = async (url) => {
+    if (url === 'https://console.mistral.ai/api/vibe/sign-in') {
+      return json({
+        process_id: 'proc-1',
+        sign_in_url: 'https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1',
+        poll_url: 'https://console.mistral.ai/api/vibe/sign-in/proc-1',
+        expires_at: new Date(now + 60_000).toISOString(),
+      });
+    }
+    if (url.endsWith('/proc-1')) {
+      const next = polls.shift();
+      if (next instanceof Error) throw next;
+      return next;
+    }
+    if (url.endsWith('/exchange')) return json({ api_key: 'key-1' });
+    throw new Error(`unexpected request: ${url}`);
+  };
+
+  const key = await browserSignIn({
+    fetchImpl,
+    onAuth: () => {},
+    now: () => now,
+    sleep: async (milliseconds) => { waits.push(milliseconds); },
+  });
+
+  assert.equal(key, 'key-1');
+  assert.deepEqual(waits, [3_000, 30_000]);
+});
+
+test('quota failures keep rejected, unavailable and missing-seat apart', async (t) => {
+  const dir = tempDir(t);
+  const manager = (status, body) => new CredentialManager({
+    config: managerConfig(dir, { apiKey: 'static-key-value' }),
+    fetchImpl: async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }),
+    logger: nullLogger(),
+  });
+
+  await assert.rejects(() => manager(401, { detail: 'Unauthorized' }).quota(), (error) => error.code === 'quota_rejected');
+  await assert.rejects(
+    () => manager(520, {}).quota(),
+    (error) => error.code === 'quota_unavailable' && error.retryable === true,
+  );
+  await assert.rejects(
+    () => manager(200, { api_budget: { usage_percentage: 0 } }).quota(),
+    (error) => error.code === 'seat_missing' && error.status === 403,
+  );
+});
+
 test('concurrent requests refresh once and persist the rotation', async (t) => {
   const dir = tempDir(t);
   const expired = {
@@ -273,6 +566,42 @@ test('concurrent requests refresh once and persist the rotation', async (t) => {
   assert.equal(stored.refreshToken, 'refresh-new');
   assert.equal(stored.refreshGeneration, 2);
   assert.deepEqual(readJson(tenantPath(dir)).workspaceId, 'ws-1');
+});
+
+test('a rotated token survives tenant discovery failure and retries it', async (t) => {
+  const dir = tempDir(t);
+  writeJsonAtomic(credentialPath(dir), {
+    kind: 'oidc',
+    idToken: idToken({ sub: 'user-1', exp: 1_000 }),
+    refreshToken: 'refresh-old',
+    expiresAt: 1_000_000,
+    refreshGeneration: 1,
+    subject: 'user-1',
+  });
+
+  let workspaceCalls = 0;
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/.well-known/openid-configuration')) {
+      return json({ device_authorization_endpoint: 'https://issuer.test/device', token_endpoint: 'https://issuer.test/token' });
+    }
+    if (url.endsWith('/token')) {
+      return json({ id_token: idToken({ sub: 'user-1', exp: 2_000 }), refresh_token: 'refresh-new', expires_in: 900 });
+    }
+    workspaceCalls += 1;
+    if (workspaceCalls === 1) return json({ error: 'unavailable' }, 500);
+    return json({ workspaces: [{ id: 'ws-1', organization_id: 'org-1' }] });
+  };
+
+  const manager = new CredentialManager({ config: managerConfig(dir), fetchImpl, logger: nullLogger(), now: () => 1_100_000 });
+  await assert.rejects(
+    () => manager.ensure(),
+    (error) => error instanceof AuthError && error.code === 'tenant_discovery_failed',
+  );
+  assert.equal(readJson(credentialPath(dir)).refreshToken, 'refresh-new');
+
+  const recovered = await manager.ensure();
+  assert.deepEqual(recovered.tenant, { organizationId: 'org-1', workspaceId: 'ws-1' });
+  assert.deepEqual(readJson(credentialPath(dir)).tenant, { organizationId: 'org-1', workspaceId: 'ws-1' });
 });
 
 test('a dead refresh token needs a new login and is not retried forever', async (t) => {

@@ -3,8 +3,10 @@
  * mistral-vibe-proxy — a Chat, Responses and Anthropic proxy for a Mistral Vibe
  * seat.
  *
- * `serve` is the default command. `login` runs the OIDC device grant and stores
- * the credential in the per-user data directory; no token is ever printed.
+ * `serve` is the default command. `login` runs the console browser sign-in and
+ * stores the minted Vibe API key in the per-user data directory; the hidden
+ * `--device-code` fallback uses the experimental OIDC grant. No secret is ever
+ * printed.
  */
 
 import process from 'node:process';
@@ -61,7 +63,33 @@ function formatQuota(quota) {
   const api = quota?.api_budget?.usage_percentage;
   const apiLine = typeof api === 'number' ? ` | API credit ${api.toFixed(2)}%` : '';
   const reset = typeof seat.reset_at === 'string' ? ` | resets ${seat.reset_at.slice(0, 10)}` : '';
-  return `${line}${apiLine}${reset}`;
+  const payg = seat.payg_enabled === true ? ' | PAYG on — overflow bills' : '';
+  return `${line}${apiLine}${reset}${payg}`;
+}
+
+/**
+ * A startup budget failure is not always a bad key. Say which one happened so
+ * a Cloudflare 5xx is not presented as a rejected credential.
+ */
+function staticKeyRefusal(error) {
+  const code = error instanceof AuthError ? error.code : 'error';
+  const detail = error instanceof Error && error.message ? error.message : 'budget check failed';
+  if (code === 'quota_rejected' || code === 'credential_expired' || code === 'credential_missing') {
+    return {
+      headline: `static key rejected: ${detail}`,
+      advice: 'Use a Vibe API key (one with vibe_budget), or run `login` for browser sign-in.',
+    };
+  }
+  if (code === 'seat_missing') {
+    return {
+      headline: `static key has no Vibe seat: ${detail}`,
+      advice: 'A normal Studio key bills API credits. Use a Vibe key, or run `login` for browser sign-in.',
+    };
+  }
+  return {
+    headline: `could not verify the Vibe seat: ${detail}`,
+    advice: 'The upstream may be unavailable. Retry, or run `login` for browser sign-in.',
+  };
 }
 
 function registerShutdown(server) {
@@ -87,6 +115,24 @@ async function runServe(config) {
   assertOutsideRepository(effective.dataDir);
   const logger = makeLogger(effective);
   const credentials = new CredentialManager({ config: effective, logger });
+
+  // A normal Studio key authenticates, but it has no Vibe budget and would
+  // bill API credits. Refuse before opening the port.
+  if (effective.apiKey) {
+    try {
+      const quota = await credentials.quota();
+      console.log(`seat ${formatQuota(quota)}`);
+      if (quota.vibe_budget.payg_enabled === true) {
+        console.warn('warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed.');
+      }
+    } catch (error) {
+      const refusal = staticKeyRefusal(error);
+      console.error(refusal.headline);
+      console.error(refusal.advice);
+      process.exit(1);
+    }
+  }
+
   const server = createProxyServer({ config: effective, logger, credentials });
 
   server.on('error', (error) => {
@@ -106,7 +152,7 @@ async function runServe(config) {
   const port = address && typeof address === 'object' ? address.port : effective.port;
   console.log(`mistral-vibe-proxy ${VERSION} listening on http://${displayHost(effective.host)}:${port}`);
   console.log(`upstream ${effective.upstream} | shape ${effective.shape} | thinking ${effective.thinking} | privacy ${effective.privacy}`);
-  console.log(effective.apiKey ? 'auth static Vibe API key' : `auth OIDC device grant | data ${effective.dataDir}`);
+  console.log(effective.apiKey ? 'auth static Vibe API key' : `auth stored credential | data ${effective.dataDir}`);
 
   if (effective.shape === 'vibe') {
     console.log("note: the request shape is reproduced from the Vibe CLI captures in this repository. Third-party harness use of a Vibe seat is subject to Mistral's allowance rules; this proxy does not bypass billing and cannot promise the seat keeps paying.");
@@ -124,30 +170,55 @@ async function runLogin(config) {
   assertOutsideRepository(config.dataDir);
   const logger = makeLogger(config);
   if (config.apiKey) {
-    console.log('note: a static API key is configured and takes precedence; the OIDC login below is still stored for later use.');
+    console.log('note: a static API key is configured and takes precedence; the stored login below is kept for later use.');
   }
   const credentials = new CredentialManager({
     config,
     logger,
+    onAuth: ({ url, instructions }) => {
+      if (instructions) console.log(instructions);
+      console.log(`Open ${url}`);
+    },
     onDeviceCode: (prompt) => {
       const minutes = Math.max(1, Math.ceil(prompt.expiresInSeconds / 60));
       console.log(`Approve code ${prompt.userCode} at ${prompt.completeUri || prompt.verificationUri}`);
       console.log(`The code expires in ${minutes} minute${minutes === 1 ? '' : 's'}.`);
     },
   });
-  const result = await credentials.login();
-  const minutes = Math.max(0, Math.round((result.expiresAt - Date.now()) / 60_000));
-  console.log(`Signed in (account ${result.subjectPrefix}…); the id token expires in about ${minutes} minutes.`);
-  console.log(`Tenant ${result.tenantPrefix ?? 'unknown'} | data ${config.dataDir}`);
-  const quota = await credentials.quota().catch(() => undefined);
-  const line = quota ? formatQuota(quota) : undefined;
+
+  if (config.deviceCode) {
+    console.log('warning: the OIDC device grant is an unsupported fallback; browser sign-in is the documented path.');
+    const result = await credentials.loginDeviceCode();
+    const minutes = Math.max(0, Math.round((result.expiresAt - Date.now()) / 60_000));
+    console.log(`Signed in (account ${result.subjectPrefix}…); the id token expires in about ${minutes} minutes.`);
+    console.log(`Tenant ${result.tenantPrefix ?? 'unknown'} | data ${config.dataDir}`);
+    const quota = await credentials.quota().catch(() => undefined);
+    const line = quota ? formatQuota(quota) : undefined;
+    if (line) console.log(`Seat ${line}`);
+    if (quota?.vibe_budget.payg_enabled === true) {
+      console.warn('warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed.');
+    }
+    return;
+  }
+
+  const result = await credentials.loginBrowser();
+  console.log(`Signed in; the Vibe API key does not expire. | data ${config.dataDir}`);
+  const line = formatQuota(result.quota);
   if (line) console.log(`Seat ${line}`);
+  if (result.quota.vibe_budget.payg_enabled === true) {
+    console.warn('warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed.');
+  }
 }
 
 async function runLogout(config) {
+  assertOutsideRepository(config.dataDir);
   const credentials = new CredentialManager({ config });
-  credentials.clear();
-  console.log(`Credential removed from ${config.dataDir}.`);
+  await credentials.clear();
+  if (config.apiKey || config.apiKeyFile) {
+    console.log(`Stored credential removed from ${config.dataDir}; the configured static API key remains active.`);
+    return;
+  }
+  console.log(`Stored credential removed from ${config.dataDir}.`);
 }
 
 async function runStatus(config) {

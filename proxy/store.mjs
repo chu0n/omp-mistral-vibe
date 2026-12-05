@@ -7,7 +7,7 @@
  * two proxies refreshing the same chain would invalidate each other.
  */
 
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,6 +17,13 @@ export const TENANT_FILE = 'tenant.json';
 export const LOCK_FILE = 'credentials.lock';
 
 const DEFAULT_MODE = 0o600;
+const RENAME_ATTEMPTS = 3;
+const RENAME_PAUSE_MS = 25;
+
+/** A short blocking pause: the write path is synchronous and must stay ordered. */
+function sleepSync(milliseconds) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
 
 export class StoreError extends Error {
   constructor(message) {
@@ -99,7 +106,21 @@ export function writeJsonAtomic(file, value, { mode = DEFAULT_MODE } = {}) {
     // Windows has no POSIX mode; the per-user directory is the real boundary.
   }
 
-  renameSync(tmp, file);
+  // A Windows sharing violation on the destination must not lose the write: the
+  // caller may already have spent a single-use token on the value.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      renameSync(tmp, file);
+      break;
+    } catch (error) {
+      const transient = ['EPERM', 'EBUSY', 'EACCES'].includes(error?.code);
+      if (!transient || attempt >= RENAME_ATTEMPTS) {
+        removeFile(tmp);
+        throw error;
+      }
+      sleepSync(RENAME_PAUSE_MS * attempt);
+    }
+  }
 
   try {
     const dirFd = openSync(dir, 'r');
@@ -117,14 +138,10 @@ export function removeFile(file) {
   rmSync(file, { force: true });
 }
 
-export function fileMode(file) {
-  return statSync(file).mode & 0o777;
-}
-
 function readLockOwner(file) {
   try {
-    const [pid, at] = readFileSync(file, 'utf8').trim().split(/\s+/);
-    return { pid: Number(pid), at: Number(at) };
+    const [pid, at, token] = readFileSync(file, 'utf8').trim().split(/\s+/);
+    return { pid: Number(pid), at: Number(at), token };
   } catch {
     return undefined;
   }
@@ -132,17 +149,26 @@ function readLockOwner(file) {
 
 /**
  * Run `fn` while holding an exclusive lock file. A lock older than `staleMs`
- * is stolen: a crashed process must not block sign-in forever.
+ * is stolen: a crashed process must not block sign-in forever. The owner token
+ * prevents a slow holder from deleting a lock another process has taken over.
  */
-export async function withLock(file, fn, { timeoutMs = 5_000, staleMs = 30_000, pollMs = 100 } = {}) {
+/** A transient wait; the server answers it as 503 so the client retries. */
+function busyLock() {
+  const error = new StoreError('Another mistral-vibe-proxy process is refreshing the credential; try again in a moment.');
+  error.code = 'busy';
+  return error;
+}
+
+export async function withLock(file, fn, { timeoutMs = 20_000, staleMs = 120_000, pollMs = 100 } = {}) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const deadline = Date.now() + timeoutMs;
+  const token = randomBytes(8).toString('hex');
 
   for (;;) {
     try {
       const fd = openSync(file, 'wx', 0o600);
       try {
-        writeFileSync(fd, `${process.pid} ${Date.now()}`, 'utf8');
+        writeFileSync(fd, `${process.pid} ${Date.now()} ${token}`, 'utf8');
       } finally {
         closeSync(fd);
       }
@@ -151,12 +177,34 @@ export async function withLock(file, fn, { timeoutMs = 5_000, staleMs = 30_000, 
       if (error?.code !== 'EEXIST') throw error;
       const owner = readLockOwner(file);
       if (!owner || !Number.isFinite(owner.at) || Date.now() - owner.at > staleMs) {
-        removeFile(file);
+        // Claim the stale lock by renaming it: only one process can move the
+        // file, so two starters cannot both delete and then enter `fn`.
+        const stale = `${file}.stale.${token}`;
+        let claimed = false;
+        try {
+          renameSync(file, stale);
+          claimed = true;
+        } catch {
+          // Another process claimed it, or the file is held open: never spin.
+        }
+        if (claimed) {
+          const moved = readLockOwner(stale);
+          if (moved && Number.isFinite(moved.at) && Date.now() - moved.at <= staleMs) {
+            // A fresh lock was created between our read and the rename: put it back.
+            try {
+              renameSync(stale, file);
+            } catch {
+              // The owner will notice on release; nothing else to repair.
+            }
+          } else {
+            removeFile(stale);
+          }
+        }
+        if (Date.now() > deadline) throw busyLock();
+        await delay(pollMs);
         continue;
       }
-      if (Date.now() > deadline) {
-        throw new StoreError('Another mistral-vibe-proxy process is refreshing the credential; try again in a moment.');
-      }
+      if (Date.now() > deadline) throw busyLock();
       await delay(pollMs);
     }
   }
@@ -164,6 +212,6 @@ export async function withLock(file, fn, { timeoutMs = 5_000, staleMs = 30_000, 
   try {
     return await fn();
   } finally {
-    removeFile(file);
+    if (readLockOwner(file)?.token === token) removeFile(file);
   }
 }

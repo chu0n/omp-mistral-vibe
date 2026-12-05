@@ -61,7 +61,9 @@ function responsesContentToChat(content, index) {
 
   const parts = [];
   for (const part of content) {
-    if (!isObject(part)) continue;
+    if (!isObject(part)) {
+      throw new CompatError(`input[${index}] content parts must be objects.`, { param: `input[${index}].content` });
+    }
     if (part.type === 'input_text' || part.type === 'output_text' || part.type === 'text') {
       parts.push({ type: 'text', text: typeof part.text === 'string' ? part.text : '' });
     } else if (part.type === 'input_image') {
@@ -70,6 +72,11 @@ function responsesContentToChat(content, index) {
       parts.push({ type: 'image_url', image_url: { url } });
     } else if (part.type === 'input_file') {
       throw new CompatError('File inputs are not supported by this proxy.', { code: 'unsupported_parameter', param: `input[${index}].content` });
+    } else {
+      throw new CompatError(`input[${index}] content part '${String(part.type)}' is not supported by this proxy.`, {
+        code: 'unsupported_parameter',
+        param: `input[${index}].content`,
+      });
     }
   }
 
@@ -462,7 +469,12 @@ export function anthropicToChat(request) {
     messages,
     stream: request.stream === true,
   };
-  if (Number.isInteger(request.max_tokens) && request.max_tokens > 0) payload.max_tokens = request.max_tokens;
+  if (request.max_tokens !== undefined) {
+    if (!Number.isInteger(request.max_tokens) || request.max_tokens <= 0) {
+      throw new CompatError('max_tokens must be a positive integer.', { param: 'max_tokens' });
+    }
+    payload.max_tokens = request.max_tokens;
+  }
   if (typeof request.temperature === 'number') payload.temperature = request.temperature;
   if (Array.isArray(request.tools)) payload.tools = anthropicToolsToChat(request.tools);
   if (request.tool_choice !== undefined) anthropicToolChoice(request.tool_choice, payload);
@@ -618,7 +630,7 @@ function responseSkeleton({ id, model, createdAt, request, status = 'in_progress
     temperature: typeof request?.temperature === 'number' ? request.temperature : null,
     tool_choice: request?.tool_choice ?? 'auto',
     tools: request?.tools ?? [],
-    top_p: typeof request?.top_p === 'number' ? request.top_p : null,
+    top_p: null,
     usage,
   };
 }
@@ -874,7 +886,7 @@ export function createResponsesStream({ id, model, createdAt, request }) {
       final.output_text = message ? message.content[0].text : '';
       final.usage = responseUsage(usage);
       if (status === 'incomplete') final.incomplete_details = { reason: 'max_output_tokens' };
-      events.push(event('response.completed', { response: final }));
+      events.push(event(status === 'incomplete' ? 'response.incomplete' : 'response.completed', { response: final }));
       return events;
     },
     fail(messageText) {
@@ -990,20 +1002,32 @@ export function createAnthropicStream({ id, model }) {
   const ensureTool = (call) => {
     const key = Number.isInteger(call.index) ? call.index : 0;
     const existing = tools.get(key);
-    if (existing) return { tool: existing, created: false };
+    if (existing) return existing;
     const tool = {
       index: nextIndex++,
       block: {
         type: 'tool_use',
         id: typeof call.id === 'string' && call.id !== '' ? call.id : itemId('toolu'),
-        name: typeof call.function?.name === 'string' ? call.function.name : '',
+        name: '',
         input: {},
       },
       args: '',
+      started: false,
     };
     tools.set(key, tool);
     blocks.push(tool);
-    return { tool, created: true };
+    return tool;
+  };
+  const startTool = (tool, events) => {
+    if (tool.started) return;
+    tool.started = true;
+    events.push(event('content_block_start', { index: tool.index, content_block: tool.block }));
+    if (tool.args !== '') {
+      events.push(event('content_block_delta', {
+        index: tool.index,
+        delta: { type: 'input_json_delta', partial_json: tool.args },
+      }));
+    }
   };
 
   return {
@@ -1045,18 +1069,23 @@ export function createAnthropicStream({ id, model }) {
           }
           if (Array.isArray(delta.tool_calls)) {
             for (const call of delta.tool_calls) {
-              const { tool, created } = ensureTool(call);
-              if (created) {
-                events.push(event('content_block_start', { index: tool.index, content_block: tool.block }));
-              }
+              const tool = ensureTool(call);
+              const name = call.function?.name;
+              if (typeof name === 'string' && name !== '') tool.block.name += name;
               const args = call.function?.arguments;
               if (typeof args === 'string' && args !== '') {
                 tool.args += args;
-                events.push(event('content_block_delta', {
-                  index: tool.index,
-                  delta: { type: 'input_json_delta', partial_json: args },
-                }));
+                if (tool.started) {
+                  events.push(event('content_block_delta', {
+                    index: tool.index,
+                    delta: { type: 'input_json_delta', partial_json: args },
+                  }));
+                }
               }
+              // A tool name may arrive in pieces. Delay content_block_start
+              // until arguments or close, so the client never receives a
+              // truncated name in the start event.
+              if (tool.args !== '') startTool(tool, events);
             }
           }
           if (typeof choice.finish_reason === 'string') finishReason = choice.finish_reason;
@@ -1067,7 +1096,10 @@ export function createAnthropicStream({ id, model }) {
     close() {
       const events = [];
       for (const block of [...blocks].sort((a, b) => a.index - b.index)) {
-        if (block.block.type === 'tool_use') block.block.input = toolInput(block.args);
+        if (block.block.type === 'tool_use') {
+          startTool(block, events);
+          block.block.input = toolInput(block.args);
+        }
         events.push(event('content_block_stop', { index: block.index }));
       }
       events.push(event('message_delta', {

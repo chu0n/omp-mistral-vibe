@@ -1,51 +1,70 @@
 # mistral-vibe-proxy
 
-An optional, standalone proxy for a Mistral Vibe seat. It speaks OpenAI Chat
-Completions, legacy completions, OpenAI Responses, and Anthropic Messages, and
-converts every one of them into the same Vibe-shaped upstream request. It is the
-companion to the OMP extension in this repository, and independent of it: the
-extension serves OMP, the proxy serves every other client, and neither imports
-the other.
+A standalone, OpenAI-compatible proxy for one Mistral Vibe seat. It accepts
+OpenAI Chat Completions, legacy OpenAI completions, OpenAI Responses, and
+Anthropic Messages, and converts every request into the Vibe-shaped chat
+request that keeps a turn on the seat.
 
-The proxy rebuilds the request shape captured from the Vibe CLI and documented
-in [protocol/requests](../docs/protocol/requests.md): the same client identity,
-the same metadata block, the same reasoning field. That shape is what the API
-measures when it decides which allowance pays for a turn (B-4, B-5, B-6). The
-dialect on the client side does not change the upstream body.
+The proxy is the companion to the OMP extension in this repository, and
+independent of it. The extension serves OMP; the proxy serves every other
+client; neither imports the other. The proxy has no provider id, reads no OMP
+configuration or credential store, and holds its own credential.
 
-## Provenance
+Use it when a client can set an OpenAI or Anthropic base URL but cannot
+register a provider. OMP users do not need it.
 
-The method came from an earlier local `MistralVibeProxy` prototype: replace the
-client bearer, set the Vibe user-agent, metadata and affinity, default parallel
-tool calls, and forward. That script was the idea, not the specification. This
-implementation was rebuilt from the CLI 3.2.0 captures in
-[protocol/requests](../docs/protocol/requests.md) and does not copy the
-prototype's heuristics: a static process session id, a random per-call message
-id, `call_type` from tool-result presence, `x86_64` arch spelling, wildcard
-CORS, or scrubbing billing errors. Those either miss the measured shape or hide
-the `402` that tells an operator the turn left the seat.
+- Design, security boundaries, and maintenance:
+  [docs/proxy-internals.md](../docs/proxy-internals.md)
+- Billing and the seat/API allowance split: [docs/billing.md](../docs/billing.md)
+- Wire contract: [docs/protocol.md](../docs/protocol.md)
+- Catalogue and prices: [docs/models.md](../docs/models.md)
+- Vulnerability reporting: [SECURITY.md](../SECURITY.md)
+
+## Prior art
+
+This is not the first public implementation of the pattern.
+`dumbzombies/vibe2api` and `Classic298/mistral-gateway` proxy a Vibe API key;
+`Beiyu114514/mistral2api` and `teppyboy/miserable-proxy` use the OIDC id token
+with the tenant headers; `int3rrobang/smol-omp-vibe-acp` takes the ACP route. The
+implementations converged on the same measured wire shape. The part specific to
+this repository is the OMP extension and its credential handling, not the proxy
+pattern itself.
 
 ## Vendor risk
 
-Mistral's notice of 24 November 2026 said third-party harness usage would count
-toward the API allowance from 1 December 2026 (C-6, B-7). The captured shape
-still reached the seat when the extension measured it, but that is a
-measurement of the shape, not a guarantee for this client, and the notice is a
-vendor-policy risk (Q-2).
+Mistral's notice of 24 November 2026 said that third-party harness usage would
+count toward the API allowance from 1 December 2026. The captured request shape
+still reached the seat when it was measured, but that is a measurement of one
+shape on one account, not a guarantee for this client.
+
+A non-empty `metadata.call_source` is the measured switch: with it, a turn is
+attributed to the Vibe seat; without it, the same credential bills the API
+allowance. The captured value is `vibe_code`.
+
+On 4 December 2026, on an account whose API allowance was already at 100%, the
+same request without `metadata.call_source` returned `402`. With
+`call_source: "vibe_code"` it returned `200`, the seat meter moved, and the API
+meter stayed at 100%. That is one account on one day, not a promise about the
+next billing cycle.
 
 This is unofficial and unaffiliated. It does not bypass billing, share
 credentials, or grant access to anyone else's account. Personal, single-account
 use only: one proxy, one credential, one person. Read the current terms before
 using it, and stop if they no longer allow this kind of client.
 
+The OMP extension asks you to accept this risk before sign-in. The proxy has no
+interactive gate; the startup banner repeats the warning instead.
+
 ## Requirements
 
 | Requirement | Detail |
 |---|---|
-| Node.js | 20.10 or newer; the entry point refuses an older runtime |
-| Dependencies | None. Only `node:` built-ins are imported |
-| Build step | None. The files that run are the files in this directory |
-| Port | Free; `8790` by default on `127.0.0.1` |
+| Node.js | 20.10 or newer; the entry point exits on an older runtime |
+| Dependencies | None; only `node:` built-ins are imported |
+| Build step | None; the files that run are the files in `proxy/` |
+| Port | Free; `8790` on `127.0.0.1` by default, `--port 0` picks one |
+| Credential | An API key minted by browser sign-in, a static Vibe API key, or the experimental OIDC device grant |
+| Network | Loopback by default; a non-loopback bind needs a client token unless anonymous access is explicit |
 
 ## Install
 
@@ -55,21 +74,32 @@ cd omp-mistral-vibe/proxy
 node main.mjs --version
 ```
 
-## Relationship to the extension
-
-The OMP provider id is `mistral-vibe` (O-15). That identifier belongs to the
-extension: the proxy has no provider id, never reads OMP's configuration or
-credential store, and serves the upstream wire ids without a provider prefix.
-A provider selector such as `mistral-vibe/mistral-large-4-0` is accepted by
-stripping the prefix, so the same model id works through the extension, through
-OMP's custom-provider file, or through a generic client. Renaming the provider
-changes nothing here; the one-time `/login` that O-15 notes is an OMP concern,
-and the proxy's credential is separate from OMP's.
+There is no install step and no `npm install`. The checkout runs as it is.
 
 ## Sign in
 
+Three credentials are supported. Browser sign-in is the documented path: it uses the same console PKCE flow as the Vibe CLI and OMP, then stores the minted long-lived Vibe API key. A static key works when you already have one. The OIDC device grant is an experimental fallback.
+
+| Credential | Bearer sent upstream | Tenant headers | Lifetime |
+|---|---|---|---|
+| Browser-minted Vibe API key | the key | none | long-lived, no refresh |
+| Static Vibe key | the key | none | long-lived, no refresh |
+| OIDC device grant (experimental) | the account's id token | `x-external-organization-id` and `x-external-workspace-id` | about 15 minutes, refreshed |
+
+### Browser sign-in (recommended)
+
 ```sh
 node main.mjs login
+```
+
+The CLI prints the console approval URL and waits. Open it, sign in with the account that holds the Vibe plan, and approve Vibe access. The proxy polls every three seconds, honours `429 Retry-After`, tolerates two transient poll failures, rejects `410` as expired, and exchanges the approval for an API key using the PKCE verifier. It validates the returned sign-in and poll URLs against the configured console origin, which defaults to `console.mistral.ai`, before opening either.
+
+Before storing the minted key, the proxy reads `GET /v1/billing/budget` and requires a `vibe_budget`. A key without one is refused, because it would bill API credits rather than the seat. The stored credential is `kind: "api_key"` with no tenant and no expiry.
+
+### Device grant (experimental, unsupported)
+
+```sh
+node main.mjs login --device-code
 ```
 
 The CLI prints two lines and waits:
@@ -79,27 +109,13 @@ Approve code <user code> at <verification URI>
 The code expires in <n> minute(s).
 ```
 
-`<verification URI>` is the complete URI when the identity provider supplies
-one, otherwise the plain verification page. The code is a device user code, not
-a credential, and it expires. After approval the CLI prints the account and
-tenant prefixes, the token lifetime, and the seat meters; no token or refresh
-token is printed.
+`<verification URI>` is the complete URI when the identity provider supplies one, otherwise the plain verification page. The code is a device user code, not a credential, and it expires. After approval the CLI prints the account and tenant prefixes, the token lifetime, and the seat meters. It prints no token and no refresh token.
 
-The id token and its rotating refresh token are written to the per-user data
-directory with mode `0600` on POSIX:
+This path is kept for hosts where the console browser flow cannot run. Mistral does not document the device grant for third-party clients. The bearer is the OIDC id token; the API accepts it only when the request also names the organization and workspace, sent as `x-external-organization-id` and `x-external-workspace-id`. The proxy discovers them at login, caches the choice, and lets `--workspace` or `--organization` pin it.
 
-| Platform | Default data directory |
-|---|---|
-| Windows | `%APPDATA%\mistral-vibe-proxy` |
-| macOS | `~/Library/Application Support/mistral-vibe-proxy` |
-| Linux | `$XDG_CONFIG_HOME/mistral-vibe-proxy`, else `~/.config/mistral-vibe-proxy` |
+The id token lives about fifteen minutes. Refresh tokens are single-use and rotate on every successful refresh, so the proxy serialises refresh with a lock file and writes the rotated pair before the new bearer is used. A lock is claimed by renaming it, and a write retries a Windows sharing violation, so neither can spend a rotation twice or lose one. A transient token-endpoint failure answers `503` with `Retry-After: 30`, and a second process that is still waiting on the lock answers `503` with `credential_busy`; a dead grant answers `401` with the login remedy. The device poll, the sign-in exchange, and OIDC discovery each retry a `5xx`, a `429`, or a dropped socket three times.
 
-`--data-dir` or `MISTRAL_VIBE_PROXY_HOME` moves it. `serve` and `login` refuse a data
-directory inside a git worktree. `node main.mjs logout` removes the stored
-credential; `status` reports its state and the seat meters; `doctor` probes the
-models and budget endpoints.
-
-### Static Vibe key instead of OIDC
+### Static Vibe key
 
 ```sh
 node main.mjs serve --api-key-file ./vibe.key
@@ -107,12 +123,38 @@ node main.mjs serve --api-key-file ./vibe.key
 ```
 
 Only an explicit `--api-key`, `--api-key-file`, or `VIBE_API_KEY` is used.
-Ambient `MISTRAL_API_KEY` is deliberately ignored: a Studio key in that
-variable would be sent as the bearer and could bill the API allowance instead
-of the seat. The proxy never reads the Vibe CLI's credential store. C-2 records
-that the CLI's current mechanism is `api_key` and that its browser login is a
-loopback PKCE flow, not a device grant; this device grant is independent of the
-CLI's state.
+Ambient `MISTRAL_API_KEY` is deliberately ignored: a Studio key in that variable
+would be sent as the bearer and could bill the API allowance instead of the
+seat.
+
+Use a Vibe key generated from Code > Vibe CLI. `serve` reads
+`GET /v1/billing/budget` with the key before it opens the port. A key without a
+`vibe_budget` block is refused with exit code `1`, because a normal Studio key
+authenticates but bills API credits. A key passed as `--api-key` is visible in
+the process list; prefer `--api-key-file` or the environment.
+
+The static-key path sends neither tenant header. The key alone is the bearer,
+and it needs no refresh. The proxy never reads the Vibe CLI's credential store,
+OMP's credential store, or a keyring.
+
+### Credential storage
+
+The stored credential is written to the per-user data directory with mode `0600`
+on POSIX. Browser sign-in writes a `kind: "api_key"` record; the device-grant
+fallback writes the OIDC pair and its tenant cache:
+
+| Platform | Default data directory |
+|---|---|
+| Windows | `%APPDATA%\mistral-vibe-proxy` |
+| macOS | `~/Library/Application Support/mistral-vibe-proxy` |
+| Linux | `$XDG_CONFIG_HOME/mistral-vibe-proxy`, else `~/.config/mistral-vibe-proxy` |
+
+`--data-dir` or `MISTRAL_VIBE_PROXY_HOME` moves it. `serve`, `login`, and
+`logout` refuse a data directory inside a git worktree. `node main.mjs logout`
+removes the stored credential, either the minted API key or the OIDC pair, and
+the tenant cache; a static key from the environment remains active.
+`node main.mjs status` reports the credential state and the seat meters;
+`node main.mjs doctor` probes the models and budget endpoints.
 
 ## Run
 
@@ -122,19 +164,30 @@ node main.mjs serve --port 9000 --token "$(openssl rand -hex 24)"
 ```
 
 The startup banner names the bind address, the upstream, the shape, the
-thinking mode, and the credential kind. In `vibe` shape it repeats the
-vendor-risk note; it warns when `--shape minimal` is in use and when no client
-token is set.
+thinking mode, the privacy mode, and the credential kind. In `vibe` shape it
+prints the vendor-risk note. It warns when `--shape minimal` is in use and when
+no client token is set.
+
+Without `--token`, any local process that can reach the port can use the
+credential. Set a token on any machine you do not fully control. A
+non-loopback bind without a token is refused at startup unless
+`--allow-anonymous` states the risk explicitly.
+
+The proxy serves plain HTTP. TLS termination belongs to a front end on the same
+machine if one is needed. A container cannot reach the host loopback: bind a
+bridge address and require a token rather than exposing an unauthenticated
+port.
 
 ## Point a client at it
 
-Use base URL `http://127.0.0.1:8790/v1`. The proxy also accepts the same
-routes without the `/v1` prefix, and collapses a doubled `/v1/v1`, because
-clients disagree about which side owns the prefix.
+Use base URL `http://127.0.0.1:8790/v1`. The proxy also accepts the same routes
+without the `/v1` prefix, and collapses a doubled `/v1/v1`, because clients
+disagree about which side owns the prefix.
 
 The client key may be any placeholder unless `--token` is set. With a token,
 send it as `Authorization: Bearer <client token>`, `x-api-key: <client token>`,
-or `api-key: <client token>`. The proxy never forwards a client header.
+or `api-key: <client token>`. The proxy never forwards a client header
+upstream.
 
 ### OpenAI Chat Completions
 
@@ -155,8 +208,8 @@ curl -s http://127.0.0.1:8790/v1/completions \
   -d '{"model":"mistral-large-4-0","prompt":"reply ok","max_tokens":16}'
 ```
 
-One string prompt per request. `echo`, `suffix`, `logprobs`, and `n` other
-than 1 are rejected; the proxy does not silently change those semantics.
+One string prompt per request. `echo`, `suffix`, `logprobs`, and `n` other than
+1 are rejected; the proxy does not silently change those semantics.
 
 ### OpenAI Responses
 
@@ -169,8 +222,9 @@ curl -s http://127.0.0.1:8790/v1/responses \
 The proxy supports function tools, streamed text, streamed function arguments,
 usage, and `reasoning.effort`. It keeps no response state: send the full input
 on every turn. `previous_response_id`, `conversation`, `background`,
-`item_reference`, file inputs, built-in tools, and structured `text.format`
-are rejected with a clear error rather than silently losing context.
+`item_reference`, file inputs, built-in tools, and structured `text.format` are
+rejected with a clear error rather than silently losing context. `top_p` is
+dropped and reported as `null`.
 
 ### Anthropic Messages
 
@@ -228,28 +282,6 @@ omp --model vibe/mistral-large-4-0 "reply ok"
 Use `api: openai-responses` or `api: anthropic-messages` on the same provider
 to exercise those dialects through OMP.
 
-### OMP built-in Mistral provider through the proxy
-
-OMP's built-in `mistral` provider can be pointed at the proxy by overriding
-only its endpoint. Its model catalogue stays the public Mistral one:
-
-```yaml
-providers:
-  mistral:
-    baseUrl: http://127.0.0.1:8790/v1
-    apiKey: MISTRAL_VIBE_PROXY_TOKEN
-    authHeader: true
-```
-
-Only the model names that map to a seat model work. The mapped selectors are
-`mistral/mistral-large-latest`, `mistral/mistral-large-4`, and
-`mistral/mistral-large-4-0`; other built-in models answer `404` with the six
-available ids. The custom provider above is the better choice when the full
-catalogue is not needed.
-
-A container cannot reach the host loopback: bind a bridge address and require a
-token rather than exposing an unauthenticated port.
-
 ## Endpoints
 
 | Route | Methods | Notes |
@@ -260,7 +292,7 @@ token rather than exposing an unauthenticated port.
 | `/v1/messages` | `POST` | Anthropic Messages; stream and non-stream; client tools |
 | `/v1/messages/count_tokens` | `POST` | Conservative input-token estimate, not exact |
 | `/v1/models` | `GET`, `HEAD` | The six seat models |
-| `/v1/models/<id>` | `GET`, `HEAD` | One model, case-insensitive id and aliases |
+| `/v1/models/<id>` | `GET`, `HEAD` | One model; case-insensitive id and aliases |
 | `/healthz` | `GET`, `HEAD` | Liveness only; no credential detail; no auth |
 | `/v1/proxy/status` | `GET`, `HEAD` | Modes, credential kind, token lifetime, tenant prefix |
 | `/v1/proxy/quota` | `GET`, `HEAD` | Seat and API meters, filtered |
@@ -269,16 +301,15 @@ token rather than exposing an unauthenticated port.
 unlisted `Origin` is refused with `403` before that. An unknown route answers
 `404`; a known route with the wrong method answers `405` and an `Allow` header.
 
-Every model route above also answers without the `/v1` prefix. Nothing else
-exists: no embeddings, OCR, audio, files, batches, server-side Responses state,
-or accounts pool. Discovery exists only through the six-model `/v1/models`
-list.
+Every model route also answers without the `/v1` prefix. Nothing else exists:
+no embeddings, OCR, audio, files, batches, server-side Responses state, or
+account pool. Discovery exists only through the six-model `/v1/models` list.
 
 `GET /v1/models` returns ids, context windows, output caps, vision flags,
 `reasoning_effort` ladders, and list prices (USD per million tokens). A
 provider prefix is stripped before lookup, and these public aliases resolve:
-`mistral-large`, `mistral-large-4`, `mistral-large-latest`,
-`mistral-medium`, `mistral-medium-3.5`, `glm-5.3`, `glm-5.3-flash`, and
+`mistral-large`, `mistral-large-4`, `mistral-large-latest`, `mistral-medium`,
+`mistral-medium-3.5`, `glm-5.3`, `glm-5.3-flash`, and
 `deepseek-v4.1-flash`. The response always names the canonical seat id.
 
 | Model | Context | Max out | Vision | `reasoning_effort` | in / cached / out |
@@ -290,15 +321,16 @@ provider prefix is stripped before lookup, and these public aliases resolve:
 | `zai-glm-5-3-flash-vibe-free` | 256k | 32k | yes | low, high, max | 0 / 0 / 0 |
 | `deepseek-v4-1-flash-1017` | 1M | 128k | yes | none, low, high, max | 0.30 / 0.007 / 1.20 |
 
-The 32k cap is defensive: those ids publish no output cap (M-4). A client
-`max_tokens` or `max_completion_tokens` wins over the table.
+The 32k cap is defensive: Large 4, Medium 3.5, and the free-tier id expose no
+published output cap. A client `max_tokens` or `max_completion_tokens` wins over
+the table.
 
-## Thinking text
+## Thinking
 
 Mistral streams reasoning as typed content parts, and the stream changes shape
 as it goes: typed thinking parts, then a list that closes the reasoning and
-starts the text, then a plain string for the answer (P-23). The proxy accepts
-both a list and a string.
+starts the text, then a plain string for the answer. The proxy accepts both a
+list and a string.
 
 | `--thinking` | Behaviour |
 |---|---|
@@ -310,8 +342,8 @@ Legacy text completions have no reasoning field; the default drops reasoning
 there. Use `--thinking content` if a legacy client should see it folded into the
 text.
 
-`finish_reason: model_length` becomes `length`. Usage is preserved when the
-Chat client asks with `stream_options.include_usage`, is always included in a
+`finish_reason: model_length` becomes `length`. Usage is preserved when the Chat
+client asks with `stream_options.include_usage`, is always included in a
 non-stream response when the upstream sends it, and is never invented. Chat
 streams end with one `[DONE]`; a Chat failure sends one error frame and then
 `[DONE]`. Responses ends with `response.completed` or `response.failed`;
@@ -322,9 +354,10 @@ Anthropic ends with `message_stop` or an `error` event.
 | Command | Effect |
 |---|---|
 | `serve` (default) | Start the proxy |
-| `login` | Run the OIDC device grant and store the credential |
-| `logout` | Remove the stored credential and tenant cache |
-| `status` | Credential state, token lifetime, seat meters |
+| `login` | Run browser sign-in and store the minted Vibe API key |
+| `login --device-code` | Run the experimental OIDC device grant instead |
+| `logout` | Remove the stored credential and tenant cache; a static API key remains active |
+| `status` | Credential state, lifetime where applicable, seat meters |
 | `doctor` | `GET /models` and `GET /billing/budget` with the credential |
 | `models` | Print the six model ids and their ladders |
 
@@ -338,11 +371,13 @@ Anthropic ends with `message_stop` or an `error` event.
 | `--allow-anonymous` | off | Accept a non-loopback bind without a token |
 | `--allow-origin <origin>` | none | Allow this browser origin; repeatable, no wildcard |
 | `--public-host <host:port>` | none | Extra accepted `Host`; repeatable |
-| `--api-key <key>` | unset | Static Vibe key instead of OIDC |
+| `--device-code` | off | Use the experimental OIDC device grant for `login` |
+| `--api-key <key>` | unset | Static Vibe key instead of a stored login |
 | `--api-key-file <path>` | unset | Read the static key from a file |
 | `--data-dir <dir>` | per OS | Credential and tenant directory |
 | `--upstream <url>` | `https://api.mistral.ai/v1` | API base |
-| `--vibe-version <version>` | `3.2.0` | Version claimed upstream |
+| `--vibe-version <version>` | `3.2.1` | Version claimed upstream |
+| `--console <origin>` | `https://console.mistral.ai` | Browser sign-in console origin |
 | `--shape vibe\|minimal` | `vibe` | Send the Vibe client shape or not |
 | `--thinking reasoning_content\|content\|off` | `reasoning_content` | Where thinking text goes |
 | `--privacy full\|strict` | `full` | `strict` drops the machine fingerprint only |
@@ -361,7 +396,20 @@ The flag names above are the complete set; an unknown flag fails with exit code
 ## Environment
 
 Flags win over environment, and environment wins over defaults. There is no
-implicit `.env` loading.
+implicit `.env` loading. If a file is preferred, Node can load it explicitly:
+
+```sh
+# from the repository root
+node --env-file=.env proxy/main.mjs serve
+
+# from proxy/
+node --env-file=../.env main.mjs serve
+```
+
+Put `VIBE_API_KEY` in that file; ambient `MISTRAL_API_KEY` stays ignored so a
+Studio key cannot slip into the bearer. The repository root has
+[`.env.example`](../.env.example) with placeholders; copy it to `.env`, which
+git ignores.
 
 | Variable | Effect |
 |---|---|
@@ -373,59 +421,64 @@ implicit `.env` loading.
 | `VIBE_API_KEY`, `MISTRAL_VIBE_PROXY_API_KEY_FILE` | Static key, or a file holding it |
 | `MISTRAL_VIBE_PROXY_HOME` | Data directory |
 | `MISTRAL_VIBE_BASE` | API base, shared with the extension |
-| `MISTRAL_VIBE_VERSION`, `MISTRAL_VIBE_PRIVACY` | Version and privacy mode, shared with the extension |
+| `MISTRAL_VIBE_VERSION`, `MISTRAL_VIBE_PRIVACY`, `MISTRAL_VIBE_CONSOLE` | Version, privacy mode, and browser console origin |
 | `MISTRAL_VIBE_PROXY_THINKING`, `MISTRAL_VIBE_PROXY_SHAPE` | Thinking mode and shape |
 | `MISTRAL_VIBE_PROXY_IDLE_TIMEOUT_MS`, `MISTRAL_VIBE_PROXY_TIMEOUT_MS`, `MISTRAL_VIBE_PROXY_MAX_BODY_BYTES` | Limits |
 | `MISTRAL_VIBE_PROXY_LOG_LEVEL`, `MISTRAL_VIBE_PROXY_LOG_FORMAT` | Logging |
 | `VIBE_CLI_OIDC_ISSUER`, `VIBE_CLI_OIDC_CLIENT_ID`, `VIBE_CLI_OIDC_AUDIENCE`, `VIBE_CLI_OIDC_SCOPE` | OIDC overrides |
 | `VIBE_CLI_OIDC_WORKSPACE_ID`, `VIBE_CLI_OIDC_ORGANIZATION_ID` | Billed workspace |
 
-`MISTRAL_API_KEY` is not read. See [security](../docs/proxy/security.md) for
-the credential and exposure model, and [design](../docs/proxy/design.md) for
-the module map.
+`MISTRAL_API_KEY` is not read. See
+[docs/proxy-internals.md](../docs/proxy-internals.md) for the credential and
+exposure model.
 
 ## Limits
 
-- The body is rebuilt from an allowlist. `store`, `thinking`, `metadata` and
+- The body is rebuilt from an allowlist. `store`, `thinking`, `metadata`, and
   `prompt_cache_key` are dropped or replaced; `n` other than `1`,
   `response_format`, and `logprobs` are rejected with a clear error.
 - Responses state is not stored. `previous_response_id`, `conversation`,
   `background`, `item_reference`, file inputs, built-in tools, and structured
   `text.format` are rejected.
 - Anthropic server tools and documents are rejected; `stop_sequences`,
-  `top_p`, and Anthropic `metadata` are dropped. Images inside a tool result
-  are flattened to their text.
-- The adapters preserve thinking, tools, usage, and terminal events, but they
-  do not reproduce every field of the public APIs.
+  `top_p`, and Anthropic `metadata` are dropped. A Responses `top_p` is dropped
+  and returned as `null`. Images inside a tool result are flattened to text.
+- The adapters preserve thinking, tools, usage, and terminal events, but they do
+  not reproduce every field of the public APIs.
 - `count_tokens` is a character-based estimate with a conservative divisor. It
   is not an exact Mistral tokenizer and has no billing effect.
 - Message objects keep `role`, `content`, `tool_calls`, and `tool_call_id`.
   Replayed `reasoning_content` is dropped, because the API rejects it with
-  `422` (P-22).
-- Image content is forwarded unchanged but is not verified against the
-  upstream schema.
+  `422`.
+- Image content is forwarded unchanged but is not verified against the upstream
+  schema.
 - A stream silent longer than `--idle-timeout-ms` is aborted, reported as an
   error frame, and closed.
 - Node's `fetch` does not read `HTTPS_PROXY`; a client behind an inspecting
   proxy must point `--upstream` at a local relay.
-- `--shape minimal` is a debugging mode: it sends no Vibe client shape, so
-  turns may bill the API allowance.
+- `--shape minimal` is a debugging mode: it sends no Vibe client shape, so turns
+  may bill the API allowance.
 - A non-loopback bind without `--public-host` accepts any `Host` header; the
   guard is strict only where the external name is known.
+- The catalogue is static. A model the account cannot use still appears, and
+  the upstream error is surfaced rather than filtered.
+- There is no rate limiting and no per-client identity; the client token is one
+  shared secret.
+- Logs go to stderr only. There is no file sink and no retention policy.
 
-## Test
+## Testing
 
 ```sh
 cd proxy
 node --test test/
 ```
 
-The suite runs offline. Six files cover configuration, shaping, translation,
-credentials and storage, the two dialect adapters, and the HTTP surface. The
-end-to-end cases start a local mock upstream and drive the real server over
-HTTP. The Responses and Anthropic paths were also exercised with the official
-`openai` and `@anthropic-ai/sdk` clients during development.
+The suite runs offline and needs no credential. Six files and 115 tests cover
+configuration, shaping, translation, credentials and storage, the three dialect
+adapters, and the HTTP surface. The end-to-end cases start a local mock upstream
+and drive the real server over HTTP. The repository's `bun test` discovers the
+same files.
 
-## Licence
+## License
 
-MIT, like the rest of the repository.
+MIT, like the rest of the repository. See [LICENSE](../LICENSE).

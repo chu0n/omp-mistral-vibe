@@ -15,7 +15,8 @@ export const VERSION = '0.1.0';
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 8790;
 export const DEFAULT_UPSTREAM = 'https://api.mistral.ai/v1';
-export const DEFAULT_VIBE_VERSION = '3.2.0';
+export const DEFAULT_CONSOLE_ORIGIN = 'https://console.mistral.ai';
+export const DEFAULT_VIBE_VERSION = '3.2.1';
 export const DEFAULT_IDLE_TIMEOUT_MS = 120_000;
 export const DEFAULT_TIMEOUT_MS = 120_000;
 export const DEFAULT_MAX_BODY_BYTES = 32 * 1024 * 1024;
@@ -48,6 +49,7 @@ const VALUE_FLAGS = new Set([
   'data-dir',
   'upstream',
   'vibe-version',
+  'console',
   'privacy',
   'thinking',
   'shape',
@@ -66,7 +68,7 @@ const VALUE_FLAGS = new Set([
   'organization',
 ]);
 
-const BOOLEAN_FLAGS = new Set(['allow-anonymous', 'help', 'version']);
+const BOOLEAN_FLAGS = new Set(['allow-anonymous', 'device-code', 'help', 'version']);
 
 export class ConfigError extends Error {
   constructor(message) {
@@ -85,8 +87,12 @@ function optionalString(value) {
   return trimmed === '' ? undefined : trimmed;
 }
 
-function truthy(value) {
-  return typeof value === 'string' && ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase());
+function parseBoolean(label, value) {
+  if (typeof value === 'boolean') return value;
+  const normalized = String(value).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
+  if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
+  throw new ConfigError(`${label} must be true or false.`);
 }
 
 /**
@@ -124,9 +130,13 @@ export function parseArgv(argv = []) {
       name = name.slice(0, equals);
     }
 
-    if (name.startsWith('no-') && !VALUE_FLAGS.has(name)) {
-      options[camelCase(name.slice(3))] = false;
-      continue;
+    if (name.startsWith('no-')) {
+      const base = name.slice(3);
+      if (BOOLEAN_FLAGS.has(base) || VALUE_FLAGS.has(base)) {
+        if (value !== undefined) throw new ConfigError(`Flag --no-${base} does not take a value.`);
+        options[camelCase(base)] = false;
+        continue;
+      }
     }
 
     if (VALUE_FLAGS.has(name)) {
@@ -146,7 +156,7 @@ export function parseArgv(argv = []) {
     }
 
     if (BOOLEAN_FLAGS.has(name)) {
-      options[camelCase(name)] = value === undefined ? true : value !== 'false';
+      options[camelCase(name)] = value === undefined ? true : parseBoolean(`--${name}`, value);
       continue;
     }
 
@@ -226,7 +236,12 @@ export function resolveConfig(options = {}, { env = process.env, platform = proc
   const token = optionalString(pick(options.token, env.MISTRAL_VIBE_PROXY_TOKEN));
   const apiKey = optionalString(pick(options.apiKey, env.VIBE_API_KEY));
   const apiKeyFile = optionalString(pick(options.apiKeyFile, env.MISTRAL_VIBE_PROXY_API_KEY_FILE));
-  const allowAnonymous = options.allowAnonymous === true || truthy(env.MISTRAL_VIBE_PROXY_ALLOW_ANONYMOUS);
+  const allowAnonymous =
+    options.allowAnonymous !== undefined
+      ? parseBoolean('allow-anonymous', options.allowAnonymous)
+      : env.MISTRAL_VIBE_PROXY_ALLOW_ANONYMOUS === undefined || env.MISTRAL_VIBE_PROXY_ALLOW_ANONYMOUS === ''
+        ? false
+        : parseBoolean('MISTRAL_VIBE_PROXY_ALLOW_ANONYMOUS', env.MISTRAL_VIBE_PROXY_ALLOW_ANONYMOUS);
 
   if (!loopback && !token && !allowAnonymous) {
     throw new ConfigError('Refusing to listen on a non-loopback host without a client token. Set --token, or pass --allow-anonymous to accept the risk.');
@@ -255,8 +270,10 @@ export function resolveConfig(options = {}, { env = process.env, platform = proc
     apiKey,
     apiKeyFile,
     allowAnonymous,
+    deviceCode: options.deviceCode === true,
     dataDir: path.resolve(String(pick(options.dataDir, env[PROXY_HOME_ENV], defaultDataDir({ platform, env, home })))),
     upstream,
+    console: optionalString(pick(options.console, env.MISTRAL_VIBE_CONSOLE)) ?? DEFAULT_CONSOLE_ORIGIN,
     vibeVersion: String(pick(options.vibeVersion, env.MISTRAL_VIBE_VERSION, DEFAULT_VIBE_VERSION)).trim(),
     privacy: oneOf('privacy', pick(options.privacy, env.MISTRAL_VIBE_PRIVACY, 'full'), PRIVACY_MODES),
     thinking: oneOf('thinking', pick(options.thinking, env.MISTRAL_VIBE_PROXY_THINKING, 'reasoning_content'), THINKING_MODES),
@@ -282,7 +299,8 @@ export function helpText() {
 
 Usage
   mistral-vibe-proxy [serve] [flags]     start the proxy (default command)
-  mistral-vibe-proxy login [flags]       sign in with the OIDC device grant
+  mistral-vibe-proxy login [flags]       sign in through the browser and mint a Vibe API key
+  mistral-vibe-proxy login --device-code sign in with the unsupported OIDC device grant
   mistral-vibe-proxy logout              remove the stored credential
   mistral-vibe-proxy status              credential, tenant and seat meters
   mistral-vibe-proxy doctor              probe the models and budget endpoints
@@ -297,6 +315,7 @@ Server flags
   --public-host <host:port>   extra Host header to accept (repeatable)
   --upstream <url>            Mistral API base (default ${DEFAULT_UPSTREAM})
   --vibe-version <version>    client version claimed upstream (default ${DEFAULT_VIBE_VERSION})
+  --console <origin>          browser sign-in console (default ${DEFAULT_CONSOLE_ORIGIN})
   --shape vibe|minimal        Vibe client shape on or off (default vibe)
   --thinking reasoning_content|content|off
                               where typed thinking text goes (default reasoning_content)
@@ -309,6 +328,7 @@ Server flags
   --data-dir <dir>            where credentials and the tenant cache live
 
 Credential flags
+  --device-code               use the OIDC device grant instead of browser sign-in
   --api-key <key>             use a static Vibe API key instead of OIDC
   --api-key-file <path>       read the static key from a file
   --issuer, --client-id, --audience, --scope
@@ -317,7 +337,7 @@ Credential flags
 Environment
   MISTRAL_VIBE_PROXY_HOST, MISTRAL_VIBE_PROXY_PORT, MISTRAL_VIBE_PROXY_TOKEN, MISTRAL_VIBE_PROXY_HOME,
   MISTRAL_VIBE_PROXY_THINKING, MISTRAL_VIBE_PROXY_SHAPE, MISTRAL_VIBE_PROXY_LOG_LEVEL, VIBE_API_KEY,
-  MISTRAL_VIBE_BASE, MISTRAL_VIBE_VERSION, MISTRAL_VIBE_PRIVACY,
+  MISTRAL_VIBE_BASE, MISTRAL_VIBE_VERSION, MISTRAL_VIBE_PRIVACY, MISTRAL_VIBE_CONSOLE,
   VIBE_CLI_OIDC_ISSUER, VIBE_CLI_OIDC_CLIENT_ID, VIBE_CLI_OIDC_AUDIENCE,
   VIBE_CLI_OIDC_SCOPE, VIBE_CLI_OIDC_WORKSPACE_ID, VIBE_CLI_OIDC_ORGANIZATION_ID
 

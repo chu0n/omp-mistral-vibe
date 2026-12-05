@@ -8,7 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgv, resolveConfig } from '../config.mjs';
 import { createProxyServer, mapUpstreamError } from '../server.mjs';
 import { CredentialManager } from '../auth.mjs';
-import { nullLogger } from '../log.mjs';
+import { StoreError } from '../store.mjs';
+import { createLogger, nullLogger } from '../log.mjs';
 
 const SECRET = 'test-key-not-real';
 
@@ -37,6 +38,58 @@ async function startProxy(t, overrides = {}) {
   const port = server.address().port;
   return { base: `http://127.0.0.1:${port}`, port, server, config };
 }
+
+async function startStubQuotaProxy(t, error) {
+  const dir = mkdtempSync(join(tmpdir(), 'mistral-vibe-proxy-busy-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config = configFor(dir, { apiKey: undefined, token: 'test-token' });
+  const credentials = {
+    quota: async () => {
+      throw error;
+    },
+  };
+  const server = createProxyServer({ config, logger: nullLogger(), credentials });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise((resolve) => {
+    server.closeAllConnections?.();
+    server.close(() => resolve());
+  }));
+  const port = server.address().port;
+
+  return { port };
+}
+
+async function quotaResponse(port) {
+  return fetch(`http://127.0.0.1:${port}/v1/proxy/quota`, {
+    headers: { authorization: 'Bearer test-token' },
+  });
+}
+
+test('a busy credential store answers 503 with retry-after, not 500', async (t) => {
+  const busy = new StoreError('Another mistral-vibe-proxy process is refreshing the credential; try again in a moment.');
+  busy.code = 'busy';
+  const { port } = await startStubQuotaProxy(t, busy);
+
+  const response = await quotaResponse(port);
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('retry-after'), '2');
+  const body = await response.json();
+  assert.equal(body.error.code, 'credential_busy');
+});
+
+test('a corrupt credential store still answers 500, not 503', async (t) => {
+  const corrupt = new StoreError('credentials.json is not valid JSON; remove it and sign in again.');
+  const { port } = await startStubQuotaProxy(t, corrupt);
+
+  const response = await quotaResponse(port);
+  assert.equal(response.status, 500);
+  assert.equal(response.headers.get('retry-after'), null);
+  const body = await response.json();
+  assert.equal(body.error.code, 'credential_unreadable');
+});
 
 async function startUpstream(t, handler) {
   const requests = [];
@@ -261,7 +314,7 @@ test('a streaming chat reproduces the shape and translates typed thinking', asyn
   const recorded = upstream.requests[0];
   assert.equal(recorded.url, '/chat/completions');
   assert.equal(recorded.headers.authorization, `Bearer ${SECRET}`);
-  assert.equal(recorded.headers['user-agent'], 'mistral-client-python/Mistral-Vibe/3.2.0');
+  assert.equal(recorded.headers['user-agent'], 'mistral-client-python/Mistral-Vibe/3.2.1');
   assert.equal(recorded.headers['x-affinity'], recorded.body.metadata.session_id);
   assert.equal(recorded.headers.accept, 'text/event-stream');
   assert.equal(recorded.body.model, 'mistral-large-4-0');
@@ -477,6 +530,33 @@ test('a silent upstream stream is closed by the idle watchdog', async (t) => {
   assert.equal(text.split('data: [DONE]').length - 1, 1);
 });
 
+test('an upstream close without a completion marker is reported as truncated', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => {
+    writeSse(res, [
+      sseFrame({
+        id: 'up-1',
+        object: 'chat.completion.chunk',
+        created: 1_700_000_000,
+        model: 'mistral-large-4-0',
+        choices: [{ index: 0, delta: { content: [{ type: 'text', text: 'partial' }] }, finish_reason: null }],
+      }),
+    ]);
+  });
+  const proxy = await startProxy(t, { upstream: upstream.url });
+
+  const response = await fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody({ stream: true })),
+  });
+  const text = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.equal(text.includes('partial'), true);
+  assert.equal(text.includes('upstream_truncated'), true);
+  assert.equal(text.split('data: [DONE]').length - 1, 1);
+});
+
 test('a client disconnect aborts the upstream request', async (t) => {
   let markClosed;
   const upstreamClosed = new Promise((resolve) => {
@@ -509,6 +589,47 @@ test('a client disconnect aborts the upstream request', async (t) => {
 
   const outcome = await Promise.race([upstreamClosed, delay(3_000).then(() => 'timeout')]);
   assert.equal(outcome, 'closed');
+});
+
+test('a client disconnect during credential lookup never reaches upstream', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mistral-vibe-proxy-server-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const config = configFor(dir, { upstream: upstream.url });
+  const server = createProxyServer({
+    config,
+    logger: nullLogger(),
+    credentials: {
+      ensure: async () => {
+        await delay(400);
+        return { kind: 'key', bearer: SECRET, tenant: undefined };
+      },
+      status: async () => ({ kind: 'key' }),
+    },
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise((resolve) => {
+    server.closeAllConnections?.();
+    server.close(() => resolve());
+  }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const controller = new AbortController();
+  const request = fetch(`${base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody({ stream: true })),
+    signal: controller.signal,
+  }).catch(() => undefined);
+  await delay(60);
+  controller.abort();
+  await request;
+  await delay(500);
+
+  assert.equal(upstream.requests.length, 0);
 });
 
 function namedEvents(text) {
@@ -723,4 +844,43 @@ test('Anthropic clients get Anthropic model and count_tokens shapes', async (t) 
   assert.equal(count.status, 200);
   assert.equal(count.headers.get('x-mistral-vibe-proxy-count'), 'approximate');
   assert.equal((await count.json()).input_tokens > 0, true);
+});
+
+test('the logger redacts bearer values, JWT-shaped ids, and registered secrets', () => {
+  const lines = [];
+  const logger = createLogger({
+    level: 'debug',
+    format: 'text',
+    stream: { write: (line) => lines.push(line) },
+    now: () => new Date('2026-01-01T00:00:00Z'),
+  });
+  logger.addSecret('super-secret-value');
+  logger.info('upstream failed', {
+    error: 'retry with Bearer abc.def.ghi, key sk-1234567890abcdefgh, or super-secret-value',
+  });
+  const text = lines.at(-1);
+  assert.equal(text.includes('abc.def.ghi'), false);
+  assert.equal(text.includes('sk-1234567890abcdefgh'), false);
+  assert.equal(text.includes('super-secret-value'), false);
+  assert.equal(text.includes('<redacted>'), true);
+  assert.equal(text.startsWith('2026-01-01T00:00:00.000Z INFO upstream failed'), true);
+
+  const jsonLines = [];
+  const json = createLogger({
+    level: 'debug',
+    format: 'json',
+    stream: { write: (line) => jsonLines.push(line) },
+    now: () => new Date('2026-01-01T00:00:00Z'),
+  });
+  json.warn('token rejected', {
+    token: 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.c2lnbmF0dXJlLXNpZ25hdHVyZQ',
+  });
+  const record = JSON.parse(jsonLines.at(-1));
+  assert.equal(jsonLines.at(-1).includes('eyJhbGciOiJSUzI1NiJ9'), false);
+  assert.equal(record.level, 'warn');
+  assert.equal(record.event, 'token rejected');
+
+  logger.addSecret('short');
+  assert.equal(logger.redact('a short value'), 'a short value');
+  assert.equal(logger.redact(''), '');
 });

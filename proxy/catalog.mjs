@@ -21,7 +21,7 @@ export const CATALOG = [
   },
   {
     id: 'mistral-medium-latest',
-    name: 'Mistral Medium 3.5',
+    name: 'Mistral Medium 3.5 (deprecated)',
     contextWindow: 262_144,
     vision: true,
     maxOutput: undefined,
