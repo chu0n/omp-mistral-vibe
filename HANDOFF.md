@@ -20,13 +20,13 @@ the maintainer handoff, not a user guide.
 | Login entry | `mistral-vibe` (one row; two prompts: the risk gate, then the method) |
 | Models | Six |
 | Tested OMP | `19.4.4`; `19.4.1` and `19.4.2` share the extension surface |
-| Extension version | `0.1.1`, published to npm |
+| Extension version | `0.1.2`, published to npm |
 | Proxy version | `0.1.0`, `private: true`, source only |
 | Runtime dependencies | None in either package |
 | License | MIT, held by the repository owner |
 | Offline tests | `bun test`: 179 pass, 0 fail, 7 files. `npm run test:proxy`: 115 pass, 0 fail, 6 files. |
 | Host plugin doctor | `5 ok, 0 warnings, 0 errors` in the tested profile, including a `plugin:omp-mistral-vibe` line |
-| Release status | `0.1.1` is `latest` on npm with signed provenance; both versions have GitHub releases |
+| Release status | `0.1.2` is `latest` on npm with signed provenance; every version has a GitHub release |
 | CI | `.github/workflows/release.yml`, triggered by a `v*` tag |
 
 The counts describe `main` and reproduce on a fresh clone. Two commits published
@@ -39,7 +39,8 @@ edit needs a release before it shows there.
 
 | Version | How it was published | State |
 |---|---|---|
-| `0.1.1` | release workflow, provenance signed | `latest` on npm, GitHub release |
+| `0.1.2` | release workflow, provenance signed | `latest` on npm, carries the rebuilt README and banner |
+| `0.1.1` | release workflow, provenance signed | superseded, first trusted-publishing run |
 | `0.1.0` | local `npm publish`, second factor by hand | superseded, GitHub release |
 
 ## How to read this handoff
@@ -670,8 +671,8 @@ Expected on a clean `main`:
 | `npm run test:proxy` | 115 pass, 0 fail, 6 files |
 | `omp plugin doctor` | `Summary: 5 ok, 0 warnings, 0 errors` in the tested profile, including `plugin:omp-mistral-vibe`; the total includes every installed plugin |
 | `git status --short` | Clean; `main` tracks `origin/main` |
-| `npm view omp-mistral-vibe version` | `0.1.1` |
-| `npm view omp-mistral-vibe@0.1.1 dist.attestations` | a `slsa.dev/provenance/v1` attestation |
+| `npm view omp-mistral-vibe version` | `0.1.2` |
+| `npm view omp-mistral-vibe@0.1.2 dist.attestations` | a `slsa.dev/provenance/v1` attestation |
 
 ### Provider, with a credential
 
