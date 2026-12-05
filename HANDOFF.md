@@ -1,41 +1,46 @@
 # Handoff
 
-Status: release candidate, not release-ready. The code passes its offline
-checks, but the working tree is uncommitted, no remote or release exists, and
-several live checks have no recorded result. This page is the maintainer
-handoff, not a user guide.
+Status: released. `0.1.1` is on npm and on GitHub, `main` is clean and in sync,
+and the tag-triggered workflow publishes future versions. Three live checks still
+have no recorded result; those are gaps in evidence, not in the code. This page is
+the maintainer handoff, not a user guide.
 
 ## Snapshot
 
 | Item | State at this handoff |
 |---|---|
-| Repository | `omp-mistral-vibe` |
-| Branch | `main` |
-| Head | `3093992` (`fix(extensions): harden battery track and risk labels`) |
-| Remote | None configured |
-| Tags | None |
-| Working tree | Dirty: 28 tracked files modified, 17 deleted, 12 untracked entries |
-| Untracked entries | `.env.example`, `extensions/lib/browser-signin.ts`, and ten new flat documentation pages; the other flat pages are modified tracked files |
+| Repository | https://github.com/chu0n/omp-mistral-vibe, public |
+| Branch | `main`, tracking `origin/main` |
+| Head | `39a6831` when this page was written; later documentation commits advance it |
+| Remote | `origin`, HTTPS |
+| Tags | `v0.1.0`, `v0.1.1` |
+| Working tree | Clean |
+| Untracked entries | None |
 | Provider id | `mistral-vibe` |
-| Login entry | `mistral-vibe` (one row; the gate is asked first, then the method) |
+| Login entry | `mistral-vibe` (one row; two prompts: the risk gate, then the method) |
 | Models | Six |
 | Tested OMP | `19.4.4`; `19.4.1` and `19.4.2` share the extension surface |
-| Extension version | `0.1.0`, `private: true` |
-| Proxy version | `0.1.0`, `private: true` |
+| Extension version | `0.1.1`, published to npm |
+| Proxy version | `0.1.0`, `private: true`, source only |
 | Runtime dependencies | None in either package |
-| License | MIT |
-| Offline tests | `bun test`: 178 pass, 0 fail, 7 files. `npm run test:proxy`: 115 pass, 0 fail, 6 files. |
+| License | MIT, held by the repository owner |
+| Offline tests | `bun test`: 179 pass, 0 fail, 7 files. `npm run test:proxy`: 115 pass, 0 fail, 6 files. |
 | Host plugin doctor | `5 ok, 0 warnings, 0 errors` in the tested profile, including a `plugin:omp-mistral-vibe` line |
-| Release status | Not release-ready |
+| Release status | `0.1.1` is `latest` on npm with signed provenance; both versions have GitHub releases |
+| CI | `.github/workflows/release.yml`, triggered by a `v*` tag |
 
-The test counts describe the working tree, not `HEAD`. `HEAD` predates the
-current tests and documentation. Do not assume a checkout at `HEAD` reproduces
-the counts in this table. The working tree also contains the flat documentation
-rewrite; run `git status` before you stage anything.
+The counts describe `main` and reproduce on a fresh clone. Two commits published
+the package: `0.1.0` was uploaded from this machine before trusted publishing
+existed, and `0.1.1` came from the release workflow with a provenance statement.
+The npm package page carries the README as it stood at publish time, so a README
+edit needs a release before it shows there.
 
-The repository has no remote. Nothing in this handoff authorises a push, a tag,
-a package publication, or a visibility change. Those are decisions for the
-repository owner.
+### Releases
+
+| Version | How it was published | State |
+|---|---|---|
+| `0.1.1` | release workflow, provenance signed | `latest` on npm, GitHub release |
+| `0.1.0` | local `npm publish`, second factor by hand | superseded, GitHub release |
 
 ## How to read this handoff
 
@@ -57,7 +62,7 @@ repository owner.
 
 | Component | Role | Entry point |
 |---|---|---|
-| OMP extension | Registers one model provider and its one login entry (browser, API key, device code asked in one sheet); shapes each request, serves `/mistral-vibe`, paints the status row | `extensions/index.ts` |
+| OMP extension | Registers one model provider and its one login entry (browser, API key, device code, each asked after the risk gate); shapes each request, serves `/mistral-vibe`, paints the status row | `extensions/index.ts` |
 | Standalone proxy | Serves OpenAI Chat Completions, legacy completions, OpenAI Responses, and Anthropic Messages from the same Vibe-shaped upstream request | `proxy/main.mjs` |
 | Capture proxy | Mock or forward the wire for evidence; never loaded by a host | `scripts/capture-proxy.ts` |
 | Documentation | Flat set under `docs/`, plus root policy pages | [docs/README.md](docs/README.md) |
@@ -102,7 +107,9 @@ result as a re-checkable measurement and a policy risk.
 account-risk gate: a short warning, a rule line, the terms link, and a typed
 `yes`. The next prompt is the method menu: **Launch browser** (recommended),
 **Use an API key**, **Device code** (experimental, unsupported); Enter takes the
-browser. Nothing reaches the network before the gate. The browser method then
+browser. Every prompt is one panel: a rule above and below the body, with the
+choice hint on a line after the bottom rule. Nothing reaches the network before
+the gate. The browser method then
 asks its sign-in target — Mistral AI, or a custom console origin — the choice
 Vibe renders as a sub-screen inside the same row. `MISTRAL_VIBE_CONSOLE`
 preselects the origin; the answer can keep it, force Mistral AI, or enter
@@ -176,7 +183,7 @@ count, keeps the metadata block, and records forward-mode JSON responses up to
 8000 characters. `CAPTURE_TIMING` records one row per streamed chunk;
 `CAPTURE_SSE` adds up to 400 characters of chunk text and is opt-in.
 
-**Offline checks.** `bun test` passes 178 tests across 7 files, including the
+**Offline checks.** `bun test` passes 179 tests across 7 files, including the
 proxy tests Bun discovers. `npm run test:proxy` passes 115 tests across 6 files
 on Node. `omp plugin doctor` reports `5 ok, 0 warnings, 0 errors` in the tested
 profile. These are the counts to reproduce before a release.
@@ -385,25 +392,29 @@ surface.
 
 ### Publishing and release decisions
 
-The repository has no remote, no tags, no CI, no changelog, and both packages
-are `private: true`. The following decisions are not made:
+Decided on 2026-12-05 and carried out the same day:
 
-- Repository owner, URL, visibility, and default branch protection.
-- Whether the extension is distributed only as a linked source checkout or also
-  as a package. OMP loads `extensions/index.ts`; there is no build output.
-- Whether `mistral-vibe-proxy` is published as a package or distributed as
-  source. It declares a `bin` entry and no dependencies.
-- Versioning and tag policy. Both packages declare `0.1.0`; there is no
-  changelog or release note.
-- Whether to rewrite the existing commit author identity before the first push.
-  There is no remote, so hashes can change without breaking anyone.
-- Contribution policy: no CLA or DCO automation is configured.
-- CI provider, matrix, and whether live checks are gated or manual.
-- Security advisory setup and a response expectation.
-
-Recommendation: do not publish, tag, or flip `private` until the real
-non-Vibe-key test, the proxy live seat turn, and the TUI visual checks are
-complete. Publishing is not authorised by this handoff.
+- **Repository.** Public at https://github.com/chu0n/omp-mistral-vibe, owner
+  `chu0n`, default branch `main`, pushed over HTTPS through the account's
+  credential helper.
+- **Package.** The extension is published to npm as `omp-mistral-vibe`; `0.1.1`
+  is `latest`. `files` ships `extensions/` plus the manifest, README and licence,
+  so tests, `docs/`, `scripts/` and `proxy/` never reach the registry.
+- **Release vehicle.** A pushed `v*` tag starts `.github/workflows/release.yml`,
+  which runs the suite, compares the tag with `package.json`, and publishes with
+  `--provenance` through npm trusted publishing. No token, no one-time code and
+  no security key sit in the release path.
+- **Versioning.** Semver, one tag per release, procedure in
+  [development.md](development.md). Published versions are immutable; the
+  72-hour unpublish window is not a rollback plan.
+- **Licence and identity.** MIT, held by the repository owner. Commits use the
+  account's noreply address, so no author rewrite was needed before the push.
+- **Contribution policy.** Issues and pull requests on GitHub; no CLA or DCO
+  automation.
+- **Proxy.** Source only and still `private: true`; it is not published and
+  carries no release tag.
+- **Advisory setup.** Not configured. Reports go through the channel in
+  [SECURITY.md](../SECURITY.md).
 
 ### Static catalogue
 
@@ -511,91 +522,56 @@ continuous SDK compatibility.
 
 ## Blockers
 
-These block a public release. They are not suggestions.
+Nothing blocks publication any more: the repository is public, `0.1.1` is on npm,
+and a tag publishes the next version. Three live checks still have no recorded
+result, and they are the only evidence gaps left.
 
-1. **No remote and no release authorisation.** There is nothing to push to and
-   no approval to publish. A maintainer must decide the repository owner, URL,
-   visibility, and release vehicle.
-2. **Real non-Vibe key rejection is untested.** The unit tests mock the budget
-   response. The refusal that prevents a Studio key from being stored as a seat
+1. **Real non-Vibe key rejection is untested.** The unit tests mock the budget
+   response. The refusal that stops a Studio key from being stored as a seat
    credential has not been exercised with a real key.
-3. **The proxy has no live seat turn on record.** Unit and HTTP tests are not
-   an end-to-end seat test. One Chat turn through the proxy, with both meters
-   read before and after, is required.
-4. **The TUI visual checks are not recorded.** The key mask, the wordmark, and
+2. **The proxy has no live seat turn on record.** Unit and HTTP tests are not an
+   end-to-end seat test. One Chat turn through the proxy, with both meters read
+   before and after, is required.
+3. **The TUI visual checks are not recorded.** The key mask, the wordmark, and
    the paid-model price rendering are manual surfaces. The suite cannot prove
-   them.
-5. **The documentation set is complete but uncommitted.** Thirteen flat pages
-   replaced sixteen deleted legacy pages; the relative-link check passes, but
-   the work is not committed or pushed.
-6. **The commit author identity and contribution policy are undecided.**
-   History can be rewritten before the first push, and no CLA or DCO policy is
-   configured.
-7. **CI is absent.** The release gate is manual. That is acceptable only if the
-   maintainer records the checks and accepts the regression risk.
+   them. The prompt panels and their rules were seen in a real terminal on
+   2026-12-05; the plan label was verified through the command handler rather
+   than in a real footer.
 
 The vendor-policy risk and the OMP CAS/poller risks do not block a release by
-themselves, provided the documentation discloses them and the API key remains
-the recommended credential. They are not resolved, and they cannot be resolved
-from this repository alone.
+themselves, provided the documentation discloses them and the API key remains the
+recommended credential. They are not resolved, and they cannot be resolved from
+this repository alone.
 
 ## Required next steps
 
-Do these in order. Each step has an acceptance condition; do not mark it done
-without the condition.
+The earlier list is done: the tree is split into commits and pushed, the checks
+reproduce, the documentation set is committed, the publication decisions are
+recorded above, CI exists, test material is cleaned, and this page is updated.
+Each remaining step needs an account holder present.
 
-1. **Freeze and review the working tree.** Run `git status --short` and
-   `git diff`. Split the changes into coherent commits: extension, proxy, tests,
-   documentation, and `.env.example`. Do not commit the tree as one change.
-   Acceptance: every commit has one concern and the offline checks pass after
-   each code commit.
-2. **Reproduce the offline checks.** Run `bun test`, `npm run test:proxy`, and
-   `omp plugin doctor` from a clean checkout of the candidate commit.
-   Acceptance: 178 pass / 0 fail / 7 files; 115 pass / 0 fail / 6 files;
-   `5 ok, 0 warnings, 0 errors` in the tested profile with the
-   `plugin:omp-mistral-vibe` line.
-3. **Review the documentation set.** Confirm every page in
-   [docs/README.md](docs/README.md) exists, every relative link resolves, and no
-   page carries a credential, tenant id, personal detail, absolute path, or
-   internal finding id. Acceptance: the repository-wide relative-link check
-   reports no broken links and the privacy scan reports no sensitive material.
-4. **Run the provider live checks in an isolated profile.** Sign in with the API
+1. **Run the provider live checks in an isolated profile.** Sign in with the API
    key first, then with the browser flow in a separate profile. Check
    `omp models mistral-vibe`, one streaming turn, `/mistral-vibe doctor`,
    `/mistral-vibe quota`, `/mistral-vibe status`, and the display modes.
    Acceptance: six rows, a thinking-then-text stream, a seat meter with a reset
-   date, and no credential in any output.
-5. **Run the real non-Vibe key rejection test.** Follow the procedure in the
-   open issue. Acceptance: the exact refusal message, no stored credential, and
-   the key deleted from the vendor console.
-6. **Run the proxy live checks.** Sign in with `node main.mjs login`, serve on
+   date, a `Subscription` row naming the plan, and no credential in any output.
+2. **Run the real non-Vibe key rejection test.** Follow the procedure in the open
+   issue. Acceptance: the exact refusal message, no stored credential, and the
+   key deleted from the vendor console.
+3. **Run the proxy live checks.** Sign in with `node main.mjs login`, serve on
    loopback with a token and a data directory outside the repository, and send
    one turn through each dialect you intend to claim. Read `/v1/proxy/quota`
    before and after. Acceptance: the seat meter moves, the API meter does not,
    and the static-key refusal is observed with a key that has no `vibe_budget`.
-7. **Re-check the billing control only if a vendor notice or a shape change
+4. **Re-check the billing control only if a vendor notice or a shape change
    requires it.** Use a dedicated account and a short turn. Acceptance: a dated
    entry in [docs/evidence.md](docs/evidence.md) with the two meter readings and
    the account class, no account identifier.
-8. **Check the OMP CAS and poller behavior on `19.4.4`.** Search the OMP log for
+5. **Check the OMP CAS and poller behavior on `19.4.4`.** Search the OMP log for
    the CAS strings after a device-grant refresh; do not hand-edit the credential
-   database. Acceptance: a recorded result, either "not reproduced" with the
-   log evidence or "reproduced" with the workaround and the upstream issue
-   reference.
-9. **Make the publication decisions.** Record the remote, visibility, version,
-   tag, package publication, author-identity rewrite, CLA/DCO policy, CI, and
-   advisory setup in this file or a release issue. Acceptance: each decision
-   has an owner and a date.
-10. **Add CI or explicitly accept manual gates.** At minimum, run both test
-    suites and a relative-link check on every change. Acceptance: a workflow
-    file or a written manual gate in this handoff.
-11. **Clean up test material.** Delete test keys, capture logs, temporary
-    profiles, and any scratch data directory. Rotate a key that was pasted into
-    a terminal whose scrollback may retain it. Acceptance: `git status` shows no
-    untracked credential, log, database, or environment file.
-12. **Update this handoff and the evidence page.** Replace stale states with the
-    results from steps 1-11. Acceptance: no release blocker remains without a
-    recorded decision.
+   database. Acceptance: a recorded result, either "not reproduced" with the log
+   evidence or "reproduced" with the workaround and the upstream issue reference.
 
 ## Risks
 
@@ -686,14 +662,16 @@ npm run test:proxy
 omp plugin doctor
 ```
 
-Expected on the current working tree:
+Expected on a clean `main`:
 
 | Command | Expected |
 |---|---|
-| `bun test` | 178 pass, 0 fail, 7 files |
+| `bun test` | 179 pass, 0 fail, 7 files |
 | `npm run test:proxy` | 115 pass, 0 fail, 6 files |
 | `omp plugin doctor` | `Summary: 5 ok, 0 warnings, 0 errors` in the tested profile, including `plugin:omp-mistral-vibe`; the total includes every installed plugin |
-| `git status --short` | Dirty: documentation rewrite and the pending code changes; do not commit as-is |
+| `git status --short` | Clean; `main` tracks `origin/main` |
+| `npm view omp-mistral-vibe version` | `0.1.1` |
+| `npm view omp-mistral-vibe@0.1.1 dist.attestations` | a `slsa.dev/provenance/v1` attestation |
 
 ### Provider, with a credential
 
