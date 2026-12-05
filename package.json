@@ -1,10 +1,29 @@
 {
   "name": "omp-mistral-vibe",
   "version": "0.1.0",
-  "private": true,
   "description": "Mistral Vibe plan as a native OMP provider: real prices, thinking levels, no child process.",
   "type": "module",
   "license": "MIT",
+  "author": "Nguyen Thanh Minh (chu0n)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chu0n/omp-mistral-vibe.git"
+  },
+  "homepage": "https://github.com/chu0n/omp-mistral-vibe#readme",
+  "bugs": {
+    "url": "https://github.com/chu0n/omp-mistral-vibe/issues"
+  },
+  "keywords": [
+    "oh-my-pi",
+    "omp",
+    "omp-plugin",
+    "mistral",
+    "mistral-vibe",
+    "provider"
+  ],
+  "files": [
+    "extensions"
+  ],
   "scripts": {
     "test": "bun test",
     "test:proxy": "node --test proxy/test/"
