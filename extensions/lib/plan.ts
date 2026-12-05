@@ -1,17 +1,19 @@
 /**
  * The Vibe seat as a plain OpenAI-compatible provider.
  *
- * `api.mistral.ai` accepts Vibe's OIDC **id token** as the bearer once the
- * request names the account's organization and workspace (`x-external-*`), and
- * rejects it as an invalid API key without them. The seat, not the API budget,
- * is billed only when the request is also shaped like the Vibe client — the
- * `user-agent`, `x-affinity`, and `metadata` that `provider.ts` adds. No
- * child process, Python, or keyring slot is involved.
+ * The documented sign-in is the browser flow: the console mints an API key tied
+ * to the plan's Vibe quota, so there is no OIDC token to refresh. The older OIDC
+ * device grant remains a third, unsupported option: `api.mistral.ai` accepts
+ * Vibe's id token once the request names the account's organization and
+ * workspace (`x-external-*`). Either credential bills the seat only when the
+ * request is also shaped like the Vibe client — the `user-agent`, `x-affinity`,
+ * and `metadata` that `provider.ts` adds.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { browserSignIn, resolveConsoleOrigin } from "./browser-signin.js";
 import { expiryOf, oidcEndpoints, oidcSettings, startDeviceLogin } from "./device-auth.js";
 import { boundedSignal } from "./http.js";
 
@@ -34,6 +36,8 @@ export interface PlanQuota {
   /** The API-credit meter beside the seat meter; it should stay put. */
   apiUsedPercent?: number;
   apiBudget?: number;
+  /** The subscription name, e.g. `student`; absent when that read fails. */
+  planName?: string;
 }
 
 export interface PlanTenant {
@@ -42,9 +46,9 @@ export interface PlanTenant {
 }
 
 /**
- * What OMP stores for this provider. `access` is the OIDC id token, because
- * that is the value the API authenticates; `refresh` rotates it before its
- * ~15-minute life ends.
+ * What OMP stores for this provider. `access` is either the minted Vibe API
+ * key or, for the unsupported device grant, the OIDC id token. Only the latter
+ * carries `refresh` and a real `expires`.
  */
 export interface PlanCredentials {
   access: string;
@@ -66,49 +70,53 @@ const VIBE_URL = "https://github.com/mistralai/mistral-vibe";
  * The gate every sign-in method passes first. OMP's own `loginWarning` lives
  * in its provider catalogue and cannot be set by an extension provider, so the
  * same prompt shape is sent here: a warning, the relevant links, and a typed
- * `yes` before any browser or network action.
+ * answer before any browser or network action.
+ *
+ * The warning and the method list share one prompt. OMP's sheet keeps every
+ * answered question as history and gives an extension no way to clear it, so a
+ * second prompt would leave the accepted gate above a live field.
  */
 const RISK_ACCEPT = "yes";
 const RISK_LABEL = "at your own risk";
-const RISK_WARNING = [
-  `⚠ Mistral Vibe: use ${RISK_LABEL}`,
-  "",
-  "Mistral Vibe is a personal coding seat for the official client, not a general-purpose API plan. This plugin reuses your Vibe sign-in from another harness, so Mistral may treat the traffic as unexpected: the account can be limited, suspended, or closed, and usage still counts against your Vibe plan.",
-  "",
-  `Mistral terms: ${TERMS_URL}`,
-  `Vibe source and docs: ${VIBE_URL}`,
-  "",
-  "You accept the risk for this account and anything it incurs.",
-  'Type "yes" to accept the risk and continue',
-].join("\n");
+const RISK_CANCEL = "Mistral Vibe sign-in cancelled: risk not accepted";
+const RULE = "─".repeat(44);
 
-/** The two methods the official setup wizard offers, in its own words. */
+/** Two rules frame one prompt, so each question reads as its own panel. */
+function framed(lines: string[], note?: string): string {
+  return [RULE, ...lines, RULE, ...(note ? ["", note] : [])].join("\n");
+}
+
+function riskPrompt(): string {
+  return framed(
+    [
+      `⚠ Mistral Vibe: use ${RISK_LABEL}`,
+      "Personal seat, not an API plan: another harness can look like unexpected traffic.",
+      "The account can be limited, suspended, or closed.",
+      `Terms: ${TERMS_URL}`,
+    ],
+    'Type "yes" to accept the risk and continue',
+  );
+}
+
+/** The sign-in labels: the official wizard wording, plus our experimental fallback. */
 export const LOGIN_TEXT = {
-  welcome: "Welcome to Mistral Vibe",
   methodTitle: "Choose your sign in method",
   browser: "Launch browser",
-  browserRecommended: "Recommended",
-  browserDetail: "Sign in to Mistral AI Studio and finish setup automatically.",
+  browserDetail: "official console sign-in",
+  targetTitle: "Choose the client to sign in to",
+  targetMistral: "Mistral AI (recommended) — Sign in to Mistral AI Studio.",
+  targetOther: "Other — a self-hosted or custom console.",
+  targetOrigin: "Console origin (http(s), no path)",
   apiKey: "Use an API key",
-  apiKeyDetail: "Already have a key? Paste it manually instead.",
+  recommended: "Recommended",
+  apiKeyDetail: "paste a key you already have",
+  deviceCode: "Device code (experimental)",
+  deviceCodeDetail: "headless fallback, undocumented",
   keyTitle: "Get your Mistral API key",
   keyHint: `Visit ${KEY_URL} to generate or copy your Vibe key`,
-  keyUrl: KEY_URL,
   pasteKey: "Paste API key",
   configTitle: "Learn more about Vibe configurations",
   configUrl: "https://github.com/mistralai/mistral-vibe?tab=readme-ov-file#configuration",
-} as const;
-
-/** Terminal list labels, where OMP has no group header. */
-export const LOGIN_METHOD_NAMES = {
-  browser: `Mistral Vibe — ${LOGIN_TEXT.browser} (${LOGIN_TEXT.browserRecommended}, ${RISK_LABEL})`,
-  apiKey: `Mistral Vibe — ${LOGIN_TEXT.apiKey} (${RISK_LABEL})`,
-} as const;
-
-/** Nested picker labels and the host-owned login sheet title. */
-export const LOGIN_GROUP_LABELS = {
-  browser: `${LOGIN_TEXT.browser} (${LOGIN_TEXT.browserRecommended}, ${RISK_LABEL})`,
-  apiKey: `${LOGIN_TEXT.apiKey} (${RISK_LABEL})`,
 } as const;
 
 /** What OMP hands an extension provider's `oauth.login`. */
@@ -136,6 +144,8 @@ export interface PlanLoginCallbacks {
   }): Promise<string>;
   onProgress?(message: string): void;
   signal?: AbortSignal;
+  /** OMP's injected transport; use it so its retry/classification policy applies. */
+  fetch?: typeof fetch;
 }
 
 /** A cache path, or the default under `~/.omp`. */
@@ -163,45 +173,191 @@ export function planHeaders(tenant: PlanTenant | undefined = readTenant()) {
 }
 
 /** Sign in with one explicit method; OMP registers one login row per method. */
+export type LoginMethod = "browser" | "api_key" | "device_code";
+
 export async function loginPlan(
   callbacks: PlanLoginCallbacks = {},
-  method: "browser" | "api_key" = "browser",
-  doFetch: typeof fetch = fetch,
-): Promise<PlanCredentials> {
+  method?: LoginMethod,
+  doFetch?: typeof fetch,
+): Promise<PlanCredentials | string> {
+  // Validate an explicit method first: a bad env value fails before the gate.
+  const preset = method ?? envMethod();
+  // The warning is confirmed on its own prompt first, then the method is asked.
   await acceptRisk(callbacks);
-  return method === "api_key"
-    ? loginWithApiKey(callbacks, doFetch)
-    : loginWithDeviceCode(callbacks, doFetch);
+  const chosen = preset ?? (await chooseMethod(callbacks));
+  const send = doFetch ?? callbacks.fetch ?? fetch;
+  if (chosen === "api_key") return loginWithApiKey(callbacks, send);
+  if (chosen === "device_code") return loginWithDeviceCode(callbacks, send);
+  return loginWithBrowser(callbacks, send);
 }
 
-/** No link is opened and no request is sent until the account holder types yes. */
-async function acceptRisk(callbacks: PlanLoginCallbacks): Promise<void> {
+/** Vibe's own order: browser, then a pasted key, then the unsupported fallback. */
+function methodMenu(): string {
+  return framed(
+    [
+      LOGIN_TEXT.methodTitle,
+      `1. ${LOGIN_TEXT.browser} (${LOGIN_TEXT.recommended.toLowerCase()}) — ${LOGIN_TEXT.browserDetail}`,
+      `2. ${LOGIN_TEXT.apiKey} — ${LOGIN_TEXT.apiKeyDetail}`,
+      `3. ${LOGIN_TEXT.deviceCode} — ${LOGIN_TEXT.deviceCodeDetail}`,
+    ],
+    "Press Enter for 1, or type 2 or 3.",
+  );
+}
+
+/** Headless hosts pick the method up front; an explicit answer still wins. */
+function envMethod(): LoginMethod | undefined {
+  const value = process.env.MISTRAL_VIBE_METHOD?.trim().toLowerCase();
+  if (!value) return undefined;
+  if (value === "browser" || value === "api_key" || value === "device_code") return value;
+  throw new Error("MISTRAL_VIBE_METHOD must be browser, api_key, or device_code");
+}
+
+/**
+ * A host that refuses prompts before `onAuth` (OMP's RPC login) cannot answer
+ * the target question, so the configured console is kept. A user cancel must
+ * never take that path: OMP's terminal prompt aborts no signal, and only its
+ * message says what happened.
+ */
+function promptRefused(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return false;
+  return !(error instanceof Error && /cancel/i.test(error.message));
+}
+
+/**
+ * The method menu. A host that refuses prompts before `onAuth` (OMP's RPC
+ * login) keeps the browser default; a user cancel must never take that path.
+ */
+async function chooseMethod(callbacks: PlanLoginCallbacks): Promise<LoginMethod> {
+  const ask = callbacks.onPrompt;
+  if (!ask) return "browser";
+  let answer: string;
+  try {
+    answer = await ask({ message: methodMenu(), placeholder: "1" });
+  } catch (error) {
+    if (!promptRefused(error, callbacks.signal)) throw error;
+    return "browser";
+  }
+  const choice = (answer ?? "").trim().toLowerCase();
+  if (choice === "" || choice === "1" || choice === "browser") return "browser";
+  if (["2", "api", "api_key", "api key", "key"].includes(choice)) return "api_key";
+  if (["3", "device", "device_code", "device code"].includes(choice)) return "device_code";
+  throw new Error("Sign-in method is not 1 (browser), 2 (API key) or 3 (device code)");
+}
+
+/** The typed gate: every sign-in method passes it before any browser or network action. */
+async function askGate(callbacks: PlanLoginCallbacks, message: string): Promise<string> {
   if (typeof callbacks.onPrompt !== "function") {
     throw new Error(
       "Mistral Vibe sign-in needs an interactive host to confirm the account risk",
     );
   }
   const answer = await callbacks.onPrompt({
-    message: RISK_WARNING,
+    message,
     placeholder: RISK_ACCEPT,
     riskAcknowledgement: true,
   });
-  if (typeof answer !== "string" || answer.trim().toLowerCase() !== RISK_ACCEPT) {
-    throw new Error("Mistral Vibe sign-in cancelled: risk not accepted");
+  return typeof answer === "string" ? answer.trim().toLowerCase() : "";
+}
+
+/**
+ * Vibe's wizard asks where to sign in on a sub-screen of the browser row:
+ * Mistral AI, or a custom console. OMP gives one prompt, so the same choice is
+ * asked here, before any request or browser action.
+ *
+ * OMP's RPC login refuses a prompt that is not the risk gate. That host keeps
+ * the configured console (or the default), which is the behavior it had before
+ * this choice existed.
+ */
+async function signInTarget(
+  callbacks: PlanLoginCallbacks,
+  configured: string | undefined,
+): Promise<string | undefined> {
+  const ask = callbacks.onPrompt;
+  if (!ask) return configured;
+  const menu = framed(
+    [
+      LOGIN_TEXT.targetTitle,
+      `1. ${LOGIN_TEXT.targetMistral}`,
+      `2. ${configured ? `${configured} (configured)` : LOGIN_TEXT.targetOther}`,
+    ],
+    configured
+      ? "Press Enter to keep the configured console, or type 1 for Mistral AI."
+      : "Press Enter for 1, or type 2.",
+  );
+
+  let answer: string;
+  try {
+    answer = await ask({ message: menu, placeholder: "1" });
+  } catch (error) {
+    if (!promptRefused(error, callbacks.signal)) throw error;
+    return configured;
+  }
+
+  const choice = (answer ?? "").trim().toLowerCase();
+  if (choice === "") return configured;
+  if (choice === "1" || choice === "mistral" || choice === "mistral ai") return undefined;
+  if (choice !== "2" && choice !== "other") {
+    throw new Error("Sign-in target is not 1 (Mistral AI) or 2 (another console)");
+  }
+
+  const typed = await ask({
+    message: framed([LOGIN_TEXT.targetOrigin]),
+    placeholder: configured ?? resolveConsoleOrigin(),
+  });
+  if ((typed ?? "").trim() === "") return configured ?? resolveConsoleOrigin();
+  return resolveConsoleOrigin(typed);
+}
+
+/** The console flow: browser approval, then exchange for a long-lived Vibe key. */
+async function loginWithBrowser(
+  callbacks: PlanLoginCallbacks,
+  doFetch: typeof fetch,
+): Promise<string> {
+  const raw = process.env.MISTRAL_VIBE_CONSOLE?.trim();
+  const configured = raw ? resolveConsoleOrigin(raw) : undefined;
+  callbacks.onProgress?.(LOGIN_TEXT.browserDetail);
+  const key = await browserSignIn({
+    fetch: doFetch,
+    signal: callbacks.signal,
+    onAuth: callbacks.onAuth,
+    onProgress: callbacks.onProgress,
+    consoleOrigin: await signInTarget(callbacks, configured),
+  });
+  const quota = await refreshQuota(key, undefined, doFetch);
+  if (!quota) {
+    throw new Error(
+      "This browser sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat.",
+    );
+  }
+  if (quota.payg) {
+    callbacks.onProgress?.("warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed");
+  }
+  clearTenant();
+  return key;
+}
+
+/** No link is opened and no request is sent until the account holder types yes. */
+async function acceptRisk(callbacks: PlanLoginCallbacks): Promise<void> {
+  const answer = await askGate(callbacks, riskPrompt());
+  if (answer !== RISK_ACCEPT) {
+    throw new Error(RISK_CANCEL);
   }
 }
 
 async function loginWithApiKey(
   callbacks: PlanLoginCallbacks,
   doFetch: typeof fetch,
-): Promise<PlanCredentials> {
-  callbacks.onProgress?.(LOGIN_TEXT.keyTitle);
-  callbacks.onProgress?.(LOGIN_TEXT.keyHint);
-  callbacks.onProgress?.(LOGIN_TEXT.configTitle);
-  callbacks.onProgress?.(LOGIN_TEXT.configUrl);
+): Promise<string> {
   const answer = await callbacks.onPrompt?.({
     secret: true,
-    message: LOGIN_TEXT.pasteKey,
+    message: framed([
+      LOGIN_TEXT.keyTitle,
+      LOGIN_TEXT.keyHint,
+      LOGIN_TEXT.configTitle,
+      LOGIN_TEXT.configUrl,
+      "",
+      LOGIN_TEXT.pasteKey,
+    ]),
   });
   if (typeof answer !== "string" || answer.trim() === "") {
     throw new Error("Vibe API key is required");
@@ -215,14 +371,21 @@ async function loginWithApiKey(
     throw new Error(`Vibe API key rejected (HTTP ${response.status})`);
   }
   await response.body?.cancel();
-  // A key works without tenant headers; this also warms the meter cache.
-  await refreshQuota(key, undefined, doFetch);
-  return {
-    access: key,
-    refresh: "",
-    expires: Number.MAX_SAFE_INTEGER,
-    mode: "api_key",
-  };
+  // A normal Studio key authenticates too, but it bills the API allowance.
+  // Require the Vibe budget block before storing it, and keep any existing
+  // tenant if the key is rejected.
+  const quota = await refreshQuota(key, undefined, doFetch);
+  if (!quota) {
+    throw new Error(
+      "This key has no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat.",
+    );
+  }
+  if (quota.payg) {
+    callbacks.onProgress?.("warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed");
+  }
+  // A key works without tenant headers; drop any tenant from a prior account.
+  clearTenant();
+  return key;
 }
 
 async function loginWithDeviceCode(
@@ -265,7 +428,10 @@ async function loginWithDeviceCode(
   if (!tokens.refreshToken) throw new Error("Vibe plan sign-in returned no refresh token");
   const tenant = await discoverTenant(tokens.idToken, doFetch);
   writeTenant(tenant);
-  await refreshQuota(tokens.idToken, tenant, doFetch);
+  const quota = await refreshQuota(tokens.idToken, tenant, doFetch);
+  if (quota?.payg) {
+    callbacks.onProgress?.("warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed");
+  }
   return {
     access: tokens.idToken,
     refresh: tokens.refreshToken,
@@ -332,11 +498,22 @@ export async function refreshPlan(
 ): Promise<PlanCredentials> {
   // A Vibe API key is long-lived; there is no refresh grant to spend it on.
   if (credentials.mode === "api_key") {
+    clearTenant();
     return { ...credentials, expires: Number.MAX_SAFE_INTEGER };
   }
   // OMP passes its refresh context ("auth-recovery") in the third-argument
   // slot; anything there that is not a function falls back to global fetch.
   const send: typeof fetch = typeof doFetch === "function" ? doFetch : fetch;
+  // Resolve the tenant before the token POST. A refresh token is single-use,
+  // and OMP persists the rotated pair only after this function returns; a
+  // discovery failure afterwards would lose the only usable refresh token.
+  const tenant =
+    credentials.tenant ?? readTenant() ?? (await tenantBeforeRefresh(credentials.access, send));
+  writeTenant(tenant);
+  // The refresh token is single-use and OMP persists the rotated pair only
+  // after this function returns. Read the convenience quota now, with the
+  // token still in hand, so nothing runs after the rotation can lose it.
+  await refreshQuota(credentials.access, tenant, send);
   const settings = oidcSettings();
   const meta = await oidcEndpoints(settings.issuer, send, signal);
   const response = await tokenRequest(
@@ -357,9 +534,6 @@ export async function refreshPlan(
     expiryOf(payload.id_token) ??
       Math.floor(Date.now() / 1_000) + Number(payload.expires_in ?? 0),
   );
-  const tenant = credentials.tenant ?? (await discoverTenant(payload.id_token, send));
-  writeTenant(tenant);
-  await refreshQuota(payload.id_token, tenant, send);
   return {
     ...credentials,
     access: payload.id_token,
@@ -384,10 +558,13 @@ export async function refreshQuota(
       accept: "application/json",
     };
     if (tenant) Object.assign(headers, planHeaders(tenant));
-    const response = await doFetch(`${planBaseUrl()}/billing/budget`, {
-      headers,
-      signal: boundedSignal(),
-    });
+    const [response, planName] = await Promise.all([
+      doFetch(`${planBaseUrl()}/billing/budget`, {
+        headers,
+        signal: boundedSignal(),
+      }),
+      planNameOf(headers, doFetch),
+    ]);
     if (!response.ok) return undefined;
     const budget = (await response.json()) as {
       vibe_budget?: Record<string, unknown>;
@@ -410,9 +587,37 @@ export async function refreshQuota(
         typeof budget.api_budget?.initial_budget === "number"
           ? budget.api_budget.initial_budget
           : undefined,
+      planName,
     };
-    writeFileSync(quotaCache(), JSON.stringify(quota), { mode: 0o600 });
+    try {
+      writeFileSync(quotaCache(), JSON.stringify(quota), { mode: 0o600 });
+    } catch {
+      // The meters are valid even when the convenience cache is unwritable.
+    }
     return quota;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The subscription name beside the meters, e.g. `student`. A failed read leaves
+ * the meters intact: the name is decoration, never a gate.
+ */
+async function planNameOf(
+  headers: Record<string, string>,
+  doFetch: typeof fetch,
+): Promise<string | undefined> {
+  try {
+    const response = await doFetch(`${planBaseUrl()}/billing/subscription`, {
+      headers,
+      signal: boundedSignal(),
+    });
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as { plan_name?: unknown };
+    return typeof body.plan_name === "string" && body.plan_name.trim() !== ""
+      ? body.plan_name.trim()
+      : undefined;
   } catch {
     return undefined;
   }
@@ -459,8 +664,39 @@ async function discoverTenant(idToken: string, doFetch: typeof fetch): Promise<P
   return { organizationId: chosen.organization_id, workspaceId: chosen.id };
 }
 
+/**
+ * Recover a missing tenant without spending the refresh token. The old id
+ * token is used while it is still valid; if it is not, the refresh fails
+ * safely and the account keeps a usable refresh token for one `/login`.
+ */
+async function tenantBeforeRefresh(access: string, send: typeof fetch): Promise<PlanTenant> {
+  try {
+    return await discoverTenant(access, send);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "workspace lookup failed";
+    throw new Error(
+      `Vibe tenant is not cached (${detail}). Run /login mistral-vibe again; the refresh token was not used.`,
+    );
+  }
+}
+
 /** Registrations read the last discovered tenant so headers exist before login. */
 let tenantMemory: { path: string; tenant: PlanTenant | undefined } | undefined;
+
+/**
+ * OMP hands the selected credential to `getApiKey` before it resolves headers.
+ * Mirror a tenant stored on that credential into the process memo, so a
+ * missing cache file cannot break requests for a credential that has one.
+ */
+export function rememberTenant(tenant: PlanTenant | undefined): void {
+  if (typeof tenant?.organizationId !== "string" || typeof tenant.workspaceId !== "string") {
+    return;
+  }
+  tenantMemory = {
+    path: tenantCache(),
+    tenant: { organizationId: tenant.organizationId, workspaceId: tenant.workspaceId },
+  };
+}
 
 export function readTenant(): PlanTenant | undefined {
   const path = tenantCache();
@@ -485,6 +721,17 @@ function writeTenant(tenant: PlanTenant): void {
     mkdirSync(dirname(tenantCache()), { recursive: true });
     writeFileSync(tenantCache(), JSON.stringify(tenant), { mode: 0o600 });
   } catch {
-    // Headers still ride on the credential; the cache only covers next start.
+    // The in-memory memo serves this process; a later start can recover the
+    // tenant at sign-in or during the pre-refresh lookup.
+  }
+}
+
+/** An API-key credential has no tenant; do not keep the previous account's. */
+function clearTenant(): void {
+  tenantMemory = { path: tenantCache(), tenant: undefined };
+  try {
+    rmSync(tenantCache(), { force: true });
+  } catch {
+    // The in-memory reset still stops the stale headers for this process.
   }
 }

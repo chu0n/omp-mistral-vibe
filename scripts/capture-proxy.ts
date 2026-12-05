@@ -12,9 +12,9 @@
  * logging what went over the wire. Use it to see a real seat-billed turn: set
  * the plugin's MISTRAL_VIBE_BASE=http://127.0.0.1:8899/v1 and run a turn.
  *
- * No secrets are ever logged: the `Authorization` header is recorded as its
- * length only, and `x-external-*` headers (organization, workspace, user) are
- * written as `<redacted>`.
+ * No secrets are ever logged: `Authorization` is recorded as its length only,
+ * any key, token, cookie, or secret header is `<redacted>`, and `x-external-*`
+ * headers (organization, workspace, user) are written as `<redacted>`.
  *
  * Usage:
  *   bun scripts/capture-proxy.ts                       # mock on 127.0.0.1:8899
@@ -38,6 +38,8 @@ import { appendFileSync, writeFileSync } from "node:fs";
 const PORT = Number(process.env.CAPTURE_PORT ?? 8899);
 const LOG = process.env.CAPTURE_LOG ?? "./capture.log";
 const UPSTREAM = process.env.CAPTURE_UPSTREAM?.replace(/\/+$/, "") ?? "";
+const SENSITIVE_HEADER =
+  /(?:^|[-_])(?:authorization|cookie|set-cookie|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|session[-_]?token|secret|token|key)$/;
 writeFileSync(LOG, "");
 
 function log(entry: Record<string, unknown>) {
@@ -69,6 +71,34 @@ const CATALOG = {
     },
   ],
 };
+
+/** Replace prompt-bearing text with its shape; lengths keep the evidence useful. */
+function contentShape(value: unknown): unknown {
+  if (typeof value === "string") return `<string len=${value.length}>`;
+  if (Array.isArray(value)) return value.map(contentShape);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, contentShape(item)]),
+    );
+  }
+  return value;
+}
+
+function bodySummary(body: Record<string, unknown>): Record<string, unknown> {
+  const summary: Record<string, unknown> = { ...body };
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  summary.messages = Object.fromEntries(
+    messages.map((message, index) => {
+      const role = message && typeof message === "object" ? (message as { role?: string }).role : undefined;
+      return [index, role ?? "?"];
+    }),
+  );
+  for (const key of ["input", "prompt", "system", "instructions", "raw"]) {
+    if (key in body) summary[key] = contentShape(body[key]);
+  }
+  if (Array.isArray(body.tools)) summary.tools = `${body.tools.length} tools`;
+  return summary;
+}
 
 function chunk(model: string, delta: object, finish: string | null, usage?: object): string {
   return `data: ${JSON.stringify({
@@ -131,9 +161,17 @@ async function forward(req: Request, url: URL, body: string): Promise<Response> 
   const type = upstream.headers.get("content-type") ?? "";
   if (!type.includes("text/event-stream")) {
     // Small JSON answers (model list, budget) are evidence; keep them whole.
-    const text = await upstream.clone().text();
+    // fetch has already decoded the body, so the original encoding and length
+    // headers would make a client decode it a second time.
+    const bytes = new Uint8Array(await upstream.arrayBuffer());
+    const text = new TextDecoder().decode(bytes);
     log({ upstream: UPSTREAM, status: upstream.status, response: text.slice(0, 8_000) });
-    return upstream;
+    const headers = new Headers(upstream.headers);
+    for (const name of ["content-encoding", "content-length", "transfer-encoding", "connection", "keep-alive"]) {
+      headers.delete(name);
+    }
+    const body = upstream.status === 204 || upstream.status === 304 ? null : bytes;
+    return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers });
   }
   log({
     upstream: UPSTREAM,
@@ -162,35 +200,26 @@ Bun.serve({
     const text = await req.text();
     let body: Record<string, unknown> = {};
     try {
-      body = text ? JSON.parse(text) : {};
+      const parsed = text ? JSON.parse(text) : {};
+      body = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : { value_type: typeof parsed };
     } catch {
-      body = { raw: text.slice(0, 200) };
+      body = { raw: text };
     }
     const headers: Record<string, string> = {};
     req.headers.forEach((v, k) => {
       headers[k] =
         k === "authorization"
           ? `Bearer len=${v.replace(/^Bearer /i, "").length}`
-          : k.startsWith("x-external-")
+          : SENSITIVE_HEADER.test(k) || k.startsWith("x-external-")
             ? "<redacted>"
             : v;
     });
     const messages = Array.isArray(body.messages) ? body.messages : [];
-    const summary = Object.fromEntries(
-      messages.map((m, index) => {
-        const role = m && typeof m === "object" ? (m as { role?: string }).role : undefined;
-        return [index, role ?? "?"];
-      }),
-    );
     log({
       method: req.method,
       path: url.pathname,
       headers,
-      body: {
-        ...body,
-        messages: summary,
-        tools: Array.isArray(body.tools) ? `${body.tools.length} tools` : body.tools,
-      },
+      body: bodySummary(body),
     });
     if (UPSTREAM) return forward(req, url, text);
     if (req.method === "GET" && url.pathname === "/v1/models") return Response.json(CATALOG);

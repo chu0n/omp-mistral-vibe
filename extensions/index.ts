@@ -3,10 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  PLAN_API_KEY_PROVIDER_ID,
   PLAN_MODEL_COUNT,
   PLAN_PROVIDER_ID,
-  createPlanApiKeyProvider,
   createPlanProvider,
   planSessionId,
 } from "./lib/provider.js";
@@ -21,7 +19,6 @@ import {
 import { privacyMode, shapeRequestBody } from "./lib/request.js";
 import { boundedSignal, httpTimeoutMs } from "./lib/http.js";
 import { withLogo } from "./lib/branding.js";
-import { installLoginGroup } from "./lib/login-group.js";
 
 /** OMP's session id, the identity the CLI would put in the metadata. */
 function sessionIdOf(ctx: { sessionManager?: { getSessionId?: () => string } }): string {
@@ -69,12 +66,9 @@ interface StatusContext {
   model?: { contextWindow?: number };
 }
 
-/** One model provider and two login rows, no child process. */
+/** One model provider and one login entry, no child process. */
 export default function (pi: ExtensionAPI): void {
-  installLoginGroup();
   pi.registerProvider(PLAN_PROVIDER_ID, createPlanProvider());
-  // One OAuth row per method; both store into the model provider above.
-  pi.registerProvider(PLAN_API_KEY_PROVIDER_ID, createPlanApiKeyProvider());
 
   // The transcript carries the per-call fields; the request hook writes them.
   pi.on("before_provider_request", (event, ctx) =>
@@ -186,23 +180,34 @@ export default function (pi: ExtensionAPI): void {
           const pins = [
             process.env[DISPLAY_ENV] ? DISPLAY_ENV : "",
             process.env[CONTEXT_ENV] ? CONTEXT_ENV : "",
+            process.env[BAR_ENV] ? BAR_ENV : "",
+            process.env[ICON_ENV] ? ICON_ENV : "",
           ].filter(Boolean);
           const pinned = pins.length > 0 ? ` (pinned by ${pins.join(", ")})` : "";
-          const text = `Status display: ${prefs.mode}${pinned}; context ${prefs.context ? "on" : "off"}\n${preview}`;
+          const bar = `${barStyle()}${process.env[BAR_ENV] ? "" : " (by width)"}`;
+          const hidden = prefs.mode === "off" ? " — hidden while display is off" : "";
+          const text = `Status display: ${prefs.mode}${pinned}; context ${prefs.context ? "on" : "off"}${hidden}; bar ${bar}; icon ${statusIcon() ? "on" : "off"}\n${preview}`;
           if (ctx.hasUI) ctx.ui.notify?.(text);
           return text;
         }
         const [action, value] = rest.split(/\s+/);
         if (action === "ctx") {
           const enabled = parseToggle(value);
-          if (enabled === undefined) return "Use `display ctx on` or `display ctx off`.";
+          if (enabled === undefined) {
+            const text = `Context line is ${prefs.context ? "on" : "off"}. Use \`display ctx on\` or \`display ctx off\`.`;
+            if (ctx.hasUI) ctx.ui.notify?.(text);
+            return text;
+          }
           saveDisplayPrefs({ context: enabled });
           const cached = readQuota();
           if (cached) paintStatus(ctx, cached);
-          const note = process.env[CONTEXT_ENV]
-            ? ` Saved, but ${CONTEXT_ENV} pins the effective value.`
-            : "";
-          const text = `Context line ${enabled ? "on" : "off"}.${note}`;
+          const notes = [
+            process.env[CONTEXT_ENV] ? `${CONTEXT_ENV} pins the effective value` : "",
+            enabled && prefs.mode === "off"
+              ? "The row is off; `display text` or `display bar` shows it"
+              : "",
+          ].filter(Boolean);
+          const text = `Context line ${enabled ? "on" : "off"}.${notes.length > 0 ? ` ${notes.join(". ")}.` : ""}`;
           if (ctx.hasUI) ctx.ui.notify?.(text);
           return text;
         }
@@ -214,10 +219,12 @@ export default function (pi: ExtensionAPI): void {
             const quota = await liveQuota(ctx);
             if (quota) paintStatus(ctx, quota);
           }
-          const pinned = process.env[DISPLAY_ENV]
-            ? ` Saved, but ${DISPLAY_ENV} pins ${displayPrefs().mode}.`
-            : "";
-          const text = `Status display set to ${action}.${pinned}`;
+          const notes = [
+            process.env[DISPLAY_ENV] ? `${DISPLAY_ENV} pins ${displayPrefs().mode}` : "",
+            action === "bar" && process.env[BAR_ENV] ? `${BAR_ENV} pins the ${barStyle()} bar` : "",
+            action !== "off" && prefs.context ? "Context line stays on" : "",
+          ].filter(Boolean);
+          const text = `Status display set to ${action}.${notes.length > 0 ? ` ${notes.join(". ")}.` : ""}`;
           if (ctx.hasUI) ctx.ui.notify?.(text);
           return text;
         }
@@ -247,7 +254,21 @@ async function liveQuota(ctx: {
   return readQuota();
 }
 
-/** `$22.28/$150.00 (14.86% used) | Resets on 2027/01/01` */
+/** Vibe's own labels for the billing plan codes; an unmapped code stays unnamed. */
+const PLAN_TITLES: Record<string, string> = {
+  FREE: "Free",
+  INDIVIDUAL: "Pro",
+  EDU: "Student",
+  TEAM: "Team",
+};
+
+/** `Student` beside the meters; empty until the subscription read succeeds. */
+function planTag(quota: PlanQuota | undefined): string {
+  const code = quota?.planName?.trim().toUpperCase();
+  return code ? (PLAN_TITLES[code] ?? "") : "";
+}
+
+/** `Student · $22.28/$150.00 (14.86% used) | Resets on 2027/01/01` */
 function quotaLine(quota: PlanQuota | undefined): string {
   if (!quota) {
     return "Vibe seat meters unknown: run /login (Mistral Vibe). They refresh at sign-in and on every token refresh.";
@@ -256,7 +277,8 @@ function quotaLine(quota: PlanQuota | undefined): string {
   const format = quotaFormatter(quota);
   const reset = quota.resetAt ? quota.resetAt.slice(0, 10).replaceAll("-", "/") : "unknown";
   const minutes = Math.max(0, Math.round((Date.now() - quota.fetchedAt) / 60_000));
-  const line = `${format.format(used)}/${format.format(quota.budget)} (${quota.usedPercent.toFixed(2)}% used) | Resets on ${reset}`;
+  const plan = planTag(quota);
+  const line = `${plan ? `${plan} · ` : ""}${format.format(used)}/${format.format(quota.budget)} (${quota.usedPercent.toFixed(2)}% used) | Resets on ${reset}`;
   return minutes > 30 ? `${line}\nMeasured ${minutes} minutes ago; run /mistral-vibe quota to refresh.` : line;
 }
 
@@ -343,7 +365,8 @@ function barStyle(): "full" | "mini" {
 
 function statusIcon(): string {
   const icon = process.env[ICON_ENV]?.trim();
-  return icon && icon !== "-" ? icon : DEFAULT_ICON;
+  if (icon === "-") return "";
+  return icon || DEFAULT_ICON;
 }
 
 /** Theme colors are optional: RPC and print modes have no theme. */
@@ -431,25 +454,27 @@ function contextSuffix(ctx: StatusContext): string {
   }
 }
 
-/** `● 🦊 Mistral Vibe: 9.05% ($13.58/$150.00)` or the bar form. */
+/** `● 🦊 Mistral Vibe (Student): 9.05% ($13.58/$150.00)` or the bar form. */
 function quotaStatus(quota: PlanQuota, ctx: StatusContext): string {
   const prefs = displayPrefs();
   if (prefs.mode === "off") return "";
   const fresh = Date.now() - quota.fetchedAt < 30 * 60_000;
   const dot = fg(ctx, fresh ? "accent" : "dim", fresh ? "●" : "○");
   const icon = fg(ctx, "text", statusIcon());
-  const label = fg(ctx, "muted", "Mistral Vibe: ");
+  const head = icon ? `${dot} ${icon}` : dot;
+  const plan = planTag(quota);
+  const label = fg(ctx, "muted", `Mistral Vibe${plan ? ` (${plan})` : ""}: `);
+  const suffix = prefs.context ? contextSuffix(ctx) : "";
   if (prefs.mode === "bar") {
     const percent = Math.floor(quota.usedPercent);
     const used = (quota.budget * quota.usedPercent) / 100;
     const money =
       barStyle() === "mini" ? ` ${compactMoney(quota, used)}/${compactMoney(quota, quota.budget)}` : "";
-    const suffix = prefs.context ? contextSuffix(ctx) : "";
-    return `${dot} ${icon} ${label}${usageBar(quota.usedPercent, ctx, quota.payg)} ${percent}%${money}${suffix}`;
+    return `${head} ${label}${usageBar(quota.usedPercent, ctx, quota.payg)} ${percent}%${money}${suffix}`;
   }
   const format = quotaFormatter(quota);
   const used = (quota.budget * quota.usedPercent) / 100;
-  return `${dot} ${icon} ${label}${quota.usedPercent.toFixed(2)}% (${format.format(used)}/${format.format(quota.budget)})`;
+  return `${head} ${label}${quota.usedPercent.toFixed(2)}% (${format.format(used)}/${format.format(quota.budget)})${suffix}`;
 }
 
 function paintStatus(ctx: StatusContext, quota: PlanQuota): void {
@@ -496,8 +521,10 @@ function statusText(quota: PlanQuota | undefined, session: string): string {
   return table([
     ["Provider", `${PLAN_PROVIDER_ID} · ${PLAN_MODEL_COUNT} models`],
     ["Endpoint", planBaseUrl()],
+    ["Subscription", planTag(quota) || "unknown"],
     ["Billing", billing],
     ["API budget", api],
+    ["Pay-as-you-go", quota?.payg === true ? "on — overflow bills" : quota?.payg === false ? "off" : "unknown"],
     ["Resets", reset],
     ["Session", session.slice(0, 8)],
     ["Metadata", privacy],

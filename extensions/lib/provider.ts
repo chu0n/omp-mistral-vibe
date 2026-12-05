@@ -1,6 +1,7 @@
 /**
  * Registers the Vibe seat as a normal OMP provider: OpenAI-style chat against
- * `api.mistral.ai`, authenticated by the account's OIDC id token.
+ * `api.mistral.ai`, authenticated by a minted Vibe API key (or the unsupported
+ * OIDC id token from the device-grant fallback).
  *
  * The client identity in `vibeMetadata()` mirrors what the Vibe CLI sends
  * (docs/protocol.md): the API bills the seat on it, so nothing here is
@@ -11,22 +12,19 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { release } from "node:os";
 import {
-  LOGIN_METHOD_NAMES,
   PLAN_BASE_URL,
   PLAN_PROVIDER_ID,
   loginPlan,
   planBaseUrl,
   planHeaders,
   refreshPlan,
+  rememberTenant,
   type PlanCredentials,
   type PlanLoginCallbacks,
 } from "./plan.js";
 
-/** The second `/login` row; it stores into `mistral-vibe`. */
-export const PLAN_API_KEY_PROVIDER_ID = "mistral-vibe-api-key";
-
 /** The Vibe build the requests claim to be; overridable to track the CLI. */
-const VIBE_VERSION = process.env.MISTRAL_VIBE_VERSION?.trim() || "3.2.0";
+const VIBE_VERSION = process.env.MISTRAL_VIBE_VERSION?.trim() || "3.2.1";
 /** Headers are resolved per request, so a login can update the tenant. */
 const SESSION_ID = randomUUID();
 
@@ -58,13 +56,13 @@ interface PlanOAuthConfig {
   name: string;
   /**
    * OMP maps this alias to the model provider's credential slot.
-   * It is read at runtime but absent from the extension type in 19.4.3.
+   * It is read at runtime but absent from the extension type in 19.4.4.
    */
   storeCredentialsAs?: string;
   login(
     providerOrCallbacks: string | PlanLoginCallbacks,
     maybeCallbacks?: PlanLoginCallbacks,
-  ): Promise<PlanCredentials>;
+  ): Promise<PlanCredentials | string>;
   refreshToken?(credentials: PlanCredentials, signal: AbortSignal): Promise<PlanCredentials>;
   getApiKey?(credentials: PlanCredentials): string;
 }
@@ -76,10 +74,6 @@ interface PlanProviderConfig {
   /** OMP resolves a header function on every request (measured in 19.4.1). */
   headers: () => Record<string, string>;
   models: PlanModelConfig[];
-  oauth: PlanOAuthConfig;
-}
-
-interface PlanLoginProviderConfig {
   oauth: PlanOAuthConfig;
 }
 
@@ -301,31 +295,21 @@ export function createPlanProvider(): PlanProviderConfig {
     }),
     models: models(),
     oauth: {
-      name: LOGIN_METHOD_NAMES.browser,
+      name: "Mistral Vibe",
       // `omp login`/`/login` pass `(providerId, callbacks)`; a host that hands
-      // extension providers only the callbacks still works.
+      // extension providers only the callbacks still works. The method is
+      // asked inside the flow, after the risk gate.
       login: (providerOrCallbacks, maybeCallbacks) =>
-        loginPlan((maybeCallbacks ?? providerOrCallbacks) as PlanLoginCallbacks, "browser"),
+        loginPlan((maybeCallbacks ?? providerOrCallbacks) as PlanLoginCallbacks),
       refreshToken: refreshPlan,
       // Both plans authenticate with the `access` value: an OIDC id token or a
       // Vibe API key. The API key stays inside OMP's OAuth credential store.
-      getApiKey: (credentials) => credentials.access,
-    },
-  };
-}
-
-/**
- * A separate OAuth id is the extension-API way to put a second sign-in method
- * in `/login`: OMP's custom-provider list has no `loginGroup` field, and the
- * alias stores into the real provider so models and refresh stay in one place.
- */
-export function createPlanApiKeyProvider(): PlanLoginProviderConfig {
-  return {
-    oauth: {
-      name: LOGIN_METHOD_NAMES.apiKey,
-      storeCredentialsAs: PLAN_PROVIDER_ID,
-      login: (providerOrCallbacks, maybeCallbacks) =>
-        loginPlan((maybeCallbacks ?? providerOrCallbacks) as PlanLoginCallbacks, "api_key"),
+      // OMP resolves this before headers, so a credential tenant can heal a
+      // missing cache without another file read.
+      getApiKey: (credentials) => {
+        rememberTenant(credentials.tenant);
+        return credentials.access;
+      },
     },
   };
 }

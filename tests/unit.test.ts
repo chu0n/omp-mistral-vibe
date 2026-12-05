@@ -1,35 +1,34 @@
  
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   archOf,
-  createPlanApiKeyProvider,
   createPlanProvider,
-  PLAN_API_KEY_PROVIDER_ID,
   PLAN_MODEL_COUNT,
   PLAN_PROVIDER_ID,
   terminalOf,
   thinkingFor,
   vibeMetadata,
 } from "../extensions/lib/provider.js";
+import { browserSignIn, resolveConsoleOrigin } from "../extensions/lib/browser-signin.js";
 import { shapeRequestBody } from "../extensions/lib/request.js";
-import { expiryOf, oidcEndpoints } from "../extensions/lib/device-auth.js";
+import { expiryOf, oidcEndpoints, startDeviceLogin } from "../extensions/lib/device-auth.js";
 import { logoText } from "../extensions/lib/branding.js";
-import { installLoginGroup } from "../extensions/lib/login-group.js";
 import { boundedSignal } from "../extensions/lib/http.js";
 import {
-  LOGIN_GROUP_LABELS,
-  LOGIN_METHOD_NAMES,
   LOGIN_TEXT,
   loginPlan,
   planBaseUrl,
   planHeaders,
   readQuota,
   refreshPlan,
+  refreshQuota,
   type PlanCredentials,
 } from "../extensions/lib/plan.js";
+import { CATALOG as PROXY_CATALOG, effectiveMaxOutput } from "../proxy/catalog.mjs";
 
 const realFetch = globalThis.fetch;
 const realEnv = { ...process.env };
@@ -112,11 +111,489 @@ function scriptFetch(options: {
         },
       });
     }
+    if (url.includes("/billing/subscription")) {
+      return json({ plan_name: "EDU", payg_enabled: false });
+    }
     throw new Error(`unexpected request: ${url}`);
   };
 }
 
-test("login keeps the id token as the API key and caches the tenant", async () => {
+test("the browser sign-in exchanges PKCE for the console's minted key", async () => {
+  const seen: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  let startChallenge = "";
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+    seen.push({ url, body });
+    if (url === "https://console.mistral.ai/api/vibe/sign-in") {
+      startChallenge = String(body?.code_challenge);
+      return json({
+        process_id: "proc-1",
+        sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
+        poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
+        expires_at: expiresAt,
+      });
+    }
+    if (url === "https://console.mistral.ai/api/vibe/sign-in/proc-1") {
+      return json({ status: "completed", exchange_token: "xt-1" });
+    }
+    if (url === "https://console.mistral.ai/api/vibe/sign-in/proc-1/exchange") {
+      return json({ api_key: "minted-vibe-key" });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  const auth: Array<{ url: string; instructions?: string }> = [];
+  const key = await browserSignIn({ onAuth: (info) => auth.push(info) });
+
+  expect(key).toBe("minted-vibe-key");
+  expect(auth[0].url).toBe("https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1");
+  const exchange = seen.find((entry) => entry.url.endsWith("/exchange"))!;
+  const verifier = String(exchange.body?.code_verifier);
+  expect(createHash("sha256").update(verifier).digest("base64url")).toBe(startChallenge);
+  expect(exchange.body?.exchange_token).toBe("xt-1");
+});
+
+test("browser sign-in follows a configured console origin", async () => {
+  const seen: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    seen.push(url);
+    if (url === "https://console.example.com/api/vibe/sign-in") {
+      return json({
+        process_id: "proc-1",
+        sign_in_url: "https://console.example.com/codestral/cli/authenticate?process_id=proc-1",
+        poll_url: "https://console.example.com/api/vibe/sign-in/proc-1",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    if (url === "https://console.example.com/api/vibe/sign-in/proc-1") {
+      return json({ status: "completed", exchange_token: "xt-1" });
+    }
+    if (url === "https://console.example.com/api/vibe/sign-in/proc-1/exchange") {
+      return json({ api_key: "custom-console-key" });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  await expect(browserSignIn({ onAuth: () => {}, consoleOrigin: "https://console.example.com/" }))
+    .resolves.toBe("custom-console-key");
+  expect(seen[0]).toBe("https://console.example.com/api/vibe/sign-in");
+  expect(resolveConsoleOrigin(undefined)).toBe("https://console.mistral.ai");
+  expect(() => resolveConsoleOrigin("https://console.example.com/base")).toThrow("without a path");
+});
+
+test("browser sign-in rejects a poll URL that only shares the /api prefix", async () => {
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    if (String(input) === "https://console.mistral.ai/api/vibe/sign-in") {
+      return json({
+        process_id: "proc-1",
+        sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
+        poll_url: "https://console.mistral.ai/api-evil/proc-1",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    throw new Error("the malicious poll URL must never be requested");
+  }) as unknown as typeof fetch;
+
+  let opened = false;
+  await expect(browserSignIn({ onAuth: () => { opened = true; } })).rejects.toThrow(
+    "unexpected poll URL",
+  );
+  expect(opened).toBe(false);
+});
+
+test("browser sign-in rides out transient polls, honors Retry-After, and explains a denied workspace", async () => {
+  const waits: number[] = [];
+  const now = Date.now();
+  const start = () => json({
+    process_id: "proc-1",
+    sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
+    poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
+    expires_at: new Date(now + 60_000).toISOString(),
+  });
+  let polls: Array<Response | Error> = [
+    new TypeError("fetch failed"),
+    json({}, 502),
+    json({}, 429),
+    json({ status: "completed", exchange_token: "xt-1" }),
+  ];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/vibe/sign-in")) return start();
+    if (url.endsWith("/proc-1")) {
+      const next = polls.shift()!;
+      if (next instanceof Error) throw next;
+      return next;
+    }
+    if (url.endsWith("/exchange")) return json({ api_key: "key-1" });
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  await expect(browserSignIn({
+    onAuth: () => {},
+    now: () => now,
+    sleep: async (milliseconds) => { waits.push(milliseconds); },
+  })).resolves.toBe("key-1");
+  expect(waits).toEqual([3_000, 3_000, 3_000]);
+
+  polls = [json({ status: "completed", exchange_token: "xt-2" })];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/vibe/sign-in")) return start();
+    if (url.endsWith("/proc-1")) return polls.shift()!;
+    if (url.endsWith("/exchange")) return json({ error_code: 9004 }, 403);
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+  await expect(browserSignIn({
+    onAuth: () => {},
+    now: () => now,
+    sleep: async () => {},
+  })).rejects.toThrow("workspace can't be used for Mistral Vibe");
+});
+
+test("a 5xx during the device poll is retried instead of ending the grant", async () => {
+  const token = idToken("user-1", 2_000_000_000);
+  let polls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/.well-known/openid-configuration")) {
+      return json({
+        device_authorization_endpoint: "https://auth.mistral.ai/device",
+        token_endpoint: "https://auth.mistral.ai/token",
+      });
+    }
+    if (url.endsWith("/device")) {
+      return json({
+        device_code: "device-1",
+        user_code: "ABCD-EFGH",
+        verification_uri: "https://auth.mistral.ai/verify",
+        expires_in: 60,
+        interval: 1,
+      });
+    }
+    if (url.endsWith("/token")) {
+      polls += 1;
+      if (polls === 1) {
+        return new Response("<html>bad gateway</html>", { status: 520, headers: { "content-type": "text/html" } });
+      }
+      if (polls === 2) return json({ error: "authorization_pending" });
+      return json({ id_token: token, refresh_token: "refresh-1", expires_in: 900 });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  const result = await startDeviceLogin({ timeoutMs: 30_000 });
+
+  expect(result.status).toBe("completed");
+  expect(result.tokens?.idToken).toBe(token);
+  expect(polls).toBe(3);
+});
+
+test("the browser exchange retries a 5xx instead of losing the approval", async () => {
+  let exchanges = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/vibe/sign-in")) {
+      return json({
+        process_id: "proc-1",
+        sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
+        poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    if (url.endsWith("/proc-1")) return json({ status: "completed", exchange_token: "xt-1" });
+    if (url.endsWith("/exchange")) {
+      exchanges += 1;
+      if (exchanges === 1) {
+        return new Response("<html>bad gateway</html>", { status: 520, headers: { "content-type": "text/html" } });
+      }
+      return json({ api_key: "key-1" });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  const key = await browserSignIn({ onAuth: () => {}, sleep: async () => {} });
+
+  expect(key).toBe("key-1");
+  expect(exchanges).toBe(2);
+});
+
+test("browser sign-in cancellation ends the poll wait", async () => {
+  const controller = new AbortController();
+  const now = Date.now();
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/vibe/sign-in")) {
+      return json({
+        process_id: "proc-1",
+        sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
+        poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
+        expires_at: new Date(now + 60_000).toISOString(),
+      });
+    }
+    if (url.endsWith("/proc-1")) return json({ status: "pending" });
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  await expect(browserSignIn({
+    onAuth: () => {},
+    signal: controller.signal,
+    now: () => now,
+    sleep: async () => {
+      controller.abort();
+      throw new Error("aborted");
+    },
+  })).rejects.toThrow("cancelled");
+});
+
+test("browser login stores only the minted key and clears an old tenant", async () => {
+  writeFileSync(
+    process.env.MISTRAL_VIBE_TENANT!,
+    JSON.stringify({ organizationId: "org-old", workspaceId: "ws-old" }),
+  );
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/vibe/sign-in")) {
+      return json({
+        process_id: "proc-1",
+        sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
+        poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    if (url.endsWith("/proc-1")) return json({ status: "completed", exchange_token: "xt-1" });
+    if (url.endsWith("/exchange")) return json({ api_key: "browser-key" });
+    if (url.includes("/billing/budget")) {
+      return json({ vibe_budget: { usage_percentage: 4, initial_budget: 150 } });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  const credentials = await loginPlan(
+    {
+      onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "1"),
+      onAuth: () => {},
+    },
+    "browser",
+  );
+
+  expect(credentials).toBe("browser-key");
+  expect(planHeaders()).toEqual({});
+  expect(readQuota()).toMatchObject({ usedPercent: 4, budget: 150 });
+});
+
+test("browser login uses the host's injected fetch", async () => {
+  globalThis.fetch = (async () => {
+    throw new Error("global fetch must not be used");
+  }) as unknown as typeof fetch;
+  const hostFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/vibe/sign-in")) {
+      return json({
+        process_id: "proc-1",
+        sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
+        poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    if (url.endsWith("/proc-1")) return json({ status: "completed", exchange_token: "xt-1" });
+    if (url.endsWith("/exchange")) return json({ api_key: "host-key" });
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1 } });
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  const credentials = await loginPlan(
+    {
+      onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "1"),
+      onAuth: () => {},
+      fetch: hostFetch,
+    },
+    "browser",
+  );
+
+  expect(credentials).toBe("host-key");
+});
+
+/** A console that completes sign-in for whatever origin it is asked about. */
+function consoleFetch(seen: string[]): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    const url = String(input);
+    seen.push(url);
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 2 } });
+    const origin = new URL(url).origin;
+    if (url === `${origin}/api/vibe/sign-in`) {
+      return json({
+        process_id: "proc-1",
+        sign_in_url: `${origin}/codestral/cli/authenticate?process_id=proc-1`,
+        poll_url: `${origin}/api/vibe/sign-in/proc-1`,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    if (url === `${origin}/api/vibe/sign-in/proc-1`) {
+      return json({ status: "completed", exchange_token: "xt-1" });
+    }
+    if (url === `${origin}/api/vibe/sign-in/proc-1/exchange`) {
+      return json({ api_key: `${origin}-key` });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+}
+
+test("the browser row asks where to sign in before any request or browser action", async () => {
+  const seen: string[] = [];
+  globalThis.fetch = consoleFetch(seen);
+  const answers = ["yes", "2", "https://console.example.com"];
+  const prompts: string[] = [];
+  let opened = "";
+
+  const credentials = await loginPlan(
+    {
+      onPrompt: async (prompt) => {
+        prompts.push(prompt.message);
+        return answers.shift()!;
+      },
+      onAuth: (info) => {
+        opened = info.url;
+      },
+    },
+    "browser",
+  );
+
+  expect(credentials).toBe("https://console.example.com-key");
+  expect(prompts[1]).toContain(LOGIN_TEXT.targetMistral);
+  expect(prompts[1]).toContain(LOGIN_TEXT.targetOther);
+  expect(prompts[2]).toContain(LOGIN_TEXT.targetOrigin);
+  expect(seen[0]).toBe("https://console.example.com/api/vibe/sign-in");
+  expect(opened).toBe("https://console.example.com/codestral/cli/authenticate?process_id=proc-1");
+});
+
+test("a host that cannot ask keeps the default console; a bad answer stops before the network", async () => {
+  const seen: string[] = [];
+  globalThis.fetch = consoleFetch(seen);
+
+  const key = await loginPlan(
+    {
+      onPrompt: async (prompt) => {
+        if (prompt.riskAcknowledgement) return "yes";
+        throw new Error("Provider 'mistral-vibe' requires interactive prompts which are not supported in RPC mode.");
+      },
+      onAuth: () => {},
+    },
+    "browser",
+  );
+  expect(key).toBe("https://console.mistral.ai-key");
+  expect(seen[0]).toBe("https://console.mistral.ai/api/vibe/sign-in");
+
+  seen.length = 0;
+  await expect(
+    loginPlan(
+      { onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "4"), onAuth: () => {} },
+      "browser",
+    ),
+  ).rejects.toThrow("is not 1 (Mistral AI) or 2");
+  const leftovers = ["yes", "2", "https://console.example.com/base"];
+  await expect(
+    loginPlan({ onPrompt: async () => leftovers.shift()!, onAuth: () => {} }, "browser"),
+  ).rejects.toThrow("without a path");
+  expect(seen).toEqual([]);
+});
+
+test("a configured console is preselected, Enter keeps it, and 1 resets to Mistral AI", async () => {
+  process.env.MISTRAL_VIBE_CONSOLE = "https://console.example.com";
+  const seen: string[] = [];
+  globalThis.fetch = consoleFetch(seen);
+  const prompts: string[] = [];
+  const ask = (answers: string[]) =>
+    async (prompt: { message: string; riskAcknowledgement?: boolean }) => {
+      prompts.push(prompt.message);
+      return prompt.riskAcknowledgement ? "yes" : answers.shift()!;
+    };
+
+  const kept = await loginPlan(
+    { onPrompt: ask([""]), onAuth: () => {} },
+    "browser",
+  );
+  expect(kept).toBe("https://console.example.com-key");
+  expect(prompts[1]).toContain("https://console.example.com (configured)");
+  expect(seen[0]).toBe("https://console.example.com/api/vibe/sign-in");
+
+  const reset = await loginPlan(
+    { onPrompt: ask(["1"]), onAuth: () => {} },
+    "browser",
+  );
+  expect(reset).toBe("https://console.mistral.ai-key");
+  expect(seen.filter((url) => url.endsWith("/api/vibe/sign-in")).at(-1)).toBe(
+    "https://console.mistral.ai/api/vibe/sign-in",
+  );
+
+  const alias = await loginPlan(
+    { onPrompt: ask(["mistral ai"]), onAuth: () => {} },
+    "browser",
+  );
+  expect(alias).toBe("https://console.mistral.ai-key");
+
+  const before = seen.length;
+  process.env.MISTRAL_VIBE_CONSOLE = "https://console.example.com/base";
+  await expect(
+    loginPlan(
+      { onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : ""), onAuth: () => {} },
+      "browser",
+    ),
+  ).rejects.toThrow("without a path");
+  expect(seen.length).toBe(before);
+});
+
+test("a custom console completes sign-in over real HTTP", async () => {
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (request.method === "POST" && url.pathname === "/api/vibe/sign-in") {
+        return Response.json({
+          process_id: "proc-http",
+          sign_in_url: `${url.origin}/codestral/cli/authenticate?process_id=proc-http`,
+          poll_url: `${url.origin}/api/vibe/sign-in/proc-http`,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+        });
+      }
+      if (request.method === "GET" && url.pathname === "/api/vibe/sign-in/proc-http") {
+        return Response.json({ status: "completed", exchange_token: "xt-http" });
+      }
+      if (request.method === "POST" && url.pathname === "/api/vibe/sign-in/proc-http/exchange") {
+        return Response.json({ api_key: "http-key" });
+      }
+      if (request.method === "GET" && url.pathname === "/v1/billing/budget") {
+        return Response.json({ vibe_budget: { usage_percentage: 3, initial_budget: 150 } });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+  try {
+    const origin = `http://127.0.0.1:${server.port}`;
+    process.env.MISTRAL_VIBE_CONSOLE = origin;
+    process.env.MISTRAL_VIBE_BASE = `${origin}/v1`;
+    let opened = "";
+    const key = await loginPlan(
+      {
+        onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : ""),
+        onAuth: (info) => {
+          opened = info.url;
+        },
+      },
+      "browser",
+    );
+    expect(key).toBe("http-key");
+    expect(opened).toBe(`${origin}/codestral/cli/authenticate?process_id=proc-http`);
+    expect(readQuota()).toMatchObject({ usedPercent: 3, budget: 150 });
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("device-code login keeps the id token as the API key and caches the tenant", async () => {
   const token = idToken("sub-1", 2_000_000_000);
   const device: Array<{ userCode: string; verificationUri: string; copyCodeOnConfirm?: boolean }> = [];
   const auth: Array<{ url: string; instructions?: string; launchUrl?: string }> = [];
@@ -134,7 +611,7 @@ test("login keeps the id token as the API key and caches the tenant", async () =
     onPrompt: async () => "yes",
     onDeviceCode: (info) => device.push(info),
     onAuth: (info) => auth.push(info),
-  });
+  }, "device_code");
 
   expect(credentials.access).toBe(token);
   expect(credentials.refresh).toBe("refresh-1");
@@ -168,10 +645,20 @@ test("login keeps the id token as the API key and caches the tenant", async () =
     resetAt: "2027-01-01T00:00:00Z",
     payg: false,
     fetchedAt: expect.any(Number),
+    planName: "EDU",
   });
 });
 
 test("API-key login keeps the pasted Vibe key and reads the meters without a tenant", async () => {
+  writeFileSync(
+    process.env.MISTRAL_VIBE_TENANT!,
+    JSON.stringify({ organizationId: "org-old", workspaceId: "ws-old" }),
+  );
+  expect(planHeaders()).toEqual({
+    "x-external-organization-id": "org-old",
+    "x-external-workspace-id": "ws-old",
+  });
+
   const seen: Array<{ url: string; headers: Headers }> = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -188,21 +675,22 @@ test("API-key login keeps the pasted Vibe key and reads the meters without a ten
         },
       });
     }
+    if (url.includes("/billing/subscription")) {
+      return json({ plan_name: "EDU", payg_enabled: false });
+    }
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
 
-  const progress: string[] = [];
   const prompts: Array<{ message: string; placeholder?: string; riskAcknowledgement?: boolean }> = [];
   const credentials = await loginPlan(
     {
       onPrompt: async (prompt) => {
         prompts.push(prompt);
         if (prompt.riskAcknowledgement) return "yes";
-        expect(prompt.message).toBe(LOGIN_TEXT.pasteKey);
+        expect(prompt.message).toContain(LOGIN_TEXT.pasteKey);
         expect(prompt.secret).toBe(true);
         return "  vibe-key-1234567890  ";
       },
-      onProgress: (message) => progress.push(message),
     },
     "api_key",
   );
@@ -214,23 +702,52 @@ test("API-key login keeps the pasted Vibe key and reads the meters without a ten
   expect(prompts[0].message).toContain("https://legal.mistral.ai/terms");
   expect(prompts[0].message).toContain('Type "yes"');
 
-  expect(credentials).toEqual({
-    access: "vibe-key-1234567890",
-    refresh: "",
-    expires: Number.MAX_SAFE_INTEGER,
-    mode: "api_key",
-  });
-  expect(progress).toContain(LOGIN_TEXT.keyHint);
+  expect(credentials).toBe("vibe-key-1234567890");
+  const intro = prompts[1]!.message;
+  expect(intro).toContain(LOGIN_TEXT.keyTitle);
+  expect(intro).toContain(LOGIN_TEXT.keyHint);
+  expect(intro).toContain(LOGIN_TEXT.configUrl);
   expect(seen.map((request) => request.url)).toEqual([
     `${planBaseUrl()}/models`,
     `${planBaseUrl()}/billing/budget`,
+    `${planBaseUrl()}/billing/subscription`,
   ]);
+  expect(readQuota()?.planName).toBe("EDU");
   for (const request of seen) {
     expect(request.headers.get("authorization")).toBe("Bearer vibe-key-1234567890");
     expect(request.headers.get("x-external-organization-id")).toBeNull();
     expect(request.headers.get("x-external-workspace-id")).toBeNull();
   }
+  expect(planHeaders()).toEqual({});
   expect(readQuota()).toMatchObject({ usedPercent: 12.5, budget: 150, payg: false });
+});
+
+test("API-key login rejects a key with no Vibe budget and keeps the old tenant", async () => {
+  writeFileSync(
+    process.env.MISTRAL_VIBE_TENANT!,
+    JSON.stringify({ organizationId: "org-old", workspaceId: "ws-old" }),
+  );
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/models")) return json({ object: "list", data: [] });
+    if (url.includes("/billing/budget")) {
+      return json({ api_budget: { usage_percentage: 100, initial_budget: 15 } });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  await expect(
+    loginPlan(
+      {
+        onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "studio-key-123"),
+      },
+      "api_key",
+    ),
+  ).rejects.toThrow("no confirmed Vibe budget");
+  expect(planHeaders()).toEqual({
+    "x-external-organization-id": "org-old",
+    "x-external-workspace-id": "ws-old",
+  });
 });
 
 test("an API key is long-lived and never calls the refresh endpoint", async () => {
@@ -270,7 +787,7 @@ test("an empty API key is rejected before any request", async () => {
   expect(calls).toBe(0);
 });
 
-test("risk acknowledgement gates both methods before any network or browser action", async () => {
+test("risk acknowledgement gates every login method before any network or browser action", async () => {
   let calls = 0;
   let auth = 0;
   let device = 0;
@@ -317,7 +834,7 @@ test("workspace choice honors the CLI's own env override", async () => {
     ],
   }) as unknown as typeof fetch;
 
-  const credentials = await loginPlan({ onPrompt: async () => "yes" });
+  const credentials = await loginPlan({ onPrompt: async () => "yes" }, "device_code");
 
   expect(credentials.tenant).toEqual({ organizationId: "org-2", workspaceId: "ws-2" });
 });
@@ -354,14 +871,113 @@ test("refresh sends the refresh grant and adopts the rotated id token", async ()
   expect(after.subject).toBeUndefined();
 });
 
-test("refresh without a credential tenant discovers one", async () => {
-  globalThis.fetch = scriptFetch({
-    tokens: () => ({ id_token: idToken("sub-1", 2_000_100_000), token_type: "Bearer" }),
+test("refresh without a credential tenant discovers one before spending the refresh token", async () => {
+  const access = idToken("sub-1", 1_000_000_000);
+  let tokenCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/users/me/workspaces")) {
+      expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${access}`);
+      return json({ workspaces: [{ id: "ws-1", organization_id: "org-1" }] });
+    }
+    if (url === "https://auth.mistral.ai/token") {
+      tokenCalls += 1;
+      return json({
+        id_token: idToken("sub-1", 2_000_100_000),
+        refresh_token: "refresh-2",
+        token_type: "Bearer",
+      });
+    }
+    if (url.endsWith("/.well-known/openid-configuration")) {
+      return json({
+        device_authorization_endpoint: "https://auth.mistral.ai/device",
+        token_endpoint: "https://auth.mistral.ai/token",
+      });
+    }
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1 } });
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  const after = await refreshPlan({ access, refresh: "refresh-1", expires: 1 });
+
+  expect(tokenCalls).toBe(1);
+  expect(after.tenant).toEqual({ organizationId: "org-1", workspaceId: "ws-1" });
+});
+
+test("refresh without a tenant fails before spending the refresh token", async () => {
+  let tokenCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes("/users/me/workspaces")) return json({ detail: "Unauthorized" }, 401);
+    if (url === "https://auth.mistral.ai/token") tokenCalls += 1;
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  await expect(
+    refreshPlan({ access: "expired", refresh: "refresh-1", expires: 1 }),
+  ).rejects.toThrow("the refresh token was not used");
+  expect(tokenCalls).toBe(0);
+});
+
+test("refresh uses a cached tenant before spending the refresh token", async () => {
+  writeFileSync(
+    process.env.MISTRAL_VIBE_TENANT!,
+    JSON.stringify({ organizationId: "org-cache", workspaceId: "ws-cache" }),
+  );
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/.well-known/openid-configuration")) {
+      return json({
+        device_authorization_endpoint: "https://auth.mistral.ai/device",
+        token_endpoint: "https://auth.mistral.ai/token",
+      });
+    }
+    if (url === "https://auth.mistral.ai/token") {
+      return json({
+        id_token: idToken("sub-1", 2_000_100_000),
+        refresh_token: "refresh-2",
+        token_type: "Bearer",
+      });
+    }
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1 } });
+    throw new Error(`discovery should not run: ${url}`);
   }) as unknown as typeof fetch;
 
   const after = await refreshPlan({ access: "old", refresh: "refresh-1", expires: 1 });
 
-  expect(after.tenant).toEqual({ organizationId: "org-1", workspaceId: "ws-1" });
+  expect(after.refresh).toBe("refresh-2");
+  expect(after.tenant).toEqual({ organizationId: "org-cache", workspaceId: "ws-cache" });
+});
+
+test("refresh reads the quota before spending the single-use refresh token", async () => {
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1 } });
+    if (url.endsWith("/.well-known/openid-configuration")) {
+      return json({
+        device_authorization_endpoint: "https://auth.mistral.ai/device",
+        token_endpoint: "https://auth.mistral.ai/token",
+      });
+    }
+    if (url === "https://auth.mistral.ai/token") {
+      return json({ id_token: idToken("sub-1", 2_000_100_000), refresh_token: "refresh-2", token_type: "Bearer" });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  await refreshPlan({
+    access: "old",
+    refresh: "refresh-1",
+    expires: 1,
+    tenant: { organizationId: "org-1", workspaceId: "ws-1" },
+  });
+
+  const budget = calls.findIndex((url) => url.includes("/billing/budget"));
+  const token = calls.findIndex((url) => url === "https://auth.mistral.ai/token");
+  expect(budget).toBeGreaterThanOrEqual(0);
+  expect(token).toBeGreaterThan(budget);
 });
 
 test("refresh survives OMP's refresh context in the fetch slot", async () => {
@@ -536,6 +1152,85 @@ test("the provider resolves tenant headers per request", () => {
   expect(headers["x-affinity"]).toMatch(/^[0-9a-f-]{36}$/);
 });
 
+test("the provider heals tenant headers from the credential when the cache is gone", () => {
+  rmSync(process.env.MISTRAL_VIBE_TENANT!, { force: true });
+  const provider = createPlanProvider();
+  const access = idToken("sub-1", 2_000_000_000);
+
+  expect(
+    provider.oauth.getApiKey?.({
+      access,
+      refresh: "refresh-1",
+      expires: 2_000_000_000_000,
+      tenant: { organizationId: "org-credential", workspaceId: "ws-credential" },
+    }),
+  ).toBe(access);
+  expect(provider.headers()).toMatchObject({
+    "x-external-organization-id": "org-credential",
+    "x-external-workspace-id": "ws-credential",
+  });
+});
+
+test("the plan name reaches status, quota and the status row", async () => {
+  writeFileSync(process.env.MISTRAL_VIBE_QUOTA!, JSON.stringify({
+    usedPercent: 28.92,
+    budget: 150,
+    currency: "USD",
+    resetAt: "2027-01-01T00:00:00Z",
+    payg: false,
+    fetchedAt: Date.now(),
+    planName: "EDU",
+  }));
+  const registered: Record<string, { handler: (args: string, ctx: unknown) => Promise<string> }> = {};
+  const plugin = (await import("../extensions/index.js")).default;
+  plugin({
+    registerProvider: () => {},
+    on: () => {},
+    registerCommand: (name: string, def: { handler: (a: string, c: unknown) => Promise<string> }) => {
+      registered[name] = def;
+    },
+  } as never);
+  const run = (args: string, ctx: unknown) => registered["mistral-vibe"].handler(args, ctx);
+
+  const plain = { hasUI: false, ui: {} };
+  expect(await run("status", plain)).toContain("Student");
+  expect(await run("quota", plain)).toContain("Student · $43.38/$150.00");
+  expect(await run("status", plain)).toContain("Subscription");
+
+  const painted: string[] = [];
+  const host = {
+    hasUI: true,
+    ui: {
+      setStatus: (_key: string, text: string | undefined) => painted.push(text ?? "(cleared)"),
+      notify: () => {},
+    },
+    getContextUsage: () => ({ tokens: 12_345, contextWindow: 200_000 }),
+    model: { contextWindow: 200_000 },
+  };
+
+  await run("display text", host);
+  expect(painted.at(-1)).toContain("Mistral Vibe (Student): ");
+  expect(painted.at(-1)).not.toContain("ctx ");
+
+  await run("display ctx on", host);
+  await run("display text", host);
+  expect(painted.at(-1)).toContain("· ctx 12.3k/200k");
+
+  await run("display bar", host);
+  expect(painted.at(-1)).toContain("Mistral Vibe (Student): ");
+  expect(painted.at(-1)).toContain("· ctx 12.3k/200k");
+
+  expect(await run("display ctx", host)).toContain("Context line is on");
+
+  await run("display off", host);
+  expect(painted.at(-1)).toBe("(cleared)");
+  expect(await run("display ctx on", host)).toContain("The row is off");
+
+  const report = await run("display", host);
+  expect(report).toContain("Status display: off");
+  expect(report).toContain("context on");
+});
+
 test("the session status shows the cached seat meter", async () => {
   writeFileSync(process.env.MISTRAL_VIBE_QUOTA!, JSON.stringify({
     usedPercent: 9.05,
@@ -584,11 +1279,30 @@ test("login falls back to onAuth when the host has no device-code callback", asy
       token_type: "Bearer",
     }),
   }) as unknown as typeof fetch;
-  await loginPlan({ onPrompt: async () => " YES ", onAuth: (info) => auth.push(info) });
+  await loginPlan(
+    { onPrompt: async () => " YES ", onAuth: (info) => auth.push(info) },
+    "device_code",
+  );
   expect(auth[0]).toEqual({
     url: "https://auth.mistral.ai/device/verify",
     instructions: "Enter code: ABCD-1234",
   });
+});
+
+test("an unwritable quota cache does not hide the live meters", async () => {
+  const previous = process.env.MISTRAL_VIBE_QUOTA;
+  process.env.MISTRAL_VIBE_QUOTA = join(cacheDir, "missing", "quota.json");
+  globalThis.fetch = (async () =>
+    json({
+      vibe_budget: { usage_percentage: 4, initial_budget: 100, currency: "USD" },
+    })) as unknown as typeof fetch;
+  try {
+    const quota = await refreshQuota("key", undefined);
+    expect(quota?.usedPercent).toBe(4);
+    expect(quota?.budget).toBe(100);
+  } finally {
+    process.env.MISTRAL_VIBE_QUOTA = previous;
+  }
 });
 
 test("the display verb persists the chosen mode", async () => {
@@ -638,6 +1352,40 @@ test("mini bar shows a battery cell and compact money", async () => {
     clearTimer: () => {},
   });
   expect(status).toBe("● 🦊 Mistral Vibe: ▁ 9% $14/$150");
+});
+
+test("the icon can be hidden without leaving a double space", async () => {
+  writeFileSync(process.env.MISTRAL_VIBE_QUOTA!, JSON.stringify({
+    usedPercent: 9.05,
+    budget: 150,
+    currency: "USD",
+    resetAt: "2027-01-01T00:00:00Z",
+    payg: false,
+    fetchedAt: Date.now(),
+  }));
+  writeFileSync(process.env.MISTRAL_VIBE_UI!, JSON.stringify({ mode: "bar" }));
+  process.env.MISTRAL_VIBE_BAR = "mini";
+  process.env.MISTRAL_VIBE_ICON = "-";
+  const hooks: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+  let status: string | undefined;
+  const plugin = (await import("../extensions/index.js")).default;
+  plugin({
+    registerProvider: () => {},
+    on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      hooks[name] = handler;
+    },
+    registerCommand: () => {},
+    getThinkingLevel: () => "high",
+  } as never);
+  await hooks.session_start({}, {
+    hasUI: true,
+    ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } },
+    setInterval: () => 1,
+    clearTimer: () => {},
+  });
+  delete process.env.MISTRAL_VIBE_ICON;
+
+  expect(status).toBe("● Mistral Vibe: ▁ 9% $14/$150");
 });
 
 test("battery fills from the bottom on the status track", async () => {
@@ -946,7 +1694,7 @@ test("pricing is the real list price, and only the free tier is zero", () => {
   expect(PLAN_MODEL_COUNT).toBe(6);
   const provider = createPlanProvider();
   const byId = new Map(provider.models.map((model) => [model.id, model]));
-  expect(provider.oauth.name).toBe(LOGIN_METHOD_NAMES.browser);
+  expect(provider.oauth.name).toBe("Mistral Vibe");
   expect(provider.oauth.getApiKey({ access: "key", refresh: "", expires: 1 })).toBe("key");
   expect(byId.get("mistral-large-4-0")?.cost).toEqual({
     input: 0.7,
@@ -980,48 +1728,210 @@ test("pricing is the real list price, and only the free tier is zero", () => {
   }
 });
 
-test("the API-key login is a second OAuth row stored in the model provider", () => {
-  const alias = createPlanApiKeyProvider();
-  expect(PLAN_API_KEY_PROVIDER_ID).toBe("mistral-vibe-api-key");
-  expect(alias.oauth.name).toBe(LOGIN_METHOD_NAMES.apiKey);
-  expect(alias.oauth.storeCredentialsAs).toBe("mistral-vibe");
-  expect(alias.oauth.name).toContain(LOGIN_TEXT.apiKey);
+test("the proxy catalogue mirrors the extension catalogue", () => {
+  const models = createPlanProvider().models;
+  expect(PROXY_CATALOG).toHaveLength(models.length);
+  for (const proxy of PROXY_CATALOG) {
+    const extension = models.find((model) => model.id === proxy.id)!;
+    expect(extension).toBeDefined();
+    expect(proxy.name).toBe(extension.name);
+    expect(proxy.contextWindow).toBe(extension.contextWindow);
+    expect(proxy.vision).toBe(extension.input.includes("image"));
+    expect(proxy.reasoning.filter((level) => level !== "none")).toEqual(
+      extension.thinking?.efforts,
+    );
+    expect(effectiveMaxOutput(proxy)).toBe(extension.maxTokens);
+    expect(proxy.pricing).toEqual({
+      input: extension.cost.input,
+      output: extension.cost.output,
+      cache_read: extension.cost.cacheRead,
+      cache_write: extension.cost.cacheWrite,
+    });
+  }
 });
 
-test("the two OAuth ids share one nested /login group", () => {
-  installLoginGroup();
-  const browser = { id: PLAN_PROVIDER_ID, name: LOGIN_METHOD_NAMES.browser };
-  const key = { id: PLAN_API_KEY_PROVIDER_ID, name: LOGIN_METHOD_NAMES.apiKey };
-  const other = { id: "openai-codex", name: "OpenAI" };
+test("the risk gate is its own prompt, then the method menu, browser first", async () => {
+  globalThis.fetch = consoleFetch([]);
+  const prompts: string[] = [];
 
-  expect(browser.loginGroup).toEqual({
-    title: "Mistral Vibe",
-    label: "Mistral Vibe (Launch browser or API key)",
-    order: 1,
+  const key = await loginPlan({
+    onPrompt: async (prompt) => {
+      prompts.push(prompt.message);
+      return prompt.riskAcknowledgement ? "yes" : "";
+    },
+    onAuth: () => {},
   });
-  expect(key.loginGroup).toMatchObject({ title: "Mistral Vibe", order: 2 });
-  expect(other.loginGroup).toBeUndefined();
-  expect(browser.name).toBe(LOGIN_GROUP_LABELS.browser);
-  expect(key.name).toBe(LOGIN_GROUP_LABELS.apiKey);
-  expect(LOGIN_METHOD_NAMES.browser).toContain("at your own risk");
-  expect(LOGIN_METHOD_NAMES.apiKey).toContain("at your own risk");
-  expect(LOGIN_GROUP_LABELS.browser).toContain("at your own risk");
-  expect(LOGIN_GROUP_LABELS.apiKey).toContain("at your own risk");
-  expect(other.name).toBe("OpenAI");
-  expect(Object.keys(browser)).toEqual(["id", "name"]);
+
+  expect(key).toBe("https://console.mistral.ai-key");
+  expect(prompts).toHaveLength(3);
+  expect(prompts[0]).toContain("use at your own risk");
+  expect(prompts[0]).toContain("Type \"yes\" to accept the risk");
+  const menu = prompts[1]!;
+  expect(menu).toContain(LOGIN_TEXT.methodTitle);
+  const lines = menu.split("\n");
+  expect(lines.filter((line) => /^─+$/.test(line))).toHaveLength(2);
+  expect(lines[0]).toMatch(/^─+$/);
+  const browser = menu.indexOf(LOGIN_TEXT.browser);
+  const api = menu.indexOf(LOGIN_TEXT.apiKey);
+  const device = menu.indexOf(LOGIN_TEXT.deviceCode);
+  expect(browser).toBeGreaterThan(-1);
+  expect(browser).toBeLessThan(api);
+  expect(api).toBeLessThan(device);
+  expect(menu).toContain("(recommended)");
+  expect(prompts[2]!).toContain(LOGIN_TEXT.targetTitle);
 });
 
-test("the plugin registers both login rows", async () => {
-  const providers: Array<{ id: string; config: { oauth?: { storeCredentialsAs?: string } } }> = [];
+test("method 2 runs the API-key login and method 3 the device grant", async () => {
+  let calls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    calls += 1;
+    const url = String(input);
+    if (url.endsWith("/models")) return json({ object: "list", data: [] });
+    if (url.includes("/billing/budget")) {
+      return json({ vibe_budget: { usage_percentage: 5, initial_budget: 150 } });
+    }
+    if (url.includes("/billing/subscription")) return json({ plan_name: "pro" });
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+  const answers = ["yes", "2", "pasted-key-123456"];
+  await expect(
+    loginPlan({ onPrompt: async () => answers.shift()!, onAuth: () => {} }),
+  ).resolves.toBe("pasted-key-123456");
+  expect(calls).toBe(3);
+
+  const token = idToken("sub-1", 2_000_000_000);
+  globalThis.fetch = scriptFetch({
+    tokens: () => ({ id_token: token, refresh_token: "refresh-1", expires_in: 3_600, token_type: "Bearer" }),
+  }) as unknown as typeof fetch;
+  const deviceAnswers = ["yes", "3"];
+  const credentials = await loginPlan({
+    onPrompt: async () => deviceAnswers.shift()!,
+    onDeviceCode: () => {},
+    onAuth: () => {},
+  });
+  expect(typeof credentials).toBe("object");
+  expect((credentials as PlanCredentials).access).toBe(token);
+});
+
+test("a host that refuses the method prompt gets the browser flow", async () => {
+  globalThis.fetch = consoleFetch([]);
+  const key = await loginPlan({
+    onPrompt: async (prompt) => {
+      if (prompt.riskAcknowledgement) return "yes";
+      throw new Error("Provider 'mistral-vibe' requires interactive prompts which are not supported in RPC mode.");
+    },
+    onAuth: () => {},
+  });
+  expect(key).toBe("https://console.mistral.ai-key");
+});
+
+test("a cancelled prompt stops the sign-in instead of picking a flow", async () => {
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    throw new Error("network must not be reached");
+  }) as unknown as typeof fetch;
+
+  // Cancel at the gate: no method was chosen, so nothing falls back.
+  await expect(
+    loginPlan({
+      onPrompt: async () => {
+        throw new Error("Login cancelled");
+      },
+      onAuth: () => {},
+    }),
+  ).rejects.toThrow("Login cancelled");
+
+  // Cancel at the target prompt after choosing the browser.
+  await expect(
+    loginPlan({
+      onPrompt: async (prompt) => {
+        if (prompt.riskAcknowledgement) return "yes";
+        if (prompt.message.startsWith(LOGIN_TEXT.methodTitle)) return "1";
+        throw new Error("Login cancelled: stdin closed");
+      },
+      onAuth: () => {},
+    }),
+  ).rejects.toThrow("Login cancelled: stdin closed");
+  expect(calls).toBe(0);
+});
+
+test("a mistyped answer is not echoed back", async () => {
+  const secret = "sk-live-SECRET-abc123";
+  const error = await loginPlan({
+    onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : secret),
+    onAuth: () => {},
+  }).catch((caught: Error) => caught);
+
+  expect((error as Error).message).toBe(
+    "Sign-in method is not 1 (browser), 2 (API key) or 3 (device code)",
+  );
+  expect((error as Error).message).not.toContain(secret);
+});
+
+test("the method prompt accepts the documented env spellings", async () => {
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/models")) return json({ object: "list", data: [] });
+    if (url.includes("/billing/budget")) {
+      return json({ vibe_budget: { usage_percentage: 5, initial_budget: 150 } });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+  const answers = ["yes", "api_key", "spelled-key-123456"];
+  await expect(
+    loginPlan({ onPrompt: async () => answers.shift()!, onAuth: () => {} }),
+  ).resolves.toBe("spelled-key-123456");
+
+  const token = idToken("sub-1", 2_000_000_000);
+  globalThis.fetch = scriptFetch({
+    tokens: () => ({ id_token: token, refresh_token: "refresh-1", expires_in: 3_600, token_type: "Bearer" }),
+  }) as unknown as typeof fetch;
+  const deviceAnswers = ["yes", "device_code"];
+  const credentials = await loginPlan({
+    onPrompt: async () => deviceAnswers.shift()!,
+    onDeviceCode: () => {},
+    onAuth: () => {},
+  });
+  expect((credentials as PlanCredentials).access).toBe(token);
+});
+
+test("MISTRAL_VIBE_METHOD picks the method without a prompt and rejects junk", async () => {
+  process.env.MISTRAL_VIBE_METHOD = "device_code";
+  const token = idToken("sub-1", 2_000_000_000);
+  globalThis.fetch = scriptFetch({
+    tokens: () => ({ id_token: token, refresh_token: "refresh-1", expires_in: 3_600, token_type: "Bearer" }),
+  }) as unknown as typeof fetch;
+  const asks: string[] = [];
+  const credentials = await loginPlan({
+    onPrompt: async (prompt) => {
+      asks.push(prompt.riskAcknowledgement ? "risk" : prompt.message);
+      return "yes";
+    },
+    onDeviceCode: () => {},
+    onAuth: () => {},
+  });
+  expect((credentials as PlanCredentials).access).toBe(token);
+  expect(asks).toEqual(["risk"]);
+
+  process.env.MISTRAL_VIBE_METHOD = "bogus";
+  await expect(
+    loginPlan({ onPrompt: async () => "yes", onAuth: () => {} }),
+  ).rejects.toThrow("MISTRAL_VIBE_METHOD must be browser, api_key, or device_code");
+});
+
+test("the plugin registers one provider with one login entry", async () => {
+  const providers: Array<{ id: string; config: { oauth?: { name?: string; login?: unknown } } }> = [];
   const plugin = (await import("../extensions/index.js")).default;
   plugin({
-    registerProvider: (id: string, config: { oauth?: { storeCredentialsAs?: string } }) =>
+    registerProvider: (id: string, config: { oauth?: { name?: string; login?: unknown } }) =>
       providers.push({ id, config }),
     on: () => {},
     registerCommand: () => {},
     getThinkingLevel: () => "high",
   } as never);
 
-  expect(providers.map((entry) => entry.id)).toEqual(["mistral-vibe", "mistral-vibe-api-key"]);
-  expect(providers[1].config.oauth?.storeCredentialsAs).toBe("mistral-vibe");
+  expect(providers.map((entry) => entry.id)).toEqual(["mistral-vibe"]);
+  expect(providers[0].config.oauth?.name).toBe("Mistral Vibe");
+  expect(typeof providers[0].config.oauth?.login).toBe("function");
 });

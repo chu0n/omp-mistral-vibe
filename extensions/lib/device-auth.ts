@@ -1,7 +1,7 @@
 /**
  * Vibe plan (OIDC) sign-in through the device grant.
  *
- * The browser grant Vibe 3.2.0 implements is rejected by the authorization
+ * The browser grant Vibe 3.2.1 implements is rejected by the authorization
  * server (`invalid_client` after sign-in), but the same public client works on
  * the device endpoint: the user approves a short code and this exchanges it for
  * OIDC tokens. The caller keeps the tokens, so nothing here needs Vibe
@@ -127,7 +127,7 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
   const settings = oidcSettings();
   try {
     const meta = await oidcEndpoints(settings.issuer, doFetch, options.signal);
-    const started = await postForm(doFetch, meta.deviceEndpoint, {
+    const { payload: started } = await postFormRetry(doFetch, meta.deviceEndpoint, {
       client_id: settings.clientId,
       scope: settings.scope,
       audience: settings.audience,
@@ -157,8 +157,12 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
     let intervalMs = Math.max(1_000, intervalSeconds * 1_000);
     while (Date.now() < deadline) {
       if (options.signal?.aborted) return { status: "failed", detail: "sign-in cancelled" };
-      await delay(intervalMs);
-      const poll = await postForm(doFetch, meta.tokenEndpoint, {
+      try {
+        await delay(intervalMs, undefined, { signal: options.signal });
+      } catch {
+        return { status: "failed", detail: "sign-in cancelled" };
+      }
+      const { payload: poll } = await postFormRetry(doFetch, meta.tokenEndpoint, {
         grant_type: "urn:ietf:params:oauth:grant-type:device_code",
         device_code: deviceCode,
         client_id: settings.clientId,
@@ -186,7 +190,7 @@ async function postForm(
   url: string,
   fields: Record<string, string>,
   signal?: AbortSignal,
-): Promise<Record<string, unknown>> {
+): Promise<{ response: Response; payload: Record<string, unknown> }> {
   const response = await doFetch(url, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -194,7 +198,35 @@ async function postForm(
     signal: boundedSignal(signal),
   });
   const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  return payload;
+  return { response, payload };
+}
+
+/**
+ * A 5xx or a dropped socket means the request never completed: retry it instead
+ * of discarding an approval the account holder already gave.
+ */
+async function postFormRetry(
+  doFetch: typeof fetch,
+  url: string,
+  fields: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<{ response: Response | undefined; payload: Record<string, unknown> }> {
+  let last: { response: Response | undefined; payload: Record<string, unknown> } | undefined;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (signal?.aborted) throw new Error("device sign-in cancelled");
+    try {
+      last = await postForm(doFetch, url, fields, signal);
+      if (last.response.status < 500 && last.response.status !== 429) return last;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      lastError = error;
+    }
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** attempt));
+  }
+  // A dead socket is not an HTTP answer: surface the real failure.
+  if (!last) throw lastError instanceof Error ? lastError : new Error("device endpoint unreachable");
+  return last;
 }
 
 function readTokens(
