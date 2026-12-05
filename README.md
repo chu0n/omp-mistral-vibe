@@ -92,7 +92,7 @@ omp plugin list
 omp plugin doctor
 ```
 
-`omp plugin list` shows `omp-mistral-vibe@0.1.0`. `omp plugin doctor` lists the plugin and a summary with zero errors. Start a new OMP session after installing. From a checkout, `omp plugin link .` in the repository does the same job.
+`omp plugin list` shows `omp-mistral-vibe@<version>`. `omp plugin doctor` lists the plugin and a summary with zero errors. Start a new OMP session after installing. From a checkout, `omp plugin link .` in the repository does the same job.
 
 ### 2. Sign in
 
