@@ -1,90 +1,55 @@
-# omp-mistral-vibe
+<p align="center">
+  <img src="https://raw.githubusercontent.com/chu0n/omp-mistral-vibe/main/assets/banner.svg" alt="omp-mistral-vibe — Mistral Vibe as a native Oh My Pi provider" width="100%">
+</p>
 
-Mistral Vibe as a native Oh My Pi (OMP) provider: the seat's six models, OMP's own login and sessions, and no side process.
+<h1 align="center">omp-mistral-vibe</h1>
 
-Install from the registry, then sign in inside OMP:
+<p align="center">
+  <em>The Vibe seat's six models inside Oh My Pi. Native provider, no side process.</em>
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/omp-mistral-vibe"><img alt="npm" src="https://img.shields.io/npm/v/omp-mistral-vibe?style=flat-square&color=111111&label=npm"></a>
+  <a href="https://github.com/chu0n/omp-mistral-vibe/actions/workflows/release.yml"><img alt="release" src="https://img.shields.io/github/actions/workflow/status/chu0n/omp-mistral-vibe/release.yml?style=flat-square&color=111111&label=release"></a>
+  <img alt="OMP" src="https://img.shields.io/badge/OMP-19.4.4-111111?style=flat-square">
+  <img alt="tests" src="https://img.shields.io/badge/tests-179%20passing-111111?style=flat-square">
+  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-111111?style=flat-square"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> &middot;
+  <a href="#quick-start">Quick start</a> &middot;
+  <a href="#commands">Commands</a> &middot;
+  <a href="#status-bar">Status bar</a> &middot;
+  <a href="#models">Models</a> &middot;
+  <a href="#configuration">Configuration</a> &middot;
+  <a href="#optional-proxy">Proxy</a> &middot;
+  <a href="#privacy-and-security">Security</a> &middot;
+  <a href="#documentation">Docs</a> &middot;
+  <a href="#development">Development</a>
+</p>
+
+---
+
+## Install
 
 ```sh
 omp plugin install omp-mistral-vibe
 ```
 
-Working on the source instead:
+Then, inside a new OMP session:
 
-```sh
-git clone <repository-url> omp-mistral-vibe
-cd omp-mistral-vibe
-omp plugin link .
+```text
+/login   →   Mistral Vibe   →   yes (risk gate)   →   1 (launch browser)
 ```
 
-Start a new OMP session, run `/login`, and choose **Mistral Vibe**. At the single prompt, type **yes** (or **1**) to accept the risk and start **Launch browser**. The browser approves the official Mistral Vibe sign-in and the console mints a long-lived API key tied to the plan's Vibe quota. Then:
+That is the whole setup: the browser approves Mistral's official sign-in, the console mints a long-lived Vibe API key, and every OMP turn afterwards reaches the plan's Vibe seat. Working on the source instead? `git clone https://github.com/chu0n/omp-mistral-vibe` and run `omp plugin link .` in the checkout.
 
-```sh
-omp -p 'reply ok' --model mistral-vibe/mistral-large-4-0
-```
-
-The full procedure, including all three sign-in methods and the risk gate, is in [docs/getting-started.md](docs/getting-started.md).
-
-## Status and scope
-
-Version 0.1.x. The provider is tested against OMP `19.4.4`; `19.4.1` and `19.4.2` share the extension surface it uses. Typed thinking parts require OMP `18.14.0` or newer, and older releases are unsupported.
-
-The repository contains two runnable packages and one evidence tool:
-
-- `extensions/`: the OMP provider, its one login entry, the request hook, the status meter, and the `/mistral-vibe` command.
-- `proxy/`: an optional standalone server for clients that are not OMP.
-- `scripts/capture-proxy.ts`: the evidence tool behind the protocol and billing observations.
-
-Scope is one account holder using their own Vibe plan. The extension's model catalogue is static; embeddings, OCR, audio, files, and batches are not implemented. The provider does not bypass billing, share credentials, or replace OMP's session, plugin, or skill systems.
-
-## Why it exists
-
-A Vibe plan carries two separate budgets: the Vibe seat (included plan usage) and the account's API allowance (API credit). The same Vibe credential can authenticate a chat request and still be billed to either one. The request shape decides which.
-
-| Request carries | Result | Meter |
-|---|---|---|
-| An OIDC id token alone | `401 Invalid API Key` | None |
-| The id token and both tenant headers | Accepted until the API allowance is spent, then `402` | API allowance |
-| The id token, both tenant headers, and the Vibe client shape | `200` while the seat has budget | Vibe seat |
-
-The Vibe client shape is the CLI's `user-agent` (`mistral-client-python/Mistral-Vibe/<version>`), one `x-affinity` UUID per process, and a `metadata` block with `client_name: "vibe_client"` and `call_source`. The tenant headers are `x-external-organization-id` and `x-external-workspace-id`. All of them are load-bearing. A non-empty `metadata.call_source` is the field that routes the turn to the Vibe seat; `vibe_code` is the value the CLI sends.
-
-A Vibe API key is a second valid bearer. Alone it is an API client; with the same client shape it reaches the seat, which is why the key sign-in path exists.
-
-A live control on 4 December 2026, on an account whose API allowance was already at 100%, returned `402` for the same request without `metadata.call_source` and `200` with it. The seat meter moved; the API meter stayed at 100%.
-
-Mistral's published policy still assigns third-party harness usage to the API allowance; its notice of 24 November 2026 announced that rule, effective 1 December 2026. The control above measured seat attribution on one account after that date. The two are not reconciled: treat seat billing as measured behavior, not a guarantee. The provider prints both meters so a change becomes visible on the next turn.
-
-The request-shape approach is not new. Public projects including `dumbzombies/vibe2api`, `Classic298/mistral-gateway`, `Beiyu114514/mistral2api`, `teppyboy/miserable-proxy`, and `int3rrobang/smol-omp-vibe-acp` have proxied the same seat. This repository's part is an OMP-native provider that resolves the tenant before spending a single-use refresh token, plus the proxy and the evidence tooling.
-
-## Features
-
-- A native provider with no child process, no bundled Python, no local socket, and no keyring slot.
-- Three sign-in methods behind one **Mistral Vibe** entry: the official browser sign-in (recommended), a pasted Vibe API key, and an experimental OIDC device grant. All pass the same risk gate.
-- Browser sign-in uses PKCE against `MISTRAL_VIBE_CONSOLE` (default `console.mistral.ai`), validates the returned URLs, polls with retry and backoff, and stores the minted long-lived API key.
-- API-key login validated against `GET /v1/models` and the budget endpoint; a key without a Vibe budget is refused.
-- Experimental device-grant login with tenant discovery, single-use refresh rotation, and tenant resolution before the token POST.
-- A seat meter in the status bar, refreshed at session start, after every turn, and every ten minutes.
-- Six models with Mistral list prices, per-model context windows, and per-model reasoning levels.
-- Reasoning clamping, so a level the picker offers is always one the model accepts.
-- Typed thinking parts rendered through OMP's `mistralReasoningContentParts` compat flag.
-- Optional strict privacy that drops the machine fingerprint and keeps the billing block.
-- A standalone proxy that speaks OpenAI Chat Completions, legacy OpenAI completions, OpenAI Responses, and Anthropic Messages.
-
-## Requirements
-
-| Requirement | Detail |
-|---|---|
-| OMP `19.4.4` | Tested release. `19.4.1` and `19.4.2` share the extension surface. `18.14.0` or newer is required for typed thinking parts. |
-| A Mistral account with an active Vibe plan, or a Vibe API key | A key is generated from Code › Vibe CLI; it must expose a Vibe budget. |
-| Bun | Runs the test suite and the capture proxy. OMP loads the TypeScript extension itself. |
-| Node.js `20.10` or newer | Only for the optional standalone proxy. |
-| Network access to `https://api.mistral.ai`, the browser console origin (`https://console.mistral.ai` by default), and `https://auth.mistral.ai` | Chat, catalogue, meters, browser sign-in, and the optional device-grant fallback. |
-
-There are no runtime dependencies and no build step.
+Needs OMP `19.4.4` (or `18.14.0` and newer for typed thinking parts), a Mistral account with an active Vibe plan or a Vibe API key, and nothing else. No runtime dependencies, no build step.
 
 ## Quick start
 
-### 1. Install
+### 1. Install and confirm
 
 ```sh
 omp plugin install omp-mistral-vibe
@@ -92,31 +57,21 @@ omp plugin list
 omp plugin doctor
 ```
 
-`omp plugin list` shows `omp-mistral-vibe@<version>`. `omp plugin doctor` lists the plugin and a summary with zero errors. Start a new OMP session after installing. From a checkout, `omp plugin link .` in the repository does the same job.
+`omp plugin list` shows `omp-mistral-vibe@<version>`. `omp plugin doctor` lists the plugin and a summary with zero errors. Start a new OMP session afterwards.
 
 ### 2. Sign in
 
-Inside OMP:
+`/login` shows one **Mistral Vibe** row. The first prompt is the account-risk gate; the second is the method menu.
 
-```text
-/login
-```
+| Answer | Method | What it does |
+|---|---|---|
+| **1** | Launch browser (recommended) | Mistral's official console sign-in: PKCE in the browser, then an exchange for a long-lived Vibe API key. No refresh token. |
+| **2** | Use an API key | Accepts a Vibe key you created yourself. It must expose a Vibe budget. |
+| **3** | Device code (experimental) | OIDC device grant kept as a headless fallback. Undocumented for third-party clients; keeps a short-lived token pair. |
 
-Selecting **Mistral Vibe** asks for the account risk on the first prompt, then for the method. Type **yes** at the gate, then **1** for the browser, **2** for an API key, **3** for the device grant:
+The gate says what the seat is and what can happen to the account, and nothing is opened or sent until you type `yes`; a refusal stores no credential. Browser sign-in then asks where to sign in — **1. Mistral AI** for the public console, **2. Other** for a self-hosted origin — and validates the returned sign-in and poll URLs before using them. The minted key is checked for a `vibe_budget` before it is stored, so a normal Studio key is refused instead of billing API credits.
 
-| Method | What it does |
-|---|---|
-| **1. Launch browser (recommended)** | Runs Mistral's official console sign-in: PKCE in the browser, then an exchange for a long-lived Vibe API key. No refresh token. |
-| **2. Use an API key** | Accepts a Vibe key you already created. It must expose a Vibe budget. |
-| **3. Device code (experimental)** | OIDC device grant kept as a headless fallback. Mistral does not document this path for third-party clients, and it keeps a short-lived token pair. |
-
-The gate explains that the seat belongs to the official client, that another harness may be treated as unexpected traffic, and that the account can be limited, suspended, or closed. Nothing is opened and no request is sent until you type `yes`; a refusal stores no credential.
-
-The browser method then asks where to sign in, the same choice Vibe's own sub-screen offers: **1. Mistral AI** for the public console, or **2. Other** for a self-hosted origin. Enter keeps the configured origin; the answer is asked before any request or browser action. A host that cannot ask (OMP's RPC login refuses pre-approval prompts) keeps the configured origin instead of blocking.
-
-The browser flow opens the configured console origin (`console.mistral.ai` by default), waits for approval, and validates the returned sign-in and poll URLs before using them. It handles `410` expiry, `denied`, `429` with `Retry-After`, transient poll failures, and the workspace `9004` refusal. The minted key is checked for a `vibe_budget` before it is stored.
-
-Create a key manually at Code › Vibe CLI. The sign-in screen prints `https://chat.mistral.ai/code/extensions?focus=key`. The provider validates the key against `GET /v1/models`, then requires the budget endpoint to return a `vibe_budget`; a normal Studio key without one is refused because it would bill API credits.
+Create a key by hand at Code › Vibe CLI; the sign-in screen prints `https://chat.mistral.ai/code/extensions?focus=key`.
 
 From a terminal the same flow runs, and `MISTRAL_VIBE_METHOD` skips the method question:
 
@@ -130,8 +85,6 @@ Before sign-in, `omp models mistral-vibe` prints `No models matching "mistral-vi
 
 ### 3. First turn
 
-Pick a model in the picker, or run:
-
 ```sh
 omp -p 'reply ok' --model mistral-vibe/mistral-large-4-0
 ```
@@ -144,7 +97,7 @@ Check the wiring without printing the token:
 /mistral-vibe doctor
 ```
 
-```
+```text
 Endpoint <base URL>
 Credential present
 Billing HTTP 200 | Models HTTP 200
@@ -153,18 +106,63 @@ Session <session id prefix>
 
 A `520` is a Cloudflare outage at Mistral; `401` means the credential or tenant headers are missing; `402` means a request reached the API allowance and it is exhausted.
 
+Full procedure, including logout and uninstall: [docs/getting-started.md](docs/getting-started.md).
+
+## Why it exists
+
+A Vibe plan carries two separate budgets: the Vibe seat (included plan usage) and the account's API allowance (API credit). The same Vibe credential can authenticate a chat request and still be billed to either one. The request shape decides which.
+
+| Request carries | Result | Meter |
+|---|---|---|
+| An OIDC id token alone | `401 Invalid API Key` | None |
+| The id token and both tenant headers | Accepted until the API allowance is spent, then `402` | API allowance |
+| The id token, both tenant headers, and the Vibe client shape | `200` while the seat has budget | Vibe seat |
+
+The Vibe client shape is the CLI's `user-agent` (`mistral-client-python/Mistral-Vibe/<version>`), one `x-affinity` UUID per process, and a `metadata` block with `client_name: "vibe_client"` and `call_source`. The tenant headers are `x-external-organization-id` and `x-external-workspace-id`. All of them are load-bearing. A non-empty `metadata.call_source` is the field that routes the turn to the Vibe seat; `vibe_code` is the value the CLI sends. A Vibe API key is a second valid bearer: alone it is an API client, with the same client shape it reaches the seat, which is why the key sign-in path exists.
+
+A live control on 4 December 2026, on an account whose API allowance was already at 100%, returned `402` for the same request without `metadata.call_source` and `200` with it. The seat meter moved; the API meter stayed at 100%.
+
+Mistral's published policy still assigns third-party harness usage to the API allowance; its notice of 24 November 2026 announced that rule, effective 1 December 2026. The control above measured seat attribution on one account after that date. The two are not reconciled: treat seat billing as measured behavior, not a guarantee. The provider prints both meters so a change becomes visible on the next turn.
+
+The request-shape approach is not new. Public projects including `dumbzombies/vibe2api`, `Classic298/mistral-gateway`, `Beiyu114514/mistral2api`, `teppyboy/miserable-proxy`, and `int3rrobang/smol-omp-vibe-acp` have proxied the same seat. This repository's part is an OMP-native provider that resolves the tenant before spending a single-use refresh token, plus the proxy and the evidence tooling.
+
+## Features
+
+- A native provider with no child process, no bundled Python, no local socket, and no keyring slot.
+- Three sign-in methods behind one **Mistral Vibe** entry, all behind the same risk gate, each prompt drawn as its own framed panel.
+- Browser sign-in uses PKCE against `MISTRAL_VIBE_CONSOLE` (default `console.mistral.ai`), validates the returned URLs, polls with retry and backoff, and stores the minted long-lived API key.
+- API-key login validated against `GET /v1/models` and the budget endpoint; a key without a Vibe budget is refused.
+- Experimental device-grant login with tenant discovery, single-use refresh rotation, and tenant resolution before the token POST.
+- A seat meter in the status bar, refreshed at session start, after every turn, and every ten minutes, labelled with the plan name.
+- Six models with Mistral list prices, per-model context windows, and per-model reasoning levels.
+- Reasoning clamping, so a level the picker offers is always one the model accepts.
+- Typed thinking parts rendered through OMP's `mistralReasoningContentParts` compat flag.
+- Optional strict privacy that drops the machine fingerprint and keeps the billing block.
+- A standalone proxy that speaks OpenAI Chat Completions, legacy OpenAI completions, OpenAI Responses, and Anthropic Messages.
+
 ## Commands
 
 | Command | Output |
 |---|---|
-| `/mistral-vibe` or `/mistral-vibe status` | Provider, endpoint, seat meter, API-allowance guard, reset date, session prefix, metadata mode, thinking note. Paints the status bar. |
-| `/mistral-vibe quota` | The seat meter line, fetched live when possible, otherwise from cache. Paints the status bar. |
+| `/mistral-vibe` or `/mistral-vibe status` | Provider, endpoint, subscription, seat meter, API-allowance guard, reset date, session prefix, metadata mode, thinking note. Paints the status bar. |
+| `/mistral-vibe quota` | The plan name and the seat meter, fetched live when possible, otherwise from cache. Paints the status bar. |
 | `/mistral-vibe doctor` | Credential presence plus live probes of the billing and model endpoints. Never prints the token. |
-| `/mistral-vibe display` | The current status-bar form, the context setting, and a preview. |
+| `/mistral-vibe display` | The status-bar form, the context setting, the bar style, the icon state, and a preview. |
 | `/mistral-vibe display <mode>` | `mode` is `text`, `bar`, or `off`; switches or hides the status-bar form, saved to `~/.omp/mistral-vibe-ui.json`. |
-| `/mistral-vibe display ctx <state>` | `state` is `on` or `off`; shows or hides the `ctx tokens/window` suffix. Off by default. |
+| `/mistral-vibe display ctx <state>` | `state` is `on` or `off`; shows or hides the `ctx tokens/window` suffix. Works in text and bar mode. Off by default. |
 
 The full reference is in [docs/user-guide.md](docs/user-guide.md).
+
+## Status bar
+
+```text
+● 🦊 Mistral Vibe (Student): 28.92% ($43.38/$150.00) · ctx 12.3k/200k
+● 🦊 Mistral Vibe (Student): ██▉░░░░░░░ 28% · ctx 12.3k/200k
+```
+
+The label carries the plan name, read from `/billing/subscription` beside the budget and mapped the way Vibe maps codes (`FREE`, `EDU`, `INDIVIDUAL`, `TEAM`; an unmapped code shows nothing rather than a guess). The filled dot means the meters are under thirty minutes old; the hollow dot means they come from cache.
+
+`display text` and `display bar` switch the form, `display off` clears the row, and `display ctx on` appends the conversation's context fraction in either form. Bar mode collapses to one battery cell below eighty columns. `MISTRAL_VIBE_STATUS`, `MISTRAL_VIBE_CONTEXT`, `MISTRAL_VIBE_BAR`, and `MISTRAL_VIBE_ICON` pin the same switches from the environment.
 
 ## Models
 
@@ -183,6 +181,21 @@ The full reference is in [docs/user-guide.md](docs/user-guide.md).
 
 Prices are Mistral's public list rates for the same tokens on the API. The seat bills as a subscription, so these figures exist to keep OMP's spend display meaningful, not to predict an invoice. Full catalogue and update procedure: [docs/models.md](docs/models.md).
 
+## Configuration
+
+| Variable | Effect |
+|---|---|
+| `MISTRAL_VIBE_METHOD` | `browser`, `api_key`, or `device_code`; skips the method question. |
+| `MISTRAL_VIBE_CONSOLE` | Browser sign-in console origin; default `console.mistral.ai`. |
+| `MISTRAL_VIBE_BASE` | Replaces the API base for turns, meters, model and workspace discovery. Point it only at a trusted host. |
+| `MISTRAL_VIBE_PRIVACY` | `strict` drops `os`, `arch`, `os_version`, and `terminal_emulator` from the request metadata. |
+| `MISTRAL_VIBE_STATUS` | `text`, `bar`, or `off`; pins the status-bar form. |
+| `MISTRAL_VIBE_CONTEXT` | `on` or `off`; pins the context suffix. |
+| `MISTRAL_VIBE_BAR` | `full` or `mini`; pins the bar width behaviour. |
+| `MISTRAL_VIBE_ICON` | Any glyph for the status row; `-` hides it. |
+
+Configuration is read when the provider registers, so a change applies to the next OMP session. The standalone proxy mirrors the same API-base override through `--upstream`.
+
 ## Optional proxy
 
 OMP users need nothing beyond the extension. `proxy/` is independent and serves clients that are not OMP; it speaks OpenAI Chat Completions, legacy OpenAI completions, OpenAI Responses, and Anthropic Messages, and converts each dialect into the same Vibe-shaped upstream request.
@@ -195,9 +208,7 @@ node main.mjs serve
 
 The default bind is `127.0.0.1:8790`; use `http://127.0.0.1:8790/v1` as the client base URL. A client token is optional on loopback and required off loopback unless `--allow-anonymous` accepts the risk.
 
-The proxy's default `login` uses the same browser flow and stores the minted Vibe API key. `login --device-code` keeps the unsupported OIDC fallback. A static key can still be supplied through `--api-key`, `--api-key-file`, or `VIBE_API_KEY`. `serve` checks that a static key exposes a Vibe budget before opening the port and refuses it otherwise. Ambient `MISTRAL_API_KEY` is deliberately ignored.
-
-Configuration comes from flags and environment only; there is no implicit `.env` loading. From the repository root, `node --env-file=.env proxy/main.mjs serve` loads a file explicitly, and `.env.example` lists the supported placeholders.
+The proxy's default `login` uses the same browser flow and stores the minted Vibe API key. `login --device-code` keeps the unsupported OIDC fallback. A static key can still be supplied through `--api-key`, `--api-key-file`, or `VIBE_API_KEY`. `serve` checks that a static key exposes a Vibe budget before opening the port and refuses it otherwise. Ambient `MISTRAL_API_KEY` is deliberately ignored, and configuration comes from flags and environment only — from the repository root, `node --env-file=.env proxy/main.mjs serve` loads a file explicitly, and `.env.example` lists the supported placeholders.
 
 Setup, endpoints, and limits: [proxy/README.md](proxy/README.md). Internals: [docs/proxy-internals.md](docs/proxy-internals.md).
 
@@ -207,9 +218,21 @@ Credentials stay in OMP's credential store. The provider writes the tenant cache
 
 `MISTRAL_VIBE_PRIVACY=strict` removes `os`, `arch`, `os_version`, and `terminal_emulator` from the request metadata. It keeps the billing block and the tenant headers, because removing those would move the turn to the API allowance. Strict mode is a fingerprint control, not anonymity: the session id, the workspace, and the conversation still reach Mistral.
 
-`MISTRAL_VIBE_BASE` replaces the API base for turns, budget reads, model discovery, and workspace discovery; it is read when the provider registers. Point it only at a trusted host. `MISTRAL_VIBE_METHOD` (`browser`, `api_key`, or `device_code`) skips the method question for automation. Browser sign-in preselects `MISTRAL_VIBE_CONSOLE` when set, otherwise `console.mistral.ai`, and the sign-in prompt can keep it, switch to Mistral AI, or enter another origin; the optional device grant and refresh use the separate OIDC issuer override. The proxy applies the same API-base override through `--upstream`.
-
 The threat model, logging rules, proxy exposure model, and private reporting channel are in [SECURITY.md](SECURITY.md).
+
+## Requirements
+
+| Requirement | Detail |
+|---|---|
+| OMP `19.4.4` | Tested release. `19.4.1` and `19.4.2` share the extension surface. `18.14.0` or newer is required for typed thinking parts. |
+| A Mistral account with an active Vibe plan, or a Vibe API key | A key is generated from Code › Vibe CLI; it must expose a Vibe budget. |
+| Bun | Runs the test suite and the capture proxy. OMP loads the TypeScript extension itself. |
+| Node.js `20.10` or newer | Only for the optional standalone proxy. |
+| Network access to `https://api.mistral.ai`, the browser console origin (`https://console.mistral.ai` by default), and `https://auth.mistral.ai` | Chat, catalogue, meters, browser sign-in, and the optional device-grant fallback. |
+
+There are no runtime dependencies and no build step. The repository holds three pieces: `extensions/` (the OMP provider, its login entry, the request hook, the status meter, and the `/mistral-vibe` command), `proxy/` (the optional standalone server), and `scripts/capture-proxy.ts` (the evidence tool behind the protocol and billing observations).
+
+Scope is one account holder using their own Vibe plan. The model catalogue is static; embeddings, OCR, audio, files, and batches are not implemented. The provider does not bypass billing, share credentials, or replace OMP's session, plugin, or skill systems.
 
 ## Documentation
 
@@ -224,7 +247,7 @@ The threat model, logging rules, proxy exposure model, and private reporting cha
 | [docs/architecture.md](docs/architecture.md) and [docs/protocol.md](docs/protocol.md) | Components and request lifecycle; wire contract. |
 | [docs/omp.md](docs/omp.md) and [docs/porting.md](docs/porting.md) | OMP extension surface and compatibility; porting to another harness. |
 | [proxy/README.md](proxy/README.md) and [docs/proxy-internals.md](docs/proxy-internals.md) | Proxy operation; proxy design and guards. |
-| [docs/development.md](docs/development.md) and [docs/evidence.md](docs/evidence.md) | Local setup and tests; evidence ledger. |
+| [docs/development.md](docs/development.md) and [docs/evidence.md](docs/evidence.md) | Local setup, tests, and the release procedure; evidence ledger. |
 | [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [HANDOFF.md](HANDOFF.md) | Workflow; security policy; release state. |
 
 ## Development
@@ -240,7 +263,7 @@ Current verified state: `bun test` passes 179 tests across 7 files, of which 64 
 ```text
 extensions/          provider registration, commands, request shaping, auth
 extensions/lib/      catalogue, headers, browser sign-in, OIDC fallback, caches, HTTP deadline
-assets/              the wordmark printed above status, quota, and doctor
+assets/              the wordmark printed above commands, and the banner
 scripts/             capture proxy (evidence tool)
 proxy/               optional standalone server and its tests
 tests/               extension unit tests
@@ -248,6 +271,18 @@ docs/                flat documentation set
 ```
 
 Contribution rules, checks, and change procedures: [CONTRIBUTING.md](CONTRIBUTING.md). Local setup: [docs/development.md](docs/development.md).
+
+## Releases
+
+Every release is a `v*` tag. GitHub Actions runs the suite, checks the tag against `package.json`, and publishes to npm with a signed provenance statement through trusted publishing, so no token or one-time code is involved.
+
+```sh
+npm version patch            # or minor, or major
+git push origin main --follow-tags
+gh release create v0.1.2 --generate-notes
+```
+
+The full procedure, including what a published version means and why nothing publishes from a workstation, is in [docs/development.md](docs/development.md#releasing).
 
 ## License
 
