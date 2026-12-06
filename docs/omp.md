@@ -41,6 +41,21 @@ works; the extension accepts either. The third argument of `refreshToken` can
 arrive as a context string such as `auth-recovery`; the extension ignores it
 unless it is a function.
 
+## Choosing a plan
+
+The plugin is deliberately a second provider, not a replacement. OMP's own
+`mistral` provider signs in to the same console and mints the same kind of Vibe
+key; this one registers `mistral-vibe` beside it, with its own models and its own
+meter. The plan is therefore a choice made in the model picker and switched per
+session, not a property of the account: `mistral` for the ordinary API plan,
+`mistral-vibe` for the seat.
+
+What differs is downstream of the picker. A turn leaving `mistral-vibe` carries
+the Vibe client shape described in [billing.md](billing.md), so it draws on the
+seat and the seat meter moves; the same token sent without that shape is an
+ordinary API call. Two rows, two plans, one account, and the choice stays visible
+in the picker.
+
 ## Ids and credentials
 
 | Id | Purpose |
