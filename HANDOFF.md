@@ -1,25 +1,33 @@
 # Handoff
 
-Status: released. `0.1.1` is on npm and on GitHub, `main` is clean and in sync,
-and the tag-triggered workflow publishes future versions. Three live checks still
-have no recorded result; those are gaps in evidence, not in the code. This page is
-the maintainer handoff, not a user guide.
+Status: released. `0.1.2` is on npm and on GitHub, and the tag-triggered
+workflow publishes future versions. Three live checks still have no recorded
+result; those are gaps in evidence, not in the code. This page is the maintainer
+handoff, not a user guide.
+
+A second, **unfinished** pass sits beside this one: an OMP `19.4.6`–`19.4.8`
+changelog triage in [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md).
+It is a set of leads, not results. Read it as work to redo, never as a
+conclusion, and do not copy its statements into a user-facing page before the
+tests it lists exist.
 
 ## Snapshot
 
 | Item | State at this handoff |
 |---|---|
 | Repository | https://github.com/chu0n/omp-mistral-vibe, public |
-| Branch | `main`, tracking `origin/main` |
-| Head | `39a6831` when this page was written; later documentation commits advance it |
+| Branch | `main`, tracking `origin/main`; `dev` exists locally and is never pushed |
+| Head | `f3f7728` on `dev` when this page was written; later commits advance it |
 | Remote | `origin`, HTTPS |
-| Tags | `v0.1.0`, `v0.1.1` |
-| Working tree | Clean |
+| Tags | `v0.1.0`, `v0.1.1`, `v0.1.2` |
+| Working tree | `README.md` and `assets/banner.svg` modified and uncommitted, held for the owner's preview; everything else clean |
 | Untracked entries | None |
 | Provider id | `mistral-vibe` |
 | Login entry | `mistral-vibe` (one row; two prompts: the risk gate, then the method) |
-| Models | Six |
+| Models | The rows in `extensions/lib/provider.ts`; the count is derived by `PLAN_MODEL_COUNT`, never written by hand |
 | Tested OMP | `19.4.4`; `19.4.1` and `19.4.2` share the extension surface |
+| Installed, untested | `19.4.8`. No check has been recorded against that build; see [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md) |
+| Test profile | `omp --profile omp-dev`, symlinked to this checkout; the default profile keeps the npm copy |
 | Extension version | `0.1.2`, published to npm |
 | Proxy version | `0.1.0`, `private: true`, source only |
 | Runtime dependencies | None in either package |
@@ -236,6 +244,26 @@ The entries below are the known unresolved issues. Each states what is known,
 what is not known, the practical effect, and the next action. Do not convert an
 open item into a guarantee in a user-facing page.
 
+### OMP 19.4.8 changelog triage (open, unverified)
+
+`19.4.6` through `19.4.8` were read on 2026-12-07. The only upstream note that
+names Mistral is 19.4.7's PR #18486, which fixes `finish_reason: "model_length"`
+for the `openai-completions` adapter and re-states `mistral-large-4`'s ladder as
+`low`/`medium`/`high`. That ladder already matches our catalogue. Nothing was
+tested on the installed `19.4.8`: no turn, no live call, no host behavior
+observed.
+
+The same pass floated one real lead, that `fetchDynamicModels` could replace the
+hand-maintained catalogue. It is untested, and the older sentence "discovery
+hooks did not run for an extension provider" was never tried with that hook —
+only with `discoverModels`, which the host documents for taking over a *built-in*
+provider. Do not repeat that sentence as a finding.
+
+Practical effect: none yet. Everything in this area is unknown, not disproven.
+Full detail, the commands that produced it, the tests that would settle each
+item, and the two-profile setup for testing:
+[docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md).
+
 ### Vendor policy versus measured `call_source`
 
 Mistral's notice dated 24 November 2026 says third-party harness usage counts
@@ -406,7 +434,7 @@ Decided on 2026-12-05 and carried out the same day:
   `--provenance` through npm trusted publishing. No token, no one-time code and
   no security key sit in the release path.
 - **Versioning.** Semver, one tag per release, procedure in
-  [development.md](development.md). Published versions are immutable; the
+  [development.md](docs/development.md). Published versions are immutable; the
   72-hour unpublish window is not a rollback plan.
 - **Licence and identity.** MIT, held by the repository owner. Commits use the
   account's noreply address, so no author rewrite was needed before the push.
@@ -415,14 +443,22 @@ Decided on 2026-12-05 and carried out the same day:
 - **Proxy.** Source only and still `private: true`; it is not published and
   carries no release tag.
 - **Advisory setup.** Not configured. Reports go through the channel in
-  [SECURITY.md](../SECURITY.md).
+  [SECURITY.md](SECURITY.md).
 
 ### Static catalogue
 
-The six models are maintained by hand in `extensions/lib/provider.ts` and
-`proxy/catalog.mjs`. Discovery hooks did not run for an extension provider in
-the tested OMP builds, so there is no runtime fetch of the seat catalogue. The
-parity test compares the two copies row by row.
+The model rows are maintained by hand in `extensions/lib/provider.ts` and
+`proxy/catalog.mjs`. We register no discovery hook, so there is no runtime fetch
+of the seat catalogue, and the parity test compares the two copies row by row.
+
+An older version of this page said discovery hooks do not run for an extension
+provider. That is not established. It was observed for `discoverModels`, which
+the host documents for taking over a *built-in* provider. `fetchDynamicModels`,
+the hook the host documents for extension-registered providers, was never
+tried; both strings are present in every OMP build checked here (`19.4.1`,
+`19.4.4`, `19.4.5`, `19.4.7`, `19.4.8`). See
+[docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md) before claiming either
+way.
 
 The consequence is release-coupled data. A new seat model, a removed model, a
 changed context window, a changed output cap, or a changed price needs a code
@@ -432,8 +468,9 @@ page. A model rename is also a session-compatibility event: old sessions
 reference the old id and fall back to the default model.
 
 Before every release, re-read `GET /v1/models` and the vendor model cards and
-price pages. If OMP starts firing discovery for extensions, replace the static
-table with the live catalogue and keep the parity test as a fallback.
+price pages. If a discovery hook is proven to fire for an extension provider,
+replace the static table with the live catalogue, keep the static rows as the
+failure fallback, and keep a test on the mapping.
 
 ### DeepSeek reasoning levels
 
@@ -523,7 +560,7 @@ continuous SDK compatibility.
 
 ## Blockers
 
-Nothing blocks publication any more: the repository is public, `0.1.1` is on npm,
+Nothing blocks publication any more: the repository is public, `0.1.2` is on npm,
 and a tag publishes the next version. Three live checks still have no recorded
 result, and they are the only evidence gaps left.
 
@@ -573,6 +610,12 @@ Each remaining step needs an account holder present.
    the CAS strings after a device-grant refresh; do not hand-edit the credential
    database. Acceptance: a recorded result, either "not reproduced" with the log
    evidence or "reproduced" with the workaround and the upstream issue reference.
+6. **Work through [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md) in the
+   `omp-dev` profile.** That page is unfinished on purpose. Acceptance: every
+   item F1–F9 marked reproduced or not reproduced with a dated entry in
+   [docs/evidence.md](docs/evidence.md), and a recorded decision on
+   `fetchDynamicModels` that rests on an observed hook call rather than on the
+   upstream docs.
 
 ## Risks
 
@@ -602,6 +645,16 @@ Each remaining step needs an account holder present.
 - `omp plugin link .` points OMP at the checkout. A new session is required to
   load the extension. Model rows are projected at registration, so a catalogue
   edit also needs a new session.
+- Two profiles exist on this machine. `omp --profile omp-dev` is the test
+  profile: `~/.omp/profiles/omp-dev`, whose
+  `plugins/node_modules/omp-mistral-vibe` is a symlink to this checkout, so
+  uncommitted edits load on the next session. The default profile keeps the npm
+  copy. Both report `0.1.2`, so name the profile, not the version, when recording
+  a result.
+- To reach the Vibe session that wrote
+  [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md):
+  `cd /i/Data/Projects/Github/omp-mistral-vibe && vibe --resume 76381022-5c87-ac6d-a70f-88e8f6128130`.
+  Prompt it only while it is idle, and treat it as the same session, not a copy.
 - A tenant discovered at sign-in applies to the next turn without a restart,
   because the provider's headers are a function. `MISTRAL_VIBE_BASE` is
   different: the provider's base URL is fixed at registration, so a base change
@@ -832,6 +885,11 @@ fails, the refresh token was not spent; one `/login` is still enough.
   project is unofficial, unaffiliated, and personal-use only.
 - Do not publish, tag, push, flip `private`, or change repository visibility
   without explicit authorisation. None is granted by this handoff.
+- Do not push `dev`, open a pull request from it, or release from it. It is a
+  local branch; the owner reviews the working tree first.
+- Do not present [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md) as a
+  result, quote it in a release note, or delete it. When its items are settled,
+  rewrite the page with the measured outcome, including the negative ones.
 - Do not add documentation subdirectories or restore the deleted legacy pages;
   the flat set under `docs/` is the canonical one.
 - Do not invent a model id, price, context window, output cap, or reasoning

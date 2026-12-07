@@ -42,6 +42,25 @@ unit test compares their catalogues.
    The list shows `omp-mistral-vibe` with the package version. OMP loads the
    TypeScript source, so an edit applies on the next OMP start.
 
+   Keep the default profile on the published package and test unreleased work
+   in its own profile, so a broken edit cannot reach the profile you use daily:
+
+   ```sh
+   omp plugin install omp-mistral-vibe     # default profile: npm copy
+   omp --profile omp-dev plugin link .     # test profile: this checkout
+   omp --profile omp-dev plugin doctor
+   omp --profile omp-dev
+   ```
+
+   `omp-dev` keeps its own credentials, sessions and settings under
+   `~/.omp/profiles/omp-dev`, and its `plugins/node_modules/omp-mistral-vibe`
+   is a symlink to the checkout, so uncommitted edits load on the next session.
+   It needs its own `/login mistral-vibe`. Remove the test install with
+   `omp --profile omp-dev plugin uninstall omp-mistral-vibe`, or delete
+   `~/.omp/profiles/omp-dev` to discard it whole. Both profiles report the same
+   version string, so name the profile, not the version, when recording a
+   result.
+
 3. Sign in. `/login` shows one **Mistral Vibe** entry. The sheet asks for the
    typed risk acknowledgement first, then the method: **Launch browser**
    (recommended), **Use an API key**, or **Device code** (experimental). The
