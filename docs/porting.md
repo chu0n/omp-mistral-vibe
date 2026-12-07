@@ -185,15 +185,15 @@ Four details decide whether the port works in practice:
 - **Rotation.** Mistral rotates the refresh token on every successful refresh.
   If the response is lost after rotation, the old token is invalid and the new
   one was never delivered; no client-side recovery exists.
-- **Failure visibility.** The token endpoint is the only place where a transient
-  5xx should be retried; see [Failure handling](#failure-handling).
+- **Failure visibility.** Do not automatically replay a rotating refresh POST
+  after an ambiguous failure; the server may already have spent the token.
 
 ### Tenant ordering
 
 The refresh token is single-use. Protect it with one of two orderings:
 
-- Resolve the tenant before the token POST. A discovery failure then leaves the
-  refresh token unspent, and one retry is enough.
+- Resolve tenant and other asynchronous validation before the rotating token
+  POST. A discovery failure then leaves the refresh token unspent.
 - Persist the rotated pair before the tenant lookup. A discovery failure after
   the exchange is recoverable because the new token is already stored.
 
@@ -298,11 +298,11 @@ allowance was spent. The per-call fields are CLI parity; their individual effect
 on the billing decision has not been isolated. Treat every removal as
 unverified, and re-check the meters as described in Step 8.
 
-`message_id`, `call_type`, `reasoning_effort`, `temperature`, and
-`prompt_cache_key` vary per call, and `session_id` is re-stamped from the host on
-each request, so a static body template cannot express any of them. Derive the
-turn fields from the outgoing transcript in the request hook, because the
-transcript is the reliable boundary:
+`message_id`, `call_type`, `reasoning_effort`, and `temperature` vary per call,
+and session identity is re-stamped from request context. A static body cannot
+express them. Derive turn fields from the outgoing transcript at the final
+payload seam; the OMP extension uses provider-scoped `stream`/`onPayload`,
+not a global session hook, and leaves cache-key/retention policy native-owned:
 
 - `message_id` is `user-turn-` + 32 hex + the count of `user` messages, with the
   count floored at one. Hash `<session id>:<count>` with SHA-256 and keep the
@@ -404,9 +404,12 @@ correct.
 
 Set the output cap from the model card, not from the host default: GLM and
 DeepSeek publish 128000; Large 4, Medium 3.5, and the free-tier id publish none
-and keep a defensive 32000. Context windows come from the catalogue: 1M for
-Large 4, GLM 5.3, GLM Flash, and DeepSeek; 256k for Medium 3.5 and the free-tier
-id.
+and keep a policy fallback of 32000, not a claimed backend ceiling. The filtered
+cached catalogue records 1,048,576 context for Large 4, GLM 5.3, paid GLM Flash,
+and DeepSeek; 262,144 for Medium 3.5 and free GLM Flash. Cached metadata may be
+stale and does not prove live enforcement. The four large rows explicitly set
+400,000 compaction thresholds; the small rows use the generic bounded default,
+yielding 202,144, not 256,000. Generic default 256,000 is not a universal 400,000.
 [models.md](models.md) carries the sources and the update procedure.
 
 ## Step 7: Bind session identity and the prefix cache
@@ -587,14 +590,14 @@ shape to copy.
 
 | Concern | OMP extension | Standalone proxy |
 |---|---|---|
-| Host surface | OMP plugin: provider registration, a request hook, a header function, a command, a status-bar meter | Any client with an OpenAI or Anthropic base URL; no host API |
+| Host surface | Provider-scoped native stream wrapper, native usage adapter, login, command, thin custom footer | Any client with an OpenAI or Anthropic base URL; no host API |
 | Provider id | `mistral-vibe` for the model provider and the login entry | None; serves wire ids, strips a provider prefix |
 | Credentials | Browser sign-in or a static key, stored as true API-key rows; experimental device grant as an OAuth row | Browser sign-in, static key from a flag/key file/env, or experimental device grant |
 | Sign-in gate | All three methods stop at a typed risk acknowledgement before any network or browser action; a refusal stores nothing | No interactive gate; the startup banner repeats the vendor warning |
 | Key validation | A key is rejected at login unless it exposes a Vibe budget | `serve` refuses a key without a Vibe budget before it binds |
 | Dialects | OpenAI Chat Completions through OMP | Chat Completions, legacy completions, Responses, and Anthropic Messages |
-| Affinity | `x-affinity` per process; the session id travels in `prompt_cache_key` | `x-affinity` per conversation, from the session header, metadata, or a transcript hash |
-| Refresh ordering | Resolves the tenant before spending the single-use refresh token | Persists the rotated pair before tenant discovery |
+| Affinity | Per-process `x-affinity`; native cache policy preserves session defaults, explicit keys, and retention none | Per-conversation affinity from session header, metadata, or transcript hash |
+| Refresh ordering | Tenant and convenience quota before single-attempt rotating POST; no async validation after rotation | Persists rotated pair before tenant discovery |
 | Catalogue | The models, with prices and ladders | The same rows, checked against the extension by a unit test |
 | Process model | No child process, no local socket | One local Node process, loopback by default |
 

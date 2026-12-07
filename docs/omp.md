@@ -22,6 +22,8 @@ pi.registerProvider("mistral-vibe", {
   headers: () => ({ /* resolved per request */ }),
   models: [ /* one record per model */ ],
   oauth: { name, login, refreshToken, getApiKey },
+  stream: providerStream,
+  usage: usageProvider,
 });
 ```
 
@@ -35,6 +37,8 @@ pi.registerProvider("mistral-vibe", {
 | `oauth.login` | The device-grant or key handler behind a login row |
 | `oauth.refreshToken` | Called as `(credentials, signal)` before expiry |
 | `oauth.getApiKey` | Called by the host to obtain the request bearer from a stored credential |
+| `stream` | Provider-scoped wrapper around prepared model/API-mapped options; delegates once to the public OpenAI adapter |
+| `usage` | Selected-credential native usage reports consumed by OMP and the thin custom footer |
 
 Handler signatures are looser in practice than the types suggest. The host calls
 `login` as `(providerId, callbacks)`, and a host that passes only callbacks also
@@ -75,11 +79,11 @@ method choice asked inside the flow. Browser and manual sign-in return a plain
 API-key string, which the host stores as an `api_key` row rather than an OAuth
 grant; the device grant returns the OAuth object the same entry refreshes.
 
-`oauth.getApiKey(credential)` returns `credential.access` for the experimental
-device grant and mirrors its tenant into an in-memory memo. Browser and manual
-sign-in return strings, so the host stores a true `api_key` row and calls no
-refresh handler for them. The memo lets a device-grant credential heal a missing
-tenant cache without a restart.
+`oauth.getApiKey(credential)` returns the selected device credential's access
+and records its explicit tenant against that identity. Request code uses only
+that binding; an unrelated memo or metadata file cannot supply tenant headers.
+Plain keys have no tenant and no refresh. Metadata caches bind the active
+profile, endpoint, and credential; meter caches additionally bind workspace.
 
 ## Sign-in
 
@@ -137,18 +141,19 @@ two steps: `GET /models` must accept the key, and `GET /billing/budget` must ret
 a Vibe meter. Browser sign-in already knows the key came from the console, but it
 runs the same budget check before storing it. A key without a Vibe budget is
 refused with an explanation, because it would bill the API allowance. Both key
-flows clear any cached tenant from a previous device-grant account.
+flows clear the selected identity's tenant binding, not another account's cache.
 
 ### Refresh and rotation (device grant only)
 
 The API-key rows never reach this path. For the experimental device grant, the id
 token lives about fifteen minutes. The host compares the stored expiry with
 the current time and calls the refresh handler; the extension schedules nothing.
-The refresh handler resolves the tenant first, then spends the token:
+The refresh handler performs fallible work before spending the token:
 
-1. Take the tenant from the credential, then from the cache.
-2. If neither has one, rediscover it with the still-valid id token.
-3. Only then POST the refresh grant.
+1. Resolve the tenant from the credential or its identity-bound metadata.
+2. If absent, rediscover with the still-valid old id token.
+3. Read convenience quota before rotation, respecting cancellation.
+4. POST the rotating grant once; perform no asynchronous validation afterward.
 
 The ordering is deliberate. The refresh token is single-use and rotates on every
 successful refresh, and the host persists the rotated pair only after the handler
@@ -156,10 +161,10 @@ returns. A discovery failure after the token was spent would lose the only usabl
 refresh token, so a discovery failure aborts before the POST and leaves the
 account one sign-in away from recovery.
 
-The token endpoint is the one place the extension retries: three attempts in total,
-400 ms then 800 ms apart, a server `Retry-After` taking precedence up to a
-five-second cap, and no retry on a 4xx other than `429`. An API-key credential
-skips the refresh path entirely and returns unchanged.
+The rotating token POST is single-attempt: no automatic replay on `429`,
+`5xx`, cancellation, or ambiguous network failure. Discovery/poll/sign-in
+exchange retries remain separate. Aborted final validation returns no
+credential or cache writes. API-key credentials skip refresh entirely.
 
 ## Sign-in sheet layout
 
@@ -207,7 +212,7 @@ only symptom is missing behaviour.
 | `thinking.mode` | Selects the effort ladder; must be `effort` | Yes |
 | `thinking.efforts` | Levels the picker offers | Per model, with `none` filtered out |
 | `thinking.effortMap` | Level-to-wire resolution the host applies | Built from the clamp |
-| `headers` (per model) | Headers for this model's requests | Not set; the provider-level function covers it |
+| `headers` (per model) | Caller/model request headers | Wrapper removes stale tenant copies before adding the selected credential's explicit tenant |
 | `compat.thinkingFormat` | `openai` sends `reasoning_effort` instead of a `thinking` field | Yes |
 | `compat.supportsReasoningEffort` | Declares that the endpoint accepts the effort field | Yes |
 | `compat.maxTokensField` | Names the body field carrying the cap | `max_tokens` |
@@ -215,6 +220,8 @@ only symptom is missing behaviour.
 | `compat.mistralReasoningContentParts` | Enables parsing of typed thinking parts | Yes; undocumented by the host |
 | `compat.extraBody` | Static body fields merged into every request | The metadata block and `parallel_tool_calls` |
 | `compat.reasoningEffortMap` | Level map read before `thinking.effortMap` | Declared in the record type, never populated |
+| `compat.supportsPromptCacheKey` | Enables native prompt-cache policy | True on every reviewed model; explicit keys and retention none remain native-owned |
+| `compat.reasoningDisableMode` | Native disabled-reasoning policy | `none-effort` only for Medium and DeepSeek; other models retain omission |
 
 Keys that do nothing here:
 
@@ -231,8 +238,8 @@ Three mechanisms exist and resolve in a fixed order:
 
 1. `compat.reasoningEffortMap`, when the host resolves a level.
 2. `thinking.effortMap`, which this provider populates.
-3. A per-call clamp in the request hook, which reduces the level to one the model
-   accepts before the body leaves.
+3. A final per-call clamp in the provider stream's composed `onPayload`; the
+   prepared payload's effort wins over any session picker state.
 
 The third mechanism is the safety net. The picker can offer wider levels than a
 given model accepts, and a rejected level fails the whole request. Mapping the
@@ -265,54 +272,76 @@ free-tier id is the single zero-priced entry.
 The figure is what the same tokens would cost on the API, not the subscription
 charge. Rates and their sources are in [models.md](models.md).
 
+An unknown dynamic price cannot safely be represented as free. In `19.4.8`,
+the extension projection still does not forward `pricingStatus`; carrying rich
+dynamic cost/thinking/output metadata does not solve this separate blocker.
+
+## Native usage and compaction policy
+
+The plugin registers `usage: UsageProvider` on OMP `19.4.8`. The fetcher uses
+only the selected API key or OAuth access token with its standard
+`accountId`/`orgId`/`projectId` identity. Missing credentials, endpoint mismatch,
+or an OAuth credential without its tenant do not fetch another account's quota.
+The host supplies fetch, cancellation, cache freshness, and request sharing.
+
+Only explicit `payg === false` produces an enforced monthly seat limit.
+PAYG true, missing, or malformed values produce metadata/notes, not an invented
+spend cap. The API guard is always informational. The host has no
+informational-only `UsageLimit` flag, and its health path treats 100% as
+exhaustion, so these counters must not become normalized enforcement limits.
+
+The native monthly footer whitelists `alibaba-token-plan`, `cursor`, and
+`opencode-go`, not `mistral-vibe`. A thin custom footer therefore reads the
+selected credential's native reports; no independent network poller remains.
+This adapter's offline worker checks are not installed-host or visual proof.
+
+Existing `compaction.modelThresholds` supports exact fixed rules without new
+plugin settings. See [models.md](models.md#context-window-versus-compaction-threshold)
+for syntax and the distinction between a hard window and Vibe's footer threshold.
+
 ## Events
 
 | Event | When it fires | Payload | Used here |
 |---|---|---|---|
-| `before_provider_request` | Before a request is sent | Mutable payload; the return value replaces the body | Yes; the only request-shaping handler |
-| `session_start` | When a session opens | Context carries `hasUI`, `ui.setStatus`, and managed timers | Yes; paints the meter and starts a ten-minute timer |
-| `turn_end` | When a turn settles | Context only | Yes; repaints from cached meters so the context figure follows the transcript |
-| `session_shutdown` | When the session ends | Context only | Yes; clears the timer |
+| `before_provider_request` | Before a session request | Mutable payload | Not registered; provider `stream` owns shaping |
+| `session_start` | When a session opens | UI/context | Yes; reads host usage reports and paints the selected meter |
+| `turn_end` | When a turn settles | Context | Yes; refreshes the thin footer from host-owned usage cache |
+| `session_shutdown` | When a session ends | Context | Yes; invalidates pending display work; no poll timer exists |
+| `credential_disabled` | Host disables a credential, excluding user removal | Provider and credential identity | Yes; clears only a matching displayed credential |
 | `after_provider_response` | Once, at the response-headers stage of a 2xx | Status, headers, request id; no usage, body, or error | No |
 | `turn_start` | Every model call, not once per user turn | Turn index and timestamp | No; the cadence splits one user turn |
 | `session_before_compact` | Before compaction runs | Timing is the signal; payload not inspected | No; compaction is classified from the transcript |
 
 Payload notes that shaped the implementation:
 
-- The request hook derives both turn fields from the outgoing array, so no event
-  state is required.
-- A tool round trip repeats one message id and reports `secondary_call`; each new
-  user message increments the index and changes the id.
-- Compaction runs outside the agent loop and carries no marker, so the same rule
-  classifies it.
-- `after_provider_response` cannot report usage, a body, or an error, and does not
-  fire for 4xx, 5xx, or a destroyed stream. Spend has to be read from the usage
-  chunk or the budget endpoint.
-- The static body block is merged before the hook runs, which is why the
-  `client_name` marker is available to guard the rewrite.
-- The host's current thinking level is available at hook time, which a static body
-  block cannot carry.
-- Returning the payload unchanged is the correct no-op; mutating in place and
-  returning nothing is not.
+- Request shaping is provider-scoped, not tied to a global session event.
+  `extensions/index.ts` imports `streamOpenAICompletions` from the public
+  `@oh-my-pi/pi-ai/providers/openai-completions` subpath and injects it into
+  provider creation. Registration uses `config.stream`, not `streamSimple`
+  or an API-wide override; there is no generic stream recursion or SSE parser.
+- The wrapper composes caller `onPayload` and shapes the resulting payload last.
+  Effort comes from the API-mapped request payload, never a session picker.
+  Native explicit cache keys and `cacheRetention: "none"` survive untouched.
+- Transcript-derived turn fields preserve tool-round-trip identity. The shared
+  provider seam also exists for native utility calls; actual installed title,
+  eval, compaction, import/disposal, and UI coverage remain coordinator checks.
+- Matching invalidation and shutdown advance a revision guard so old reads
+  cannot repaint the row. `credential_disabled` is not a logout event:
+  idle logout has no guaranteed immediate notification; the next read clears it.
 
 ## Headers
 
-Provider and per-model `headers` accept an object or a function. A function is
-awaited on every request, so the tenant ids written by a sign-in are picked up by
-the next turn instead of waiting for a restart. Mutating a returned header object
-affects the next request rather than the one already being sent.
+Provider headers carry the unchanged Vibe user agent and stable process
+`x-affinity`, not a remembered tenant. The provider stream uses exact selected
+`options.apiKey` to look up its explicit tenant binding. It removes old
+organization/workspace copies from model and caller headers case-insensitively,
+then adds only the selected credential's tenant. Plain keys have no tenant.
 
-What the surface cannot do:
-
-| Wanted | Available | Consequence |
-|---|---|---|
-| Tenant headers that follow a sign-in | A header function, resolved per request | A sign-in updates the next request; no restart |
-| Per-session affinity | No session context reaches the function | The session travels as `prompt_cache_key` instead |
-| A hook before headers are built | None | Every dynamic header must be derivable from process state |
-| A restored credential without a cached tenant | The credential alone | The id token is rejected without both tenant headers; the credential's tenant is mirrored on read |
-
-The host adds `authorization` from its credential store and its own `x-session-id`,
-which the API ignores.
+`oauth.getApiKey` registers that exact binding; OAuth login/refresh objects
+also carry standard account/org/project identity. Browser/manual key strings
+remain plain strings. Doctor resolves only the selected key's explicit tenant.
+No ambient memo or unbound metadata file can supply another account's headers.
+Authorization and parsing remain the native adapter's responsibility.
 
 ## Command context
 
@@ -321,23 +350,24 @@ handler with `(args, ctx)`. The fields used here:
 
 | Field | Use |
 |---|---|
-| `ctx.modelRegistry.getApiKeyForProvider(id)` | Reads the live credential so the command can fetch fresh meters |
-| `ctx.sessionManager.getSessionId()` | Session identity for `status` and `doctor`, and the request hook's session id |
+| `ctx.modelRegistry.getApiKeyForProvider(id)` | Resolves the selected credential identity for command/doctor/report selection |
+| `ctx.sessionManager.getSessionId()` | Session identity for `status` and `doctor`; request shaping uses native request context |
 | `ctx.hasUI` | Chooses between a UI notification and a returned string |
 | `ctx.ui.notify(text, type?)` | One-shot command output |
 | `ctx.ui.setStatus(key, text)` | Persistent status row; `undefined` clears it |
 | `ctx.ui.theme.fg` / `bg` | Theme colours for the status row; guarded, because RPC has no theme |
 | `ctx.getContextUsage()` | Live token estimate and window for the context suffix |
-| `ctx.setInterval` / `ctx.clearTimer` | Session-owned timers |
+| `ctx.modelRegistry.authStorage.usage.reports({ provider })` | Host-owned report freshness and sharing for the thin footer |
 | `getArgumentCompletions(prefix)` | Verb and mode suggestions in the TUI |
 
 There is no `getCredential` on the context. `getApiKeyForProvider` is the supported
 path, and for this provider the value it returns is the OIDC id token or the Vibe
 key. No command prints it: `doctor` reports credential presence only.
 
-Timers come from the context; there is no global interval on the API object. The
-extension starts one ten-minute interval from `session_start` and clears it from
-`session_shutdown`, so no timer outlives its session. A headless session arms none.
+The extension runs no independent quota interval. Startup, turn end, and
+commands read `ctx.modelRegistry.authStorage.usage.reports({ provider })`.
+OMP owns freshness and request sharing. If that surface is unavailable, only
+the exact identity-bound metadata cache may be read; no unbound fallback exists.
 
 A registered command can run without a terminal through the host's RPC `prompt`
 call, and no model request is made. The request must carry an `id`; omitting it
@@ -437,7 +467,7 @@ outcome comes before adjusting the provider.
    shortcut line.
 10. **Check the command layer.** Invoke `/mistral-vibe status` through RPC `prompt`
     with an `id` and confirm the reply arrives without a model request. With a UI
-    attached, confirm the status row appears and its timer is cleared on shutdown.
+    attached, confirm the row appears and late display work cannot repaint after shutdown.
 11. **Exercise auth and the meters.** Sign-in, a refresh, and a token-endpoint
     failure: the first two must succeed, and the third must block for five minutes
     rather than loop. The seat meter must move on a normal turn and the API meter
@@ -466,9 +496,12 @@ outcome comes before adjusting the provider.
 
 | Gap | Effect | Workaround |
 |---|---|---|
-| No session context in the header function | Tenant ids follow a sign-in, but affinity stays one UUID per process | The session travels as `prompt_cache_key` |
-| Static catalogue by choice | A live dynamic row carries no price or ladder; the table is maintained by hand | Update the table when the seat catalogue changes, or adopt the hook with a merge test |
-| Pricing label is catalogue-only | A zero-cost model renders as free | Give every paid id its list price |
+| Process-scoped affinity | Header identity remains one UUID per process | Native prompt-cache policy can carry a session key; explicit keys/retention none remain authoritative |
+| Authoritative live roster | Static overlays survive successful dynamic omission; callback lacks cancellable selected-tenant context | Keep static membership until host supports authoritative-success/failure-only fallback and scoped discovery |
+| Unknown pricing | `pricingStatus` is not forwarded; numeric costs alone cannot express unknown honestly | Keep reviewed enrichment; require unknown-price support across registry/cache/UI before adopting new paid ids |
+| Monthly footer | Native whitelist excludes `mistral-vibe` | Keep thin custom footer consuming native reports |
+| PAYG/informational limits | Host lacks informational-only limit semantics | Emit enforcement only for explicit non-PAYG seat; keep other counters in metadata/notes |
+| Idle logout notification | `credential_disabled` excludes user removal | Clear on next read; immediate idle clearing needs a public credential-removed event |
 | Extensions cannot write settings | The stream watchdog cannot be tuned by the provider | Set `providers.streamIdleTimeoutSeconds` in the host settings |
 | No raw credential accessor on the command context | A command cannot read the credential directly | Use `getApiKeyForProvider` |
 | Silent key projection | A wrong key produces no error | Test behaviour: a picker level, a header on the wire, a price label |
@@ -482,8 +515,8 @@ outcome comes before adjusting the provider.
 Ordered by what would fail first and how loudly:
 
 1. The typed-parts compat key: silent, and only a print-thoughts run reveals it.
-2. The per-request header function: a fresh sign-in would send no tenant headers and
-   be rejected; an existing tenant cache hides the change until the next sign-in.
+2. Provider-scoped stream dispatch: a missing wrapper would lose selected-tenant
+   headers and final billing shaping; verify actual installed-host import/dispatch.
 3. `supportsStore`: loud and immediate, every request fails with a `422`.
 4. The request payload contract: turns still complete, but the metadata stops
    tracking the conversation.

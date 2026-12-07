@@ -111,9 +111,11 @@ directory described in [proxy/README.md](../proxy/README.md).
 
 | Path | Contents |
 |---|---|
-| `extensions/index.ts` | Extension entry: the provider and its login entry, the request hook, the session lifecycle, the `/mistral-vibe` command |
+| `extensions/index.ts` | Provider stream/usage registration, login entry, thin footer lifecycle, `/mistral-vibe`; no global request hook or independent quota timer |
 | `extensions/lib/provider.ts` | Catalogue, model projection, client identity block, header function, thinking clamp, and the login entry |
 | `extensions/lib/request.ts` | Per-call payload rewrite, turn classifier, `reasoning_content` removal |
+| `extensions/lib/native.ts` | Provider-scoped wrapper: selected tenant headers, composed payload callback, single delegation to the public OpenAI adapter |
+| `extensions/lib/usage.ts` | Credential-scoped native usage projection; host-owned request sharing/cache, informational API/PAYG counters |
 | `extensions/lib/plan.ts` | All three sign-in flows, refresh, tenant discovery, quota cache, token-endpoint retry |
 | `extensions/lib/browser-signin.ts` | Official console PKCE, URL validation, polling, API-key exchange |
 | `extensions/lib/device-auth.ts` | OIDC discovery and the experimental device grant |
@@ -123,6 +125,8 @@ directory described in [proxy/README.md](../proxy/README.md).
 | `proxy/test/` | Proxy suite under `node --test` |
 | `scripts/capture-proxy.ts` | Evidence tool: mock or forward the wire |
 | `tests/unit.test.ts` | Extension suite under `bun test` |
+| `tests/native-regression.test.ts` | Synthetic provider stream, request effort/cache, selected tenants, native usage, and footer invalidation regressions |
+| `tests/auth-regression.test.ts` | Synthetic cancellation, scoped metadata, rotating refresh, and PAYG parsing regressions |
 | `docs/` | Flat documentation set; [README.md](README.md) is the index |
 | `assets/` | The wordmark printed above command output |
 
@@ -188,7 +192,7 @@ directly, as the `doctor` test does.
 Request shaping is billing-critical in both packages:
 
 - `shapeRequestBody()` in `extensions/lib/request.ts`
-- `vibeMetadata()` and the header function in `extensions/lib/provider.ts`
+- `vibeMetadata()` in `extensions/lib/provider.ts` and the selected-key wrapper in `extensions/lib/native.ts`
 - `proxy/shape.mjs`
 
 Prove the change with a budget read before and after one turn:
@@ -197,11 +201,11 @@ capture with [protocol.md](protocol.md), and confirm the shaper still strips the
 OpenAI `reasoning_content` field the schema rejects. Amend the evidence row in
 the same commit.
 
-The proxy rebuilds the body from an allowlist while the extension edits OMP's
-payload; they must agree on every billing field. A new extension request goes
-through `boundedSignal()` in `extensions/lib/http.ts`, which combines the
-caller's signal with a 15-second deadline (`MISTRAL_VIBE_HTTP_TIMEOUT_MS` to
-change it), or a login, a refresh, or a doctor probe can hang.
+The proxy rebuilds from an allowlist; the extension composes caller `onPayload`
+and shapes the prepared result last through provider `stream`, not a session
+request hook. Preserve request-specific effort, explicit native cache keys, and
+retention none. Login/refresh/quota/doctor calls use bounded caller cancellation;
+chat HTTP/SSE behavior remains delegated once to the public native adapter.
 
 ### Changing a dialect adapter
 
@@ -215,8 +219,9 @@ end-to-end case in `proxy/test/server.test.mjs`. Update
 - Every load-bearing claim carries a row in [evidence.md](evidence.md); a new
   behavior gets a new row, and a contradicting capture amends the row rather
   than starting a second story.
-- Rows are **Measured**, **Verified in code**, **Documented**, or **Open**. Open
-  is not a basis for code until a test or a capture promotes it.
+- Rows are **Measured**, **Verified in code**, **Documented**, or **Open**. Use
+  `sourceVerified`, `runtimeReproduced`, and `vendorDocumented` to distinguish
+  methods within those classes. Open is not a basis for a guarantee.
 - Captures are evidence, not artifacts. `*.log` and `capture.log` are ignored,
   so cite the row and the method instead of pasting a log into a document.
 - A measurement records the date, the method, the account class, and the result.
@@ -482,11 +487,12 @@ gets from the provider. The plugin exposes no library API, so `major` is rare.
 
 ### What ships
 
-`package.json` lists `files: ["extensions"]`, so the tarball is that directory
-plus `package.json`, `README.md` and `LICENSE`. Tests, `docs/`, `scripts/` and
-`proxy/` stay out. The page's README is the file as it stood at publish time, so
-a README edit needs a release before npm shows it. Inspect the contents before
-tagging with `npm pack --dry-run`.
+`package.json` lists `files: ["extensions", "assets/mistral-logo.txt"]`, so the
+tarball includes the extension and its exact command wordmark asset, plus
+`package.json`, `README.md` and `LICENSE`. The banner, tests, `docs/`, `scripts/`
+and `proxy/` stay out. The npm README is the file as it stood at publish time;
+an edit needs a release before npm shows it. Inspect contents before tagging
+with `npm pack --dry-run`.
 
 ### Local publishing is not the route
 

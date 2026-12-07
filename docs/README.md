@@ -37,7 +37,7 @@ New to the project? Read the [project README](../README.md) first, then getting-
 |---|---|
 | [README.md](../README.md) | You want the project overview, quick start, command and model summaries, or documentation map. |
 | [HANDOFF.md](../HANDOFF.md) | You need the current release state, known caveats, and deferred work. |
-| [recheck-omp-19.4.8.md](recheck-omp-19.4.8.md) | You need the results of the OMP `19.4.6`–`19.4.8` recheck: what was tested, what still lacks a live check, and the evidence rows that settled each item. |
+| [recheck-omp-19.4.8.md](recheck-omp-19.4.8.md) | You need the OMP `19.4.6`–`19.4.8` audit: retained controls, corrected source facts, reopened findings, and unresolved runtime verification. |
 | [SECURITY.md](../SECURITY.md) | You need the credential model, logging rules, proxy exposure model, or the private reporting channel. |
 | [LICENSE](../LICENSE) | You need the license terms. |
 

@@ -82,7 +82,7 @@ reads as `401` rather than being renewed first.
 
 | Symptom | Cause | Action |
 |---|---|---|
-| `401 Invalid API Key` on a turn while a credential exists | The request carried the id token without `x-external-organization-id` and `x-external-workspace-id` | Sign in again, or restore the tenant cache; the header function applies the ids on the next request, with no restart |
+| `401 Invalid API Key` on a turn while a credential exists | An id token lacks its own tenant headers, or the bearer is invalid | Sign in again; another identity's cache must never supply tenant headers |
 | `401` immediately after upgrading from a build that used another provider id | OMP keys a credential by the exact provider id, so the older row is never read | One `/login` to create the `mistral-vibe` credential |
 | `402 billing_api_budget_exhausted`, code `2303` | The request is shaped like an API client, so it billed the API allowance, and that allowance is spent | Restore the client shape: `metadata.call_source` of `vibe_code`, the Vibe `user-agent`, and an affinity header |
 | `402` with `Vibe budget exhausted.`, code `2304` | The shape worked and the seat's included usage is spent | Wait for the seat reset; no client change helps |
@@ -136,7 +136,7 @@ The id token is the bearer, and the API rejects it when the request does not
 name the billed organization and workspace. The two headers are added by a
 header function that OMP resolves on every request, so a sign-in takes effect on
 the next turn without a restart. An API key needs no tenant headers, and storing
-one removes the tenant cache so a previous account's ids cannot ride along.
+one records no tenant binding for that key; another account's ids cannot ride along.
 
 The two mechanisms are separate and neither substitutes for the other. The
 tenant headers identify the billed tenant and authenticate nothing; a refresh
@@ -174,16 +174,16 @@ that used to succeed, report the change; do not treat it as a local fault.
 |---|---|---|
 | Id token, refresh token, expiry, tenant | OMP's credential store under `~/.omp/agent` | Keyed by the exact provider id; written only by OMP |
 | Vibe API key | The same store, marked as an API-key credential | Long-lived, no refresh token |
-| Organization and workspace ids | `~/.omp/mistral-vibe-tenant.json` | Mode `0600`; a cache, used only by the device-grant credential |
-| Seat and API meters | `~/.omp/mistral-vibe-quota.json` | Mode `0600`; no token; overwritten on every successful read |
+| Organization and workspace ids | Identity-suffixed metadata under the active profile's OMP agent directory | Mode `0600`; bound to profile/endpoint/credential; requests use the selected token's explicit binding |
+| Seat and API meters | Native host usage cache plus identity-bound metadata fallback | Mode `0600` for metadata; additionally workspace-bound; no selected credential means no displayed meter |
 | Credential block | OMP's agent database, table `auth_credential_blocks` | Written by OMP after a refresh throw |
 | Block row columns | `provider_key`, `block_scope`, `blocked_until_ms` | `mistral-vibe`, `oauth-refresh-failure`, epoch milliseconds |
 
-Neither cache file authenticates anything, and deleting one does not revoke a
-credential. A deleted tenant cache is repaired from the credential on the next
-request when the credential carries a tenant, and rewritten on the next sign-in
-or refresh. When the credential carries no tenant and the cache is gone, turns
-answer `401` until the next sign-in.
+Metadata caches authenticate nothing, and deleting them does not revoke a
+credential. Request tenant headers come only from the selected token's explicit
+binding, populated from its credential tenant; a plain key needs no tenant.
+Missing or mismatched metadata is never replaced with another account's cache.
+Legacy unbound files are ignored rather than migrated.
 
 ## Refresh failures and credential blocks
 
@@ -329,11 +329,11 @@ without one, which is why a base-URL change and a tenant fix behave differently.
 | Symptom | Cause | Action |
 |---|---|---|
 | `422` with `loc ["body","store"]` | OMP added `store: false` because the endpoint is not a known provider host, and the API forbids unknown keys | Keep `compat.supportsStore: false` on every model |
-| `422` with `loc ["body","thinking"]` | A `thinking` field reached the API; Mistral's field is `reasoning_effort` | Keep the request hook's delete of `thinking`, and `compat.thinkingFormat: "openai"` |
-| `422 extra_forbidden` naming `reasoning_content` | A replayed assistant message carried OpenAI's field, which Mistral's schema does not have | The shaper deletes it on every call; confirm the hook ran and no proxy re-added it |
+| `422` with `loc ["body","thinking"]` | A `thinking` field reached the API; Mistral's field is `reasoning_effort` | Keep the final provider-stream shaper's deletion and `compat.thinkingFormat: "openai"` |
+| `422 extra_forbidden` naming `reasoning_content` | A replayed assistant message carried OpenAI's field | Confirm the provider stream shaped its final payload and no proxy re-added it |
 | `422` naming `reasoning_effort` | A level the model does not accept reached the API | The provider clamps to the nearest accepted level; if it still fails, that model's ladder is wrong |
 | `422` after pointing the base URL at a proxy | A proxy re-serialized the body and added fields | Capture both paths and compare the bodies |
-| A request without `temperature` | The request hook did not run, or a proxy rewrote the body | Inspect the capture; the CLI parity value is `temperature: 1` |
+| A request without `temperature` | Final provider-stream shaping did not run, or a proxy rewrote the body | Inspect the capture; the CLI parity default is `temperature: 1` |
 
 `store`, `thinking`, and `reasoning_content` are the three body fields measured
 to fail this way. All three are controlled by the provider, so a `422` on any of
@@ -352,18 +352,18 @@ that name is the fastest way to repair a drift.
 | The free tier shows a price | The free id has non-zero rates | The free tier is the one id that must stay at zero |
 | Thinking text is missing, including under a print-thoughts run | `compat.mistralReasoningContentParts` is absent or false | Set it on every model; it is the only switch that parses typed thinking parts |
 | Thinking appears for part of the answer only | A host that expects a string in `delta.content` drops the mixed list that closes reasoning and starts the text | Accept both a list and a string; the stream moves through three phases |
-| The thinking picker offers a level the model rejects | `thinking.effortMap` does not cover OMP's ladder | Map the wider levels to accepted ones; the request hook clamps as well |
+| The thinking picker offers a rejected level | Model effort mapping or final prepared-payload clamp is wrong | Check the reviewed ladder and actual request effort; do not replace utility effort with session picker state |
 | `off` still produces reasoning | The model has no `none` level, so `off` omits `reasoning_effort` and the server default applies | Expected for the models whose ladder starts at `low` |
 | A model disappears from `omp models` | The id is missing from the catalogue, the plugin is not linked, or no credential exists | Re-link, sign in, restart |
 | A client of the standalone proxy receives `model_not_found` | The requested id is not one of the six and matches no public alias | Use a seat id; the error lists the available ids |
 
-The catalogue is static by choice. OMP does call `fetchDynamicModels` for an
-extension-registered provider on the tested `19.4.4` and `19.4.8` builds, but
-this provider registers neither that hook nor `discoverModels`, so the model
-rows are exactly the ids the provider declares: no runtime fetch can add,
-rename, or reprice a model. A catalogue edit therefore needs a restart, and a
-seat-side addition needs a code change. A live roster would also carry no price
-or reasoning ladder; do not add the hook without a merge and a mapping test.
+OMP `19.4.8` calls `fetchDynamicModels` for extension providers and preserves
+dynamic cost, thinking, and output caps. Vibe's declared model-catalog schema
+does not supply prices or output caps, so adoption needs explicit enrichment
+and mapping checks. Supplying static and dynamic rows does not remove retired
+static ids: the host unions them, even after successful nonempty or empty live
+responses. See [models.md](models.md) for catalogue and compaction policy,
+and [evidence.md](evidence.md#omp-1948-recheck) for the audit controls.
 
 OMP also hides OAuth providers until a credential exists for them. `No models
 matching "mistral-vibe"` before the first sign-in is expected; the same message

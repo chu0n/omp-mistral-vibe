@@ -1,12 +1,23 @@
 # Models, prices, and reasoning
 
-The provider publishes the Vibe seat's models. The catalogue is static: every
-wire id, context window, output cap, price and reasoning ladder is maintained
-by hand. OMP can call `fetchDynamicModels` for an extension-registered provider,
-but this one does not register the hook: a live row carries no price or
-reasoning ladder, so a dynamic roster alone would misreport cost and drop the
-effort choices. The standalone proxy serves the same rows from its own copy of
-the table.
+The extension and standalone proxy maintain matching model tables. OMP
+`19.4.8` can also call `fetchDynamicModels` for an extension provider, and its
+`ProviderModelConfig` carries `cost`, `thinking`, and `maxTokens`. Those are
+host capabilities, not fields guaranteed by a vendor roster.
+
+Vibe `3.2.1` reads `/model-catalog?surface=vibe-code`, whose declared schema
+includes reasoning levels, context, vision, tools, and requirements, but not
+prices or output caps. A live roster therefore still needs reviewed price and
+output policies. Supplying both static and dynamic rows creates a union: static
+ids omitted by a successful live response survive, even when that response is
+empty. See [evidence.md](evidence.md#omp-1948-recheck) for the audit controls;
+they do not verify any pending plugin discovery change.
+
+Static membership remains deliberate. Authoritative live retirement needs host
+support to suppress static overlays after successful discovery, carry unknown
+pricing through cache/registry/UI without substituting free costs, and expose
+cancellable endpoint/credential/workspace-scoped discovery context. No dynamic
+poller or guessed prices/output caps bypasses those blockers.
 
 Prices are USD per million tokens and are Mistral's list prices for the same
 tokens on the API. The seat bills as a subscription, so these numbers are not an
@@ -17,15 +28,15 @@ invoice; they exist so the host's cost readout reports a real figure instead of
 
 | Wire id | Display name | Context | Max output | Vision | Reasoning levels | Input | Cached | Output |
 |---|---|---|---|---|---|---|---|---|
-| `mistral-large-4-0` | Mistral Large 4 | 1,000,000 | 32000 ¹ | yes | low, medium, high | 0.70 | 0.07 | 2.10 |
+| `mistral-large-4-0` | Mistral Large 4 | 1,048,576 | 32000 ¹ | yes | low, medium, high | 0.70 | 0.07 | 2.10 |
 | `mistral-medium-latest` | Mistral Medium 3.5 (deprecated) | 262,144 | 32000 ¹ | yes | none, high | 1.50 | 0.15 | 7.50 |
-| `zai-glm-5-3` | GLM 5.3 (Mistral Hosted) | 1,000,000 | 128000 | no | low, high, max | 1.40 | 0.14 | 4.40 |
-| `zai-glm-5-3-flash` | GLM 5.3 Flash | 1,000,000 | 128000 | yes | low, high, max | 0.15 | 0.03 | 0.50 |
+| `zai-glm-5-3` | GLM 5.3 (Mistral Hosted) | 1,048,576 | 128000 | no | low, high, max | 1.40 | 0.14 | 4.40 |
+| `zai-glm-5-3-flash` | GLM 5.3 Flash | 1,048,576 | 128000 | yes | low, high, max | 0.15 | 0.03 | 0.50 |
 | `zai-glm-5-3-flash-vibe-free` | GLM 5.3 Flash (Vibe free) | 262,144 | 32000 ¹ | yes | low, high, max | 0 | 0 | 0 |
-| `deepseek-v4-1-flash-1017` | DeepSeek V4.1 Flash | 1,000,000 | 128000 | yes | none, low, high, max | 0.30 | 0.007 | 1.20 |
+| `deepseek-v4-1-flash-1017` | DeepSeek V4.1 Flash | 1,048,576 | 128000 | yes | none, low, high, max | 0.30 | 0.007 | 1.20 |
 
-¹ Defensive cap. The vendor publishes no output limit for this id, so the
-catalogue applies the provider's 32000-token default.
+¹ Output policy fallback. The vendor publishes no output limit for this id,
+so the catalogue requests 32000 tokens; this is not a backend cap.
 
 Context and max output are tokens; the last three columns are USD per million
 tokens.
@@ -104,6 +115,47 @@ The proxy sends `max_tokens` from the same table unless the client sets
 `max_tokens` or `max_completion_tokens`, which takes precedence and must be a
 positive integer.
 
+### Context window versus compaction threshold
+
+The official Vibe footer uses the compaction threshold, not the hard context
+window, as its context gauge denominator. A filtered local metadata read on
+2026-12-08 found two cached catalogues agreeing on these values:
+
+| Models | Context window | Cached explicit threshold | Effective threshold |
+|---|---|---|---|
+| Large 4, GLM 5.3, paid GLM Flash, DeepSeek | 1,048,576 | 400,000 | 400,000 |
+| Medium 3.5, free GLM Flash | 262,144 | null | 202,144 |
+
+Vibe's generic default is the bounded `min(256000, window - 60000)`,
+not 400,000. A null threshold on a 262,144-token window therefore yields
+202,144; the four large rows use explicit cached 400,000 overrides.
+The plugin's four large context entries now follow that cached metadata,
+not an inference from Vibe's built-in Large 4 fallback. Cached metadata can be
+stale and does not prove current backend enforcement. See
+[evidence.md](evidence.md#omp-1948-recheck) for the filtered-read method.
+
+OMP `19.4.8` already exposes `compaction.modelThresholds`. Exact
+`provider/model-id` keys win over the longest matching `*` prefix.
+Persisted fixed strings `"f400000"` and `"f202144"` mean exact triggers;
+a bare number is a base window scaled by the configured percentage or reserve,
+not an exact trigger. Persisted `"f256k"` is invalid, although interactive
+typed input accepts suffixes and normalizes them before storage.
+For example, existing host policy can express:
+
+```yaml
+compaction:
+  modelThresholds:
+    mistral-vibe/mistral-large-4-0: f400000
+    mistral-vibe/zai-glm-5-3: f400000
+    mistral-vibe/zai-glm-5-3-flash: f400000
+    mistral-vibe/deepseek-v4-1-flash-1017: f400000
+    mistral-vibe/mistral-medium-latest: f202144
+    mistral-vibe/zai-glm-5-3-flash-vibe-free: f202144
+```
+
+These are optional host policy examples, not plugin options or applied user
+settings. They neither change backend limits nor prove a pending runtime fix.
+
 ## Prices
 
 Rates are input, cached input and output, in USD per million tokens. They are
@@ -134,9 +186,10 @@ A vendor price change usually moves input and cached input together. When the
 page publishes a cached rate, copy it; when it publishes only input and output,
 keep the ratio above.
 
-Caching is a server-side optimisation with a request-side hint:
-`prompt_cache_key` is sent per session and documented as a hint, not a guarantee.
-The proxy sends the conversation key; the extension sends the session id.
+Caching is a server-side optimisation with a request-side hint, not a guarantee.
+The proxy sends a conversation key. The extension enables native
+`supportsPromptCacheKey` and leaves OMP's cache policy untouched: session-derived
+defaults, explicit request keys, and `cacheRetention: "none"` remain authoritative.
 
 ## The free tier
 
@@ -188,8 +241,9 @@ OMP resolves a level in two steps, and this provider adds a third:
 1. `compat.reasoningEffortMap` — first precedence. This provider leaves it unset.
 2. `thinking.effortMap` — the host's step when the first map is absent. Set on
    every model.
-3. The per-call clamp in `thinkingFor()`. It runs last, on whatever value the host
-   put in the body, so a wider picker cannot produce a rejected request.
+3. The per-call clamp in `thinkingFor()`, applied last by the provider stream's
+   composed `onPayload`. It prefers the prepared request's effort, never session
+   picker state; utility requests keep their own effort.
 
 The real thinking keys are the model-level
 `thinking: { mode: "effort", efforts, effortMap }` and
@@ -266,9 +320,9 @@ for the tie reason above.
 
 ### `off` and models that cannot disable reasoning
 
-`thinkingFor()` treats the level string `off` as the disabled state. It returns
-`none` when the model accepts that value, and `undefined` otherwise; the request
-hook then deletes `reasoning_effort` instead of sending an unsupported value.
+Native `compat.reasoningDisableMode: "none-effort"` applies only to Medium
+and DeepSeek, which explicitly accept `none`. Other models retain omission for
+off. The final shaper clamps prepared wire effort, without a session override.
 
 | Behaviour | Models |
 |---|---|
@@ -288,9 +342,9 @@ who needs a guaranteed non-reasoning turn must choose Medium 3.5 or DeepSeek.
 | Provider clamp | `thinkingFor(id, level)` | `extensions/lib/request.ts` |
 
 `efforts` excludes `none`, so the picker holds only levels a model can be
-explicitly set to; the disabled state is a separate control that reaches the
-provider as the level `off`. Medium 3.5 is the extreme case: its ladder is
-`["high"]` and every enabled choice produces `high`.
+explicitly set to. Native options map the disabled state according to each
+model's reviewed policy; the shaper reads the resulting payload effort.
+Medium 3.5's enabled ladder is `["high"]`.
 
 Because `effortMap` is built from `thinkingFor`, a level the picker offers always
 has a defined wire value, and a level it does not offer still clamps instead of
@@ -390,7 +444,8 @@ Re-test after any ladder or clamp change:
 
 | Item | Source | Class |
 |---|---|---|
-| Wire ids, context windows, vision flags | `GET /v1/models` from the seat, as the Vibe CLI caches it | Measured |
+| Context windows and explicit compaction thresholds | Coordinator's filtered local cached catalogue metadata read, 2026-12-08; two catalogues agree | Verified in code — localCachedMetadata; may be stale, not live enforcement |
+| Wire ids and vision flags | Earlier `GET /v1/models` seat capture | Measured, historical |
 | Reasoning ladders | vendor model cards; the cached catalogue is consistent with them | Documented |
 | Input, cached and output prices | vendor price list and model cards, read 2026-12-03 | Documented |
 | Output caps | vendor model cards, read 2026-12-03; the catalogue cache records none | Documented |

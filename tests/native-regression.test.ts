@@ -1,0 +1,235 @@
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
+import type { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
+import { createPlanStream } from "../extensions/lib/native.js";
+import { createPlanProvider, PLAN_PROVIDER_ID } from "../extensions/lib/provider.js";
+import { readQuota, rememberCredentialTenant, tenantForAccess } from "../extensions/lib/plan.js";
+import { shapeRequestBody } from "../extensions/lib/request.js";
+import { planUsageProvider, usageCredentialKey } from "../extensions/lib/usage.js";
+
+mock.module("@oh-my-pi/pi-ai/providers/openai-completions", () => ({
+  streamOpenAICompletions: () => { throw new Error("No inference allowed in offline tests"); },
+}));
+
+const originalEnv = { ...process.env };
+let home: string;
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "vibe-native-"));
+  process.env.PI_CODING_AGENT_DIR = home;
+  process.env.MISTRAL_VIBE_QUOTA = join(home, "quota");
+  process.env.MISTRAL_VIBE_TENANT = join(home, "tenant");
+  process.env.MISTRAL_VIBE_UI = join(home, "ui");
+});
+afterEach(() => {
+  rmSync(home, { recursive: true, force: true });
+  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
+  Object.assign(process.env, originalEnv);
+});
+
+const tenantA = { organizationId: "org-a", workspaceId: "ws-a" };
+const tenantB = { organizationId: "org-b", workspaceId: "ws-b" };
+const body = (effort?: string) => ({
+  model: "mistral-large-4-0", metadata: { client_name: "vibe_client", call_source: "vibe_code" },
+  messages: [{ role: "user" }], ...(effort ? { reasoning_effort: effort } : {}),
+});
+
+test("request effort wins over session effort and shaping leaves native cache policy alone", () => {
+  const shaped = shapeRequestBody(body("low"), "session", "high");
+  expect(shaped).toMatchObject({ reasoning_effort: "low", metadata: { call_source: "vibe_code" } });
+  expect(shaped).not.toHaveProperty("prompt_cache_key");
+  expect(shapeRequestBody({ ...body("low"), prompt_cache_key: "caller-cache" }, "session", "high"))
+    .toHaveProperty("prompt_cache_key", "caller-cache");
+});
+
+test("only reviewed none-capable models opt into native none-effort disable mode", () => {
+  const provider = createPlanProvider();
+  for (const model of provider.models) {
+    expect(model.compat?.supportsPromptCacheKey).toBe(true);
+    expect(model.compat?.reasoningDisableMode).toBe(
+      ["mistral-medium-latest", "deepseek-v4-1-flash-1017"].includes(model.id) ? "none-effort" : undefined,
+    );
+  }
+  expect(shapeRequestBody({ ...body("none"), model: "mistral-medium-latest" }, "s"))
+    .toHaveProperty("reasoning_effort", "none");
+  for (const model of provider.models) {
+    expect(model.contextWindow).toBe(
+      ["mistral-medium-latest", "zai-glm-5-3-flash-vibe-free"].includes(model.id) ? 262_144 : 1_048_576,
+    );
+  }
+});
+
+test("native wrapper delegates once, composes onPayload, and keeps each selected OAuth tenant", async () => {
+  const provider = createPlanProvider();
+  provider.oauth.getApiKey?.({ access: "oauth-a", refresh: "r-a", expires: 1, tenant: tenantA });
+  provider.oauth.getApiKey?.({ access: "oauth-b", refresh: "r-b", expires: 1, tenant: tenantB });
+  const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
+  // The fake adapter records a native dispatch without parsing or opening a stream.
+  const native: typeof streamOpenAICompletions = (...args) => {
+    captured.push(args);
+    return {} as AssistantMessageEventStream;
+  };
+  const stream = createPlanStream(native);
+  const model = {
+    ...provider.models[0], provider: PLAN_PROVIDER_ID, api: "openai-completions", baseUrl: "http://127.0.0.1/v1",
+    headers: { ...provider.headers, "X-External-Organization-Id": "wrong", "x-external-workspace-id": "wrong" },
+  } as Parameters<typeof native>[0];
+  const context = { messages: [] };
+  let payloadCalls = 0;
+  for (const key of ["oauth-a", "oauth-b", "plain-key"]) {
+    stream(model, context, { apiKey: key, sessionId: "native-session", cacheRetention: "none", onPayload: () => {
+      payloadCalls++;
+      return { ...body("low"), messages: [{ role: "user" }, { role: "assistant", reasoning_content: "strip" }] };
+    } });
+  }
+  expect(captured).toHaveLength(3);
+  for (const [index, [, , options]] of captured.entries()) {
+    expect(options?.cacheRetention).toBe("none");
+    const shaped = await options?.onPayload?.(body("high"));
+    expect(shaped).toMatchObject({ reasoning_effort: "low", metadata: { session_id: "native-session", call_source: "vibe_code" } });
+    expect(shaped).not.toHaveProperty("prompt_cache_key");
+    expect(shaped).toHaveProperty("messages.1.role", "assistant");
+    expect(shaped).not.toHaveProperty("messages.1.reasoning_content");
+    expect(options?.headers?.["X-External-Organization-Id"]).toBeUndefined();
+    expect(options?.headers?.["x-external-organization-id"]).toBe(index === 0 ? "org-a" : index === 1 ? "org-b" : undefined);
+    expect(options?.headers?.["x-external-workspace-id"]).toBe(index === 0 ? "ws-a" : index === 1 ? "ws-b" : undefined);
+    expect(options?.headers?.["user-agent"]).toBe(provider.headers["user-agent"]);
+    expect(options?.headers?.["x-affinity"]).toBe(provider.headers["x-affinity"]);
+  }
+  expect(payloadCalls).toBe(3);
+  expect(tenantForAccess("plain-key")).toBeUndefined();
+});
+
+function usageFetch(payg: unknown, seen: Headers[]) {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    seen.push(new Headers(init?.headers));
+    if (String(input).endsWith("/billing/subscription")) return Response.json({ plan_name: "EDU" });
+    return Response.json({
+      vibe_budget: { usage_percentage: 100, initial_budget: 150, reset_at: "2027-01-01T00:00:00Z", ...(payg === undefined ? {} : { payg_enabled: payg }) },
+      api_budget: { usage_percentage: 100, initial_budget: 15 },
+    });
+  }) as typeof fetch;
+}
+
+for (const payg of [false, true, undefined, "false"]) {
+  test(`native usage enforces seat only for explicit PAYG false: ${String(payg)}`, async () => {
+    const headers: Headers[] = [];
+    const report = await planUsageProvider.fetchUsage({
+      provider: PLAN_PROVIDER_ID, credential: { type: "api_key", apiKey: "synthetic-key" },
+    }, { fetch: usageFetch(payg, headers) });
+    expect(report?.limits).toHaveLength(payg === false ? 1 : 0);
+    if (payg === false) expect(report?.limits[0]).toMatchObject({ id: "vibe-seat", status: "exhausted", amount: { usedFraction: 1 } });
+    expect(report?.metadata?.apiUsedPercent).toBe(100);
+    expect(report?.notes).toContain("API guard is informational; it does not gate Vibe seat requests.");
+    expect(report?.limits.some((limit) => limit.id.includes("api"))).toBe(false);
+    for (const header of headers) expect(header.get("x-external-organization-id")).toBeNull();
+  });
+}
+
+test("OAuth usage scopes identity and never substitutes an ambient tenant", async () => {
+  rememberCredentialTenant("oauth-other", tenantB);
+  const headers: Headers[] = [];
+  const report = await planUsageProvider.fetchUsage({ provider: PLAN_PROVIDER_ID, credential: {
+    type: "oauth", accessToken: "oauth-selected", accountId: "account-a", orgId: "org-a", projectId: "ws-a",
+  } }, { fetch: usageFetch(false, headers) });
+  expect(report?.limits[0].scope).toMatchObject({ accountId: "account-a", orgId: "org-a", projectId: "ws-a" });
+  for (const header of headers) expect(header.get("x-external-organization-id")).toBe("org-a");
+  let calls = 0;
+  const noFetch = async () => { calls++; throw new Error("must not fetch"); };
+  for (const credential of [{ type: "api_key" as const }, { type: "oauth" as const, accessToken: "no-tenant" }]) {
+    expect(await planUsageProvider.fetchUsage({ provider: PLAN_PROVIDER_ID, credential }, { fetch: noFetch })).toBeNull();
+  }
+  expect(calls).toBe(0);
+});
+
+test("usage respects abort and endpoint/profile identity changes", async () => {
+  const key = usageCredentialKey("synthetic-key");
+  process.env.PI_CODING_AGENT_DIR = join(home, "second-profile");
+  expect(usageCredentialKey("synthetic-key")).not.toBe(key);
+  process.env.MISTRAL_VIBE_BASE = "http://127.0.0.1:1/v1";
+  expect(usageCredentialKey("synthetic-key")).not.toBe(key);
+  let calls = 0;
+  const noFetch = async () => { calls++; throw new Error("must not fetch"); };
+  expect(await planUsageProvider.fetchUsage({ provider: PLAN_PROVIDER_ID, baseUrl: "http://127.0.0.1:2/v1", credential: {
+    type: "api_key", apiKey: "synthetic-key",
+  } }, { fetch: noFetch })).toBeNull();
+  await expect(planUsageProvider.fetchUsage({ provider: PLAN_PROVIDER_ID, signal: AbortSignal.abort(), credential: {
+    type: "api_key", apiKey: "synthetic-key",
+  } }, { fetch: noFetch })).rejects.toThrow();
+  expect(calls).toBe(0);
+});
+
+test("footer reads native cache, invalidates only matching disabled credential, and clears after missing login", async () => {
+  // Delayed loading exercises the extension boundary after mocking its host-only import.
+  const plugin = (await import("../extensions/index.js")).default;
+  const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+  let status: string | undefined;
+  let selected: string | undefined = "selected-key";
+  let reportsRead = 0;
+  const quota = { usedPercent: 25, budget: 100, currency: "USD", resetAt: "", payg: false, fetchedAt: 1 };
+  plugin({ registerProvider: () => {}, registerCommand: () => {}, on: (event: string, handler: typeof handlers[string]) => {
+    handlers[event] = handler;
+  } } as never);
+  const ctx = { hasUI: true, ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } }, modelRegistry: {
+    getApiKeyForProvider: async () => selected,
+    authStorage: { usage: { reports: async () => { reportsRead++; return [{ provider: PLAN_PROVIDER_ID, limits: [], fetchedAt: 1, metadata: {
+      credentialId: 42, credentialKey: usageCredentialKey("selected-key"), vibeQuota: quota,
+    } }]; } } },
+  } };
+  await handlers.session_start({}, ctx);
+  expect(status).toContain("25.00%");
+  await handlers.credential_disabled({ provider: PLAN_PROVIDER_ID, credentialId: 99 }, ctx);
+  expect(status).toContain("25.00%");
+  await handlers.credential_disabled({ provider: PLAN_PROVIDER_ID, credentialId: 42 }, ctx);
+  expect(status).toBeUndefined();
+  selected = undefined;
+  await handlers.turn_end({}, ctx);
+  expect(status).toBeUndefined();
+  expect(reportsRead).toBe(1);
+});
+
+test("empty native reports never bypass host refresh policy or revive scoped disk quota", async () => {
+  const access = "refresh-off-fixture-key";
+  const cached = await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID, credential: { type: "api_key", apiKey: access },
+  }, { fetch: usageFetch(true, []) });
+  expect(cached?.metadata?.vibeQuota).toBeDefined();
+  expect(readQuota(access)?.usedPercent).toBe(100);
+
+  // Load after the host-only native transport import has been mocked.
+  const plugin = (await import("../extensions/index.js")).default;
+  const hooks: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+  let command: ((args: string, ctx: unknown) => Promise<string>) | undefined;
+  let status: string | undefined = "previous meter";
+  let reportReads = 0;
+  let directFetches = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    directFetches++;
+    throw new Error("Native empty-report policy must not trigger a direct fetch");
+  }) as typeof fetch;
+  try {
+    plugin({
+      registerProvider: () => {},
+      registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
+      on: (event: string, handler: typeof hooks[string]) => { hooks[event] = handler; },
+    } as never);
+    const ctx = {
+      hasUI: true,
+      ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } },
+      modelRegistry: {
+        getApiKeyForProvider: async () => access,
+        authStorage: { usage: { reports: async () => { reportReads++; return []; } } },
+      },
+    };
+    await hooks.session_start({}, ctx);
+    expect(status).toBeUndefined();
+    expect(await command!("status", ctx)).toContain("unknown — run /login");
+    expect(reportReads).toBe(2);
+    expect(directFetches).toBe(0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

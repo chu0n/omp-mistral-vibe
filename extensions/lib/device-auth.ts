@@ -81,6 +81,7 @@ export async function oidcEndpoints(
   doFetch: typeof fetch = fetch,
   signal?: AbortSignal,
 ): Promise<OidcMetadata> {
+  signal?.throwIfAborted();
   const cached = metadataCache.get(issuer);
   if (cached && Date.now() - cached.at < METADATA_TTL_MS) return cached.value;
 
@@ -95,9 +96,10 @@ export async function oidcEndpoints(
       lastError = new Error(`HTTP ${response.status}`);
       await response.body?.cancel();
     } catch (error) {
+      signal?.throwIfAborted();
       lastError = error;
     }
-    if (attempt < 2) await delay(400 * 2 ** attempt);
+    if (attempt < 2) await delay(400 * 2 ** attempt, undefined, { signal });
   }
   if (!response) {
     throw lastError instanceof Error ? lastError : new Error("OIDC discovery unreachable");
@@ -107,6 +109,7 @@ export async function oidcEndpoints(
     device_authorization_endpoint?: unknown;
     token_endpoint?: unknown;
   };
+  signal?.throwIfAborted();
   if (
     typeof payload.device_authorization_endpoint !== "string" ||
     typeof payload.token_endpoint !== "string"
@@ -173,15 +176,16 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
         continue;
       }
       if (poll.error) {
-        return { status: "failed", detail: `${poll.error}: ${poll.error_description ?? ""}`.trim() };
+        return { status: "failed", detail: "device authorization was rejected" };
       }
       const tokens = readTokens(poll, settings);
       if (!tokens) return { status: "failed", detail: "token response lacked an id_token" };
+      options.signal?.throwIfAborted();
       return { status: "completed", subject: tokens.subject, tokens };
     }
     return { status: "timeout", detail: "device approval did not finish in time" };
-  } catch (error) {
-    return { status: "failed", detail: error instanceof Error ? error.message : String(error) };
+  } catch {
+    return { status: "failed", detail: options.signal?.aborted ? "sign-in cancelled" : "device sign-in failed" };
   }
 }
 
@@ -191,6 +195,7 @@ async function postForm(
   fields: Record<string, string>,
   signal?: AbortSignal,
 ): Promise<{ response: Response; payload: Record<string, unknown> }> {
+  signal?.throwIfAborted();
   const response = await doFetch(url, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -198,6 +203,7 @@ async function postForm(
     signal: boundedSignal(signal),
   });
   const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  signal?.throwIfAborted();
   return { response, payload };
 }
 
@@ -222,7 +228,7 @@ async function postFormRetry(
       if (signal?.aborted) throw error;
       lastError = error;
     }
-    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** attempt));
+    if (attempt < 2) await delay(400 * 2 ** attempt, undefined, { signal });
   }
   // A dead socket is not an HTTP answer: surface the real failure.
   if (!last) throw lastError instanceof Error ? lastError : new Error("device endpoint unreachable");

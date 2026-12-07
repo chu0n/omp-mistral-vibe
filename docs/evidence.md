@@ -146,11 +146,12 @@ process and the session travels in the request body.
 
 ## OMP 19.4.8 recheck
 
-The 19.4.6–19.4.8 leads were tested on 2026-12-08 in disposable profiles
-against OMP `19.4.8`, with older binaries for negative controls. No seat turn
-was made; every probe used a scratch extension and a local HTTP stub. The
-scratch files are not part of this repository, and the stub answered with
-synthetic rows and SSE frames.
+The original 19.4.6–19.4.8 controls are historical observations, not trusted
+conclusions about all paths or pending fixes. On 2026-12-08, source correction
+used cached OMP tag `19.4.8` (`72d16a4…`) and Vibe tag `3.2.1` (`0634fdb…`).
+The coordinator independently ran local installed-host and plugin controls
+listed below. This documentation pass made no new live test, used no credential,
+and made no account or inference request. Synthetic controls have no account class.
 
 | Claim | Date | Method | Class |
 |---|---|---|---|
@@ -161,16 +162,65 @@ synthetic rows and SSE frames.
 | `finish_reason: "model_length"` ends a turn as a length stop on `19.4.8` | 2026-12-08 | local SSE stub, `omp -p --mode json`, `openai-completions`: `stopReason: "length"`; the same stub on `19.4.5` gave `stopReason: "error"` and `Provider finish_reason: model_length` | Measured |
 | The built-in `mistral` login row and this provider's `mistral-vibe` row are two entries with distinct ids | 2026-12-08 | RPC `get_login_providers` in a profile without the extension and with it; built-in auth KDL names provider `mistral`, the extension registers `mistral-vibe` | Measured and Verified in code |
 | One invalid `models.yml` model entry is skipped without discarding the provider's valid model, URL, key, or headers | 2026-12-08 | profile with a `contextWindow: 0` row and a valid row; `omp models` named the skipped entry, and a turn on the valid row reached the stub with the provider header | Measured |
-| The status row survives a model switch and repaints on demand | 2026-12-08 | RPC `set_model` twice around `/mistral-vibe status`; every `setStatus` for `mistral-vibe` carried text, never a clear | Measured |
-| The auth-broker CAS fix is broker-only and this machine has no broker | 2026-12-08 | `omp auth-broker status` reports none configured; the installed binary has `disable-if-matches`; the local SQLite refresh still compares and sets | Verified in code |
-| The keyring write-lock fix is present and the Windows vault does not prompt | 2026-12-08 | `rekey` stores the vault key before opening the write transaction (#21953); Windows Credential Manager is not an interactive keyring; no session start stalled in any run | Verified in code |
+| A model-only switch did not clear this provider's status row; in-flight account switching remains open (F5 reopened) | 2026-12-08 | earlier RPC `set_model` twice around `/mistral-vibe status`; retained negative, not an account-switch race | Verified in code — runtimeReproduced, model-only |
+| The broker disable-if-matches fix and local credential CAS are distinct (F6 reopened) | 2026-12-08 | cached host tag source; `ai/src/auth/sqlite-credential-store.ts:207–221` uses parsed `Bun.deepEquals` after string equality, so whitespace/key order do not cause a mismatch; earlier broker-status control recorded none configured | Verified in code — sourceVerified, no rotation race reproduced |
+| The vault write precedes the write transaction; interactive-keyring race remains open (F7 reopened) | 2026-12-08 | cached host tag source around `rekey`; earlier Windows starts did not stall, but did not trigger an interactive prompt | Verified in code — sourceVerified; platform negative only |
 | Mistral Large 4 accepts `low`, `medium`, and `high` only | 2026-12-08 | vendor reasoning page states `none`, `minimal`, `xhigh`, and `max` are not aliases for this id | Documented |
 
-The dynamic-fetch result is a host capability, not a catalogue change: this
-provider still registers a static table and no `fetchDynamicModels` hook. The
-hook is viable if the static table is ever replaced, but a dynamic row carries
-no price or reasoning ladder, so adoption would need a merge with the static
-rows and a mapping test of its own.
+Additional correction and control rows, all dated from the local date command:
+
+| Claim | Date | Method | Class |
+|---|---|---|---|
+| Dynamic `ProviderModelConfig` carries cost, thinking, and output cap | 2026-12-08 | cached host `extensibility/extensions/types.ts:2530–2569`; coordinator's `host-probe.ts` exercised installed OMP and retained rich dynamic prices/thinking | Verified in code — sourceVerified and runtimeReproduced host control |
+| Static and dynamic registration is a union, not failure-only fallback | 2026-12-08 | coordinator's installed-host `host-probe.ts`: retired static row survived successful nonempty and empty live rosters | Verified in code — runtimeReproduced host control |
+| Vibe declares reasoning/context/vision/tools/requirements but no prices/output caps at `/model-catalog?surface=vibe-code` | 2026-12-08 | cached Vibe `_constants.py`, `model_catalog/models.py`, and `config/layers/model_catalog.py` | Verified in code — sourceVerified schema, not a live response |
+| Unknown `pricingStatus` is not forwarded and remains an adoption blocker | 2026-12-08 | cached host extension-model type and projection allowlist; rich dynamic metadata does not add a pricing-status field | Verified in code — sourceVerified |
+| Extension-native usage is available on OMP `19.4.8` | 2026-12-08 | cached host `ProviderConfig.usage`; coordinator's `usage-probe.ts` used a synthetic adapter in actual installed OMP | Verified in code — sourceVerified and runtimeReproduced host control |
+| Native custom monthly quota rendering has a provider whitelist | 2026-12-08 | cached host `modes/interactive/status-quota.ts:16–24,67–80`: only `alibaba-token-plan`, `cursor`, `opencode-go`; not `mistral-vibe` | Verified in code — sourceVerified |
+| API guard must remain informational; PAYG above 100% must not imply blocked-seat health | 2026-12-08 | audit of separate API/seat meter semantics and Vibe PAYG footer policy; adapter constraint, not a new billing control | Verified in code — sourceVerified policy constraint |
+| Pre-fix plugin has shared-cache, tenant, request-effort, and off-display polling defects | 2026-12-08 | coordinator's local synthetic `plugin-probe.ts`; audit baseline only | Verified in code — runtimeReproduced pre-fix control |
+| Two adjacent `refreshQuota` calls made two budget and two subscription requests | 2026-12-08 | coordinator's local stub request counters; no account or billed inference | Verified in code — runtimeReproduced pre-fix control, not a billed-cost measurement |
+| Official Vibe footer uses compaction threshold, not hard context; built-in Large 4 has 1048576 context and 400000 threshold | 2026-12-08 | cached Vibe footer/session projection and `config/vibe_schema.py:235–248`; coordinator's local source-default assertions | Verified in code — sourceVerified and local assert control |
+| Bounded default `min(256000, window - 60000)` gives 202144 for window 262144 | 2026-12-08 | cached Vibe completion-profile bounds; coordinator locally asserted threshold functions | Verified in code — sourceVerified and local assert control |
+| Existing OMP compaction rules support exact `f400000`/`f202144`, not persisted `f256k`; bare numbers are scaled bases | 2026-12-08 | cached host `config/compaction-threshold.ts` parser, `applyCompactionThresholdPair`, and interactive suffix normalizer | Verified in code — sourceVerified |
+| Four large context windows are 1048576 with explicit 400000 compaction thresholds; Medium/free Flash are 262144 with null thresholds, yielding 202144 by generic default | 2026-12-08 | coordinator's filtered local metadata read using Python on the Vibe model catalogue cache: only `models[].id`, `max_context_length`, and `parameters.auto_compact_threshold`; two cached catalogues agree; no credential/account id/meter output or HTTP | Verified in code — localCachedMetadata, not live enforcement; cache may be stale |
+
+These controls establish host capability, audit baselines, and policy constraints.
+They are **not** verification of forthcoming auth, native, or proxy fixes.
+F2 is vendorDocumented, not runtimeReproduced. F3, F5, F6, and F7 remain reopened
+as described in [recheck-omp-19.4.8.md](recheck-omp-19.4.8.md); negative controls
+are retained rather than promoted into universal guarantees.
+
+### Local auth corrections (worker checks)
+
+| Claim | Date | Method | Class |
+|---|---|---|---|
+| Metadata binds profile/endpoint/credential, plus organization/workspace for meters; old unbound files are ignored, not migrated | 2026-12-08 | auth worker report: temporary synthetic profile/key/endpoint/workspace isolation regressions | Verified in code — worker-reported runtimeReproduced, coordinator integration pending |
+| No selected credential means no meter; tenant headers use selected-token binding only, never ambient fallback | 2026-12-08 | auth worker report: absent-credential and account-switch binding regressions; native callers need joined verification | Verified in code — worker-reported runtimeReproduced, coordinator integration pending |
+| Rotating refresh POST runs once; tenant/quota work precedes it, with no asynchronous validation after rotation | 2026-12-08 | auth worker report: dropped-response no-replay and refresh-budget abort regressions; other discovery/poll retry behavior retained | Verified in code — worker-reported runtimeReproduced, coordinator integration pending |
+| Aborted final validation returns no credential and writes no metadata | 2026-12-08 | auth worker report: budget/subscription response-body aborts for all three login methods and refresh/body aborts | Verified in code — worker-reported runtimeReproduced, coordinator integration pending |
+
+The auth worker's final report records `bun test tests/auth-regression.test.ts`:
+21 passed, 0 failed, 114 assertions, 2.22 seconds. Its PAYG follow-up covers
+explicit true/false and missing/nonboolean values in live synthetic responses
+and scoped cached metadata. These are not joined native caller or live checks.
+
+### Local native corrections (worker checks)
+
+| Claim | Date | Method | Class |
+|---|---|---|---|
+| Provider `stream` composes callbacks, shapes prepared effort last, and delegates once to the public OpenAI adapter; native cache keys/retention remain authoritative | 2026-12-08 | native worker report: injected-adapter request/callback/effort/cache regressions; pinned public subpath and provider-dispatch source | Verified in code — worker-reported runtimeReproduced; installed-host import/utility/disposal checks pending |
+| Tenant headers use selected request key only; plain keys stay tenant-free; OAuth identity carries account/org/project | 2026-12-08 | native worker report: interleaved selected tenants, stale header removal, plain-key and standard-identity regressions | Verified in code — worker-reported runtimeReproduced, coordinator integration pending |
+| Native usage emits enforced monthly seat only for explicit non-PAYG; API guard and true/unknown PAYG remain informational metadata | 2026-12-08 | native worker report: credential/endpoint/tenant/abort and explicit false/true/missing/malformed PAYG regressions; no informational-only host limit flag | Verified in code — worker-reported runtimeReproduced, coordinator integration pending |
+| Thin footer consumes host report cache without independent polling; matching invalidation/shutdown rejects stale repaint | 2026-12-08 | native worker report: selected-report, unrelated/matching credential-disabled, and next-read missing-login regressions | Verified in code — worker-reported runtimeReproduced; idle logout notification and visual proof remain open |
+
+The initial native worker check, `bun test tests/unit.test.ts
+tests/native-regression.test.ts`, passed 74 tests. A subsequent cold-cache
+regression raised that scoped result to 75 passing tests without changing
+production code. The joined acceptance below supersedes the pending status
+of these worker reports. Static roster/unknown-pricing/scoped-discovery,
+native monthly rendering, informational/PAYG limits, and immediate idle logout
+remain explicit host constraints.
 
 ## Standalone proxy
 
@@ -188,6 +238,50 @@ rows and a mapping test of its own.
 | A missing or wrong client token answers `401`, and `count_tokens` answers an estimate | 2026-12-05 | live proxy calls | Measured |
 | OMP finished a headless turn through the plugin against the free seat model | 2026-12-05 | `omp -p` with `--model mistral-vibe/<free id> --thinking low --no-session` | Measured |
 | A paid turn through the proxy moved `vibe_budget` from `24.975038%` to `24.975065%` while `api_budget` stayed at `100%` | 2026-12-05 | live `mistral-medium-latest` chat; `/v1/proxy/quota` before and after | Measured |
+
+### Local proxy corrections (worker checks)
+
+| Claim | Date | Method | Class |
+|---|---|---|---|
+| SSE errors fail all four dialects without successful termination; buffered requests return 502, streaming retains only text already sent | 2026-12-08 | proxy worker report: local synthetic error-only and partial-then-error regressions, including later would-be success chunks | Verified in code — worker-reported runtimeReproduced, coordinator integration pending |
+| Responses publishes complete tool names before argument events, at terminal close; ordinary text streams | 2026-12-08 | proxy worker report: split names/arguments, interleaved calls, delayed ids, snapshotted wire events; inspected cached OMP consumer's added-event name handling | Verified in code — worker-reported runtimeReproduced, coordinator integration pending |
+| Young malformed locks retain mtime-based grace; error-body deadline retains HTTP classification/retry-after; Anthropic cached/uncached usage separates | 2026-12-08 | proxy worker report: focused synthetic lock, stalled loopback error-body, and usage regressions | Verified in code — worker-reported runtimeReproduced, coordinator integration pending |
+
+The proxy worker reports `node --test proxy/test/server.test.mjs
+proxy/test/compat.test.mjs proxy/test/auth-store.test.mjs`: 106 passed,
+0 failed, command elapsed 8.56 seconds. This is an attributed local check,
+not an independently rerun coordinator result or live upstream measurement.
+
+## Joined offline acceptance 2026-12-08
+
+The coordinator ran these checks after the runtime owners finished. Synthetic
+keys and loopback responses are not real credentials or vendor measurements.
+Host probes used `--profile omp-dev` with isolated temporary HOME directories;
+the default profile did not load this checkout.
+
+| Claim | Date | Command or call and observed result | Class |
+|---|---|---|---|
+| Joined auth, native, catalogue, and proxy regressions pass | 2026-12-08 | `bun test`: 238 passed, 0 failed, 563 assertions across 9 files; includes cancellation, identity isolation, PAYG, cache-off, SSE errors, tool-name ordering, locks, and usage buckets | Verified in code |
+| Proxy works on its shipped runtime | 2026-12-08 | `npm run test:proxy`: 142 passed, 0 failed, 0 skipped on Node | Verified in code |
+| Installed OMP loads the public adapter import and dispatches through the checkout's provider stream | 2026-12-08 | `omp --profile omp-dev --no-extensions -e <loopback-harness> --config <offline-config> -p <synthetic-input> --model mistral-vibe/mistral-large-4-0 --thinking low --mode json --no-session`: one ordinary request plus three direct `completeSimple` utility calls completed against loopback; billing identity and tenant-free plain-key headers asserted | Verified in code |
+| Native utility calls preserve cache and reasoning controls | 2026-12-08 | The same installed-host harness asserted no prompt cache key for three `cacheRetention: "none"` calls, `reasoning_effort: "none"` for disabled Medium calls, and `low` for the ordinary Large 4 request | Verified in code |
+| Dynamic metadata works but static membership remains a union | 2026-12-08 | Isolated `omp --profile omp-dev models --no-extensions -e <discovery-harness> --json <synthetic-provider>`: dynamic prices/thinking survived; a retired static row survived both nonempty and empty successful live rosters | Verified in code |
+| Native usage collection and the thin custom footer work without vendor calls | 2026-12-08 | `omp --profile omp-dev usage --no-extensions -e <usage-harness> --json --provider <synthetic-provider>` returned a monthly report; actual TUI `/mistral-vibe status` rendered synthetic seat/API/PAYG values and `/mistral-vibe display off` then `display text` hid and restored the footer | Verified in code |
+| Cold-cache refresh-off behavior is intentional | 2026-12-08 | Actual synthetic TUI with `usage.refreshInterval: off` showed unknown meters despite successful doctor stubs; changing only the probe setting to `1m` rendered the meter. The added empty-report regression forbids direct polling or stale-cache resurrection | Verified in code |
+| Linked checkout health is clean apart from the expected absent manifest | 2026-12-08 | `omp --profile omp-dev plugin doctor`: 3 ok, 1 warning (`package_manifest: Not created yet`), 0 errors; no npm reinstall | Verified in code |
+| Published-file selection includes the wordmark used by the consumer | 2026-12-08 | `npm pack --ignore-scripts --pack-destination <temporary-directory> --json`, extract, import packed `branding.ts` in Bun: `logoText()` matched the source wordmark and `withLogo()` rendered it; banner absent | Verified in code |
+| Relative documentation file targets exist | 2026-12-08 | Temporary Python standard-library Markdown link check over HANDOFF, CONTRIBUTING, proxy README, and docs: passed; heading anchors not checked | Verified in code |
+
+The utility calls exercise the real native completion API with title/eval/
+compaction-like options; they do not claim that every full title, eval, or
+compaction workflow ran. The TUI's runtime key and request-key usage override
+were synthetic, in memory only, and did not seed or edit the credential store.
+The terminal was closed after observing the rendered states.
+
+No new live sign-in, refresh race, keyring prompt, vendor inference, meter read,
+or billing-attribution check ran. Those owner/platform gates and the explicit
+host constraints remain open; offline success does not renew the historical
+seat-billing measurement.
 
 ## Verification snapshot
 
@@ -217,7 +311,7 @@ credential and made no seat turn.
 | Will the host pass request or session context to a header function? | would let affinity follow the session instead of the process | a host API change plus a mock-provider test |
 | Does the client shape keep reaching the seat after further vendor changes? | it is the reason the provider exists | repeat the dated control monthly and after any vendor notice |
 | What levels does DeepSeek document? | the offered ladder is an inference | a vendor page, or a per-level rejection test |
-| Do dynamic model rows carry price, ladder, and output cap? | a live roster alone would render paid models as free | a live `GET /models` mapped into the catalogue |
+| Can dynamic catalogue adoption preserve honest unknown pricing and retire omitted models? | Rich host rows work, but `pricingStatus` is not forwarded and static-plus-dynamic union keeps retired ids | explicit enrichment/retirement policy and plugin-specific tests |
 | Does the live API answer `400` for `minimal` and `xhigh` on Large 4? | the vendor page says they are not accepted, but no status code is recorded | one call per rejected value |
 | What is the effective stream watchdog when the host setting is `-1`? | a guide cannot name a fixed default without it | a stalled-stream test with timing |
 | Can the capture proxy's streamed response trigger a spurious decode error in the host? | seen once behind the proxy, not in production | a repeat with response encoding recorded |

@@ -49,7 +49,7 @@ export function privacyMode(): "strict" | "full" {
 export function shapeRequestBody(
   payload: unknown,
   sessionId: string,
-  level: string,
+  level?: string,
 ): unknown {
   if (!payload || typeof payload !== "object") return payload;
   const body = payload as ChatPayload;
@@ -72,12 +72,10 @@ export function shapeRequestBody(
   const shaped: ChatPayload = { ...body, metadata };
   // The CLI sends temperature 1 on every Mistral call; OMP leaves it unset.
   if (shaped.temperature === undefined) shaped.temperature = 1;
-  // A documented hint for the automatic prefix cache; affinity is per process.
-  shaped.prompt_cache_key = sessionId;
   // Mistral's Chat Completions field is OpenAI's reasoning_effort; a `thinking`
   // field is rejected with 422 extra_forbidden.
   delete shaped.thinking;
-  const effort = thinkingFor(body.model ?? "", level);
+  const effort = thinkingFor(body.model ?? "", body.reasoning_effort ?? level ?? "off");
   if (effort === undefined) delete shaped.reasoning_effort;
   else shaped.reasoning_effort = effort;
   return shaped;

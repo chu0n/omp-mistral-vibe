@@ -1,8 +1,8 @@
 # Recheck: OMP 19.4.8 changelog triage
 
-**Status: settled on 2026-12-08. Eight leads were settled against `19.4.8`;
-F8 was already classified as not ours and was not reopened. No seat turn was
-made, no credential was used, and no allowance was spent.**
+**Status: reopened on 2026-12-08, with joined offline fixes verified. Earlier
+controls do not settle authoritative catalogue adoption, real account/refresh
+races, live billing, or interactive keyring races.**
 
 The original pass read the upstream changelogs for OMP `19.4.6`, `19.4.7` and
 `19.4.8`, grepped the installed binaries, and floated the idea that the static
@@ -17,22 +17,24 @@ Dated evidence rows live in [evidence.md](evidence.md#omp-1948-recheck).
 | Item | Result | Basis |
 |---|---|---|
 | F1 — `model_length` stop mapping | Reproduced | `19.4.8` reports `length`; `19.4.5` reports an error for the same stub |
-| F2 — `mistral-large-4` ladder | Reproduced as documented | Vendor page names `low`, `medium`, `high`; the other values are not aliases |
-| F3 — `fetchDynamicModels` | Reproduced | The hook fires for an extension provider, receives the key, and keeps the static rows as fallback |
-| F4 — invalid `models.yml` entry | Reproduced | The bad model is skipped; the provider's valid model, URL, key and headers survive |
-| F5 — status usage after a switch | Not reproduced for this provider | The row is a `setStatus` render and survived model switches; it does not use the host usage segment |
-| F6 — failed refresh vs a rotated credential | Not reproduced, not active | The fix is in the auth-broker path; no broker is configured and the local CAS is unchanged |
-| F7 — keyring hold on `agent.db` | Not reproduced | The vault write now precedes the transaction; the Windows vault does not prompt |
+| F2 — `mistral-large-4` ladder | vendorDocumented, not runtimeReproduced | Vendor statement names `low`, `medium`, `high`; rejection status is untested |
+| F3 — `fetchDynamicModels` | Reopened; host capability reproduced | Rich cost/thinking/output metadata survives; static and dynamic rows form a union |
+| F4 — invalid `models.yml` entry | Recorded runtime control | The bad model is skipped; the provider's valid model, URL, key and headers survive |
+| F5 — status usage after a switch | Reopened; model-switch negative retained | A model-only test did not clear `setStatus`; in-flight account switching is unresolved |
+| F6 — failed refresh vs a rotated credential | Reopened; source claim corrected | Broker fix differs from local semantic JSON CAS; generic lost-rotation risk remains |
+| F7 — keyring hold on `agent.db` | Reopened; source ordering verified | Ordering and Windows negative results do not reproduce an interactive keyring race |
 | F8 — checked, not ours | Skipped | Recorded as unrelated in the first pass |
 | F9 — built-in Mistral Vibe sign-in | Reproduced | `/login` lists two rows with different ids and no shared credential key |
 
 ## Method
 
-Every host probe used a scratch extension outside this repository and, where a
-request was needed, a local HTTP stub on loopback. The scratch extension
-registered an `openai-completions` provider with a sentinel `apiKey`, a static
-row, and an optional `fetchDynamicModels` hook. The stub served synthetic
-`GET /models` rows and SSE chat frames. No probe reached Mistral.
+The original host probes used scratch extensions and local HTTP stubs on
+loopback, with synthetic model rows and SSE frames. Their recorded negative
+results remain useful controls, not proof of the fixes now being edited.
+The 2026-12-08 correction reads cached OMP tag `19.4.8` (`72d16a4…`) and Vibe
+tag `3.2.1` (`0634fdb…`) source. The coordinator also ran installed-host and
+plugin controls described in the evidence ledger; this documentation pass
+made no account, credential, network, or inference request.
 
 The commands were of two shapes:
 
@@ -71,9 +73,9 @@ accepted levels, recommends `high`, and states that `none`, `minimal`, `xhigh`,
 and `max` are not aliases for this id. The provider's `CATALOG` already declares
 the same three levels, and `thinkingFor()` clamps every other level.
 
-**Result.** Reproduced as a documented vendor statement. No live request was
-sent, so the exact `400` status remains unrecorded; it is an open detail with no
-code consequence. No code change was needed.
+**Result.** `vendorDocumented`, not `runtimeReproduced`. No live request
+was sent. Acceptance/rejection and the exact `400` status remain untested;
+reading a vendor statement does not reproduce backend behavior.
 
 ## F3 — `fetchDynamicModels` fires for an extension provider
 
@@ -94,14 +96,19 @@ and the earlier rows still appeared. With a dead port and a fresh provider id,
 the hook logged `ECONNREFUSED`, the command still succeeded, and the static row
 remained. The lead is reproduced.
 
-**Decision: not adopted.** This provider still registers a static table and no
-hook. A dynamic row carries no `cost` or reasoning ladder, so a naive swap would
-render paid models as free or strip their effort choices. Adoption would need a
-merge with the static prices, a mapping test, and a decision that a model list
-should depend on the endpoint at runtime. None of that is required by the
-current release. The old sentence "discovery hooks do not run for an extension
-provider" was wrong for `fetchDynamicModels` and has been removed from the
-guides.
+**Correction and reopened decision.** OMP's dynamic callback returns
+`ProviderModelConfig`, which carries `cost`, `thinking`, and `maxTokens`.
+The coordinator's installed `19.4.8` host control preserved rich dynamic prices
+and thinking. It also retained a retired static row after both nonempty and
+empty successful live responses. Static-plus-dynamic is a union, not a
+failure-only fallback.
+
+Vibe's `/model-catalog?surface=vibe-code` declared schema supplies reasoning,
+context, vision, tools, and requirements, not prices or output caps.
+Adoption therefore needs reviewed enrichment and retirement policy. Unknown
+`pricingStatus` is still not forwarded by the host projection, so an unknown
+price cannot honestly be made "free". These are audited constraints; pending
+plugin catalogue changes require their own joined result.
 
 ## F4 — an invalid `models.yml` entry is skipped alone
 
@@ -127,12 +134,11 @@ account switch could blank this provider's row.
 `set_model` was sent twice, with `/mistral-vibe status` between them. Every
 `setStatus` event for `mistral-vibe` carried text; none cleared the row.
 
-**Result.** Not reproduced for this provider. The row is painted through the
-host's `setStatus` API from the cached meter, not through the built-in usage
-segment that the upstream fix changed. A model switch therefore has no path to
-clear it. An account switch was not tested: that needs a second credential and
-an owner decision. The fix is relevant to the host's own usage row, not to this
-one.
+**Result.** The model-switch-only negative is retained: no observed event
+cleared this provider's row. It uses `setStatus`, not the fixed built-in usage
+segment. That distinction does not prove safety when an old account's fetch
+finishes after an account switch. **F5 is reopened for the in-flight account
+switch case.** No second-account or local race result settles it here.
 
 ## F6 — a failed refresh and a credential another session rotated
 
@@ -142,14 +148,18 @@ recorded in [HANDOFF.md](../HANDOFF.md).
 **Test.** `omp auth-broker status` was read. The installed binary and the tag
 source were searched for the broker route and the local CAS path.
 
-**Result.** Not reproduced and not active. The fix is in the remote auth-broker
-store: a disable is now a compare-and-set that answers `409` when a peer has
-already rotated the row. This machine has no broker configured
-(`omp auth-broker status` reports none), and normal sessions use the local
-SQLite store. That store still compares serialized bytes under the write lock,
-so the recorded risk for a device-grant credential is unchanged. A broker race
-was not reproduced; it would need a disposable broker and a synthetic OAuth
-provider.
+**Result.** The broker race was not reproduced; the earlier check recorded
+no broker configured. The remote disable-if-matches fix protects against
+disabling a credential another session already rotated.
+
+The local `19.4.8` CAS is not byte-exact. In
+`packages/ai/src/auth/sqlite-credential-store.ts:207–221`,
+`credentialDataMatches` first checks serialized equality, then compares parsed
+JSON with `Bun.deepEquals`, ignoring whitespace and key order. The historical
+serialization-format defect is not evidence of that defect on this tag.
+**F6 is reopened with this correction.** Semantic CAS still cannot recover a
+single-use rotation whose response is lost, or guarantee every concurrent
+refresh/persistence path; those are separate generic risks, not the broker fix.
 
 ## F7 — a keyring prompt holding the database lock
 
@@ -160,11 +170,11 @@ provider.
 vault. Session starts were run repeatedly in disposable profiles while the
 credential store was opened.
 
-**Result.** Not reproduced. The vault key is written before the write
-transaction opens, so a pending vault call no longer pins the database lock. On
-Windows the vault is Credential Manager, which does not present an interactive
-keyring prompt, so the original stall has no trigger here. No start stalled in
-any run. A Linux Secret Service prompt was not available to test.
+**Result.** Source verification confirms that the vault key write precedes
+the write transaction. The earlier Windows runs recorded no stalled start,
+and the Windows vault has no interactive Secret Service prompt.
+**F7 is reopened:** transaction ordering and a platform with no prompt do not
+reproduce or settle the interactive-keyring race. No such race was exercised.
 
 ## F8 — checked and not ours
 
@@ -201,8 +211,62 @@ the reverse is also true. No code change; the provider id stays `mistral-vibe`.
 | Does the live API answer `400` for Large 4 `minimal` or `xhigh`? | The vendor page says the values are not accepted; no status code was recorded | one live call per value, with owner approval |
 | Does an account switch during a usage refresh clear this provider's row? | Only one account was available; the row uses `setStatus`, not the fixed usage segment | a second credential in a disposable profile |
 | Does the broker fix hold on a real two-session rotation race? | No broker is configured here | a disposable broker and a synthetic OAuth provider |
-| Should `fetchDynamicModels` be adopted? | It fires, but a dynamic row has no price or ladder | an owner decision plus a mapping and merge test |
-| Does a Linux Secret Service prompt still stall a start? | The Windows vault does not prompt | a Linux host with a secret-service keyring |
+| Should and how should `fetchDynamicModels` be adopted? | Rich rows work, but static union retains retired ids; vendor schema omits prices/caps; unknown `pricingStatus` is not forwarded | reviewed enrichment/retirement policy and plugin-specific mapping tests |
+| Does an interactive keyring prompt still stall a start? | Source ordering and Windows negatives are not a race reproduction | controlled interactive-keyring race, without real credentials |
+
+## Additional audited constraints
+
+Native `usage: UsageProvider` exists on `19.4.8`; the coordinator's synthetic
+adapter worked in the installed host. That does not verify the plugin adapter.
+The custom monthly footer remains necessary because the native monthly
+quota whitelist omits `mistral-vibe`. API-guard percentages are informational,
+and PAYG consumption past 100% is not automatically blocked-seat health.
+
+The coordinator's pre-fix plugin control reproduced shared-cache, tenant,
+request-effort, and off-display polling defects. Two adjacent quota refreshes
+also made two budget and two subscription requests against a local stub.
+This measures request duplication, not billed quota-read cost. None of these
+controls proves a fix under concurrent development.
+
+The native worker now reports provider-scoped stream/usage integration and a
+thin custom footer without the independent poller; 74 scoped synthetic tests
+passed. Auth's final report records 21 scoped regressions passed. These are
+worker-reported results, not coordinator-installed-host or joined verification.
+Static roster/unknown pricing/scoped discovery, monthly rendering,
+informational/PAYG limits, and immediate idle logout remain host constraints.
+
+Vibe's footer denominator is its compaction threshold, not its hard context
+window. A coordinator-filtered local metadata read found two cached catalogues
+agreeing: Large 4, GLM 5.3, paid GLM Flash, and DeepSeek each declare 1,048,576
+context and an explicit 400,000 threshold. Medium and free GLM Flash declare
+262,144 context and null thresholds; the generic bounded
+`min(256000, window - 60000)` gives 202,144. Generic default is not 400,000.
+Plugin context values follow that cached metadata, not built-in fallback
+inference; the cache may be stale and is not live enforcement evidence.
+OMP exact `"f400000"` rules for the four large rows and `"f202144"` rules
+for the two small rows match this cached policy. Persisted `"f256k"` is invalid,
+though interactive input normalizes suffixes; bare numbers are scaled bases,
+not exact triggers. See [models.md](models.md).
+
+
+## Joined fix acceptance
+
+The coordinator ran `bun test` (238 passing tests), `npm run test:proxy`
+(142 passing tests), installed OMP `19.4.8` ordinary and direct utility-call
+probes, synthetic-meter TUI display toggles, and packed-wordmark validation.
+Host probes used `--profile omp-dev` with isolated temporary HOME directories,
+synthetic runtime keys, and loopback only. The linked real test profile's
+`plugin doctor` reported 3 ok, the expected absent-manifest warning, and no
+errors. Exact methods are recorded in
+[the joined evidence](evidence.md#joined-offline-acceptance-2026-12-08).
+
+F3 remains a deliberate static-membership decision: the host union, unknown
+pricing, and discovery-context limits prevent safe authoritative adoption.
+F5's synthetic stale-result guards and display controls are covered; real
+in-flight account switching remains open. F6's semantic-CAS correction and
+single-attempt rotating POST do not reproduce a multi-process rotation race.
+F7 still needs an interactive keyring/platform control. F8 remains skipped.
+No live owner gate was silently replaced by a stub result.
 
 ## Profiles
 

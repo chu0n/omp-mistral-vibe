@@ -172,7 +172,7 @@ OMP's RPC login refuses a prompt that is not the risk gate, so a headless caller
    This check is the reason a normal Studio key cannot be stored by mistake: it would authenticate and bill the API allowance.
 5. On success, the key is stored in OMP's credential store as an `api_key` credential with no refresh token. The provider's refresh path returns it unchanged and never calls the token endpoint.
 
-Both browser and API-key sign-in clear any cached tenant left by an earlier device-grant account, because a Vibe key needs no tenant headers. The first budget read warms the meter cache.
+Browser and API-key sign-in bind no tenant to the selected key. Another account's tenant is never used. The first successful budget read warms only that identity's meter cache.
 
 ### Device code (experimental, unsupported)
 
@@ -205,12 +205,12 @@ Every outbound call the provider makes carries a deadline, 15 seconds by default
 |---|---|---|
 | The Vibe API key from browser sign-in or manual paste (OMP `api_key` credential) | OMP's credential store, `~/.omp/agent/agent.db` | Long-lived; no refresh. This is the normal state. |
 | ID token, refresh token, expiry, tenant (device-grant fallback) | The same credential store | The id token is the bearer; OMP refreshes it before expiry. |
-| Organization and workspace ids | `~/.omp/mistral-vibe-tenant.json` | Mode `0600`; only the device-grant fallback writes it. |
-| Last seat and API meters | `~/.omp/mistral-vibe-quota.json` | Mode `0600`; no token. |
+| Organization and workspace ids | Identity-suffixed metadata under the active OMP agent directory | Mode `0600`; bound to profile, endpoint, and credential. |
+| Last seat and API meters | Separate identity-suffixed metadata in the same directory | Mode `0600`; additionally workspace-bound; no token. Legacy unbound files are ignored, not migrated. |
 
 The API-key credential is the one to prefer: browser sign-in mints it through the official console flow, and manual sign-in accepts a Vibe key you already own. It has no expiry and needs no tenant headers.
 
-The device-grant fallback keeps an id token that lives about fifteen minutes. Its refresh token is single-use: Mistral rotates it on every successful refresh, and the old value becomes invalid. The provider resolves the tenant before the token POST: OMP persists a rotated pair only after the refresh returns, so a tenant lookup after the exchange could lose the only usable token. If the tenant is missing, the provider uses the still-valid id token; if that lookup fails, it fails without spending the refresh token, and one `/login` remains enough.
+The device-grant fallback keeps an id token that lives about fifteen minutes. Its refresh token is single-use. The extension resolves tenant and convenience quota before the rotating token POST, then attempts that POST once, without automatic replay on `429`, `5xx`, or an ambiguous failure. No asynchronous validation follows rotation. Cancellation during final validation returns no credential or metadata writes. A lost rotation response may still require `/login`.
 
 A credential is keyed by the exact provider id. The current id is `mistral-vibe`; a credential written under an older id, such as `vibe`, is never read and is not migrated. One `/login` after a rename is required.
 
@@ -264,7 +264,7 @@ Mistral Vibe · status
 
 `Billing` is the Vibe seat. `API budget` is the guard: it must stay flat while turns run on the seat. If it moves while you are running only seat turns, treat it as request-shape drift; see [diagnostics.md](diagnostics.md).
 
-In an interactive session the provider also paints the status bar at session start, after every turn, and every ten minutes. Two forms:
+In an interactive session the provider paints a thin status row at session start, after turns, and on commands from the selected credential's host usage report. No independent ten-minute poll timer remains. Two forms:
 
 ```text
 ● <icon> Mistral Vibe: <percent>% ($<used>/$<budget>)
@@ -279,22 +279,26 @@ The leading `●` means the meters are under 30 minutes old; it becomes `○` af
 /logout
 ```
 
-`/logout` is a TUI command; OMP `19.4.4` has no `omp logout` subcommand. It removes the stored credential and the ability to start a Vibe turn. It keeps the tenant cache, the last meter cache, and your OMP sessions and transcripts. After logout, `/mistral-vibe` reports `unknown — run /login` for billing unless a cached meter survives.
+`/logout` removes the stored credential and the ability to start a Vibe turn. Metadata caches and sessions remain, but another identity cannot reuse them. The next normal read with no selected credential clears the meter. Immediate idle-row clearing is not guaranteed: the host's `credential_disabled` event excludes user removal.
 
 ## Uninstall
 
-Remove the link, then the two cache files:
+Remove the link, then remove only this plugin's metadata caches in the active profile:
 
 ```sh
 omp plugin uninstall omp-mistral-vibe
-rm -f "$HOME/.omp/mistral-vibe-tenant.json" "$HOME/.omp/mistral-vibe-quota.json"
+rm -f "<active agent dir>"/mistral-vibe-tenant*.json "<active agent dir>"/mistral-vibe-quota*.json
 ```
 
 ```powershell
 omp plugin uninstall omp-mistral-vibe
-Remove-Item "$env:USERPROFILE\.omp\mistral-vibe-tenant.json" -ErrorAction SilentlyContinue
-Remove-Item "$env:USERPROFILE\.omp\mistral-vibe-quota.json" -ErrorAction SilentlyContinue
+Remove-Item "<active agent dir>\mistral-vibe-tenant*.json" -ErrorAction SilentlyContinue
+Remove-Item "<active agent dir>\mistral-vibe-quota*.json" -ErrorAction SilentlyContinue
 ```
+
+Replace `<active agent dir>` with the profile's OMP agent directory, or use
+your explicit cache prefixes when overridden. Legacy unbound files may also be
+removed; the extension does not migrate or read them.
 
 Confirm with `omp plugin list` that the entry is gone.
 

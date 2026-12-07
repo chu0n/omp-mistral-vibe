@@ -1,4 +1,7 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
+import type { UsageReport } from "@oh-my-pi/pi-ai";
+import { usageCredentialKey } from "./lib/usage.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,11 +15,10 @@ import {
   planBaseUrl,
   planHeaders,
   readQuota,
-  readTenant,
-  refreshQuota,
+  tenantForAccess,
   type PlanQuota,
 } from "./lib/plan.js";
-import { privacyMode, shapeRequestBody } from "./lib/request.js";
+import { privacyMode } from "./lib/request.js";
 import { boundedSignal, httpTimeoutMs } from "./lib/http.js";
 import { withLogo } from "./lib/branding.js";
 
@@ -48,6 +50,7 @@ interface CommandContext {
   hasUI: boolean;
   ui: StatusUi;
   modelRegistry?: {
+    authStorage?: { usage: { reports: (options: { provider: string }) => Promise<UsageReport[] | null> } };
     getApiKeyForProvider?: (provider: string) => Promise<string | undefined>;
   };
   sessionManager?: { getSessionId?: () => string };
@@ -55,10 +58,6 @@ interface CommandContext {
   model?: { contextWindow?: number };
 }
 
-interface SessionContext extends CommandContext {
-  setInterval?: (callback: () => void, ms: number) => unknown;
-  clearTimer?: (timer: unknown) => void;
-}
 
 interface StatusContext {
   ui?: StatusUi;
@@ -68,44 +67,45 @@ interface StatusContext {
 
 /** One model provider and one login entry, no child process. */
 export default function (pi: ExtensionAPI): void {
-  pi.registerProvider(PLAN_PROVIDER_ID, createPlanProvider());
+  pi.registerProvider(PLAN_PROVIDER_ID, createPlanProvider(streamOpenAICompletions));
 
-  // The transcript carries the per-call fields; the request hook writes them.
-  pi.on("before_provider_request", (event, ctx) =>
-    shapeRequestBody(event.payload, sessionIdOf(ctx), pi.getThinkingLevel()),
-  );
-
-  // A live seat meter in the status bar, refreshed on a timer that belongs to
-  // the session and dies with it. Extensions cannot write OMP settings; this is
-  // the read-only equivalent for the meters.
-  let quotaTimer: unknown;
-  let quotaCtx: SessionContext | undefined;
+  let displayCredentialId: number | undefined;
+  let displayRevision = 0;
+  let displayContext: StatusContext | undefined;
+  const liveQuota = async (ctx: CommandContext) => {
+    const revision = ++displayRevision;
+    displayContext = ctx;
+    const quota = await nativeQuota(ctx, (id) => {
+      if (revision === displayRevision) displayCredentialId = id;
+    });
+    return revision === displayRevision ? quota : undefined;
+  };
+  const paint = async (ctx: CommandContext) => {
+    const pending = liveQuota(ctx);
+    const revision = displayRevision;
+    const quota = await pending;
+    if (revision !== displayRevision) return;
+    if (quota) paintStatus(ctx, quota);
+    else clearStatus(ctx);
+  };
   pi.on("session_start", async (_event, ctx) => {
-    const session = ctx as unknown as SessionContext;
-    if (!session.hasUI || typeof session.setInterval !== "function") return;
-    quotaCtx?.clearTimer?.(quotaTimer);
-    const paint = async () => {
-      const quota = await liveQuota(session);
-      if (quota) paintStatus(session, quota);
-    };
-    await paint();
-    quotaCtx = session;
-    quotaTimer = session.setInterval(() => {
-      void paint();
-    }, 600_000);
+    if (ctx.hasUI) await paint(ctx as unknown as CommandContext);
   });
-  // The bar form carries context tokens, which move every turn. Repaint from
-  // the cached meters; no network on this path.
-  pi.on("turn_end", (_event, ctx) => {
-    const quota = readQuota();
-    if (quota) paintStatus(ctx as unknown as StatusContext, quota);
+  pi.on("turn_end", async (_event, ctx) => {
+    if (ctx.hasUI) await paint(ctx as unknown as CommandContext);
+  });
+  pi.on("credential_disabled", (event) => {
+    if (event.provider === PLAN_PROVIDER_ID && event.credentialId !== undefined && event.credentialId === displayCredentialId) {
+      if (displayContext) clearStatus(displayContext);
+      ++displayRevision;
+      displayCredentialId = undefined;
+    }
   });
   pi.on("session_shutdown", () => {
-    quotaCtx?.clearTimer?.(quotaTimer);
-    quotaCtx = undefined;
-    quotaTimer = undefined;
+    ++displayRevision;
+    displayContext = undefined;
+    displayCredentialId = undefined;
   });
-
   pi.registerCommand("mistral-vibe", {
     description: "Vibe status: status | quota | display [text|bar|off|ctx] | doctor",
     getArgumentCompletions: (prefix) => {
@@ -199,7 +199,7 @@ export default function (pi: ExtensionAPI): void {
             return text;
           }
           saveDisplayPrefs({ context: enabled });
-          const cached = readQuota();
+          const cached = await liveQuota(ctx);
           if (cached) paintStatus(ctx, cached);
           const notes = [
             process.env[CONTEXT_ENV] ? `${CONTEXT_ENV} pins the effective value` : "",
@@ -235,23 +235,24 @@ export default function (pi: ExtensionAPI): void {
   });
 }
 
-/**
- * The command can read the live credential from OMP's registry, so the meters
- * are fetched on demand instead of waiting for the next token rotation.
- */
-async function liveQuota(ctx: {
-  modelRegistry?: CommandContext["modelRegistry"];
-}): Promise<PlanQuota | undefined> {
+/** Read the host's credential-scoped usage cache; never start a second meter poller. */
+async function nativeQuota(
+  ctx: CommandContext,
+  selected: (id: number | undefined) => void,
+): Promise<PlanQuota | undefined> {
   try {
     const key = await ctx.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID);
-    if (typeof key === "string" && key.length > 0) {
-      const fresh = await refreshQuota(key, readTenant());
-      if (fresh) return fresh;
-    }
+    if (!key) { selected(undefined); return undefined; }
+    const usage = ctx.modelRegistry?.authStorage?.usage;
+    if (!usage) return readQuota(key, tenantForAccess(key));
+    const reports = await usage.reports({ provider: PLAN_PROVIDER_ID });
+    const report = reports?.find((entry) => entry.metadata?.credentialKey === usageCredentialKey(key));
+    selected(typeof report?.metadata?.credentialId === "number" ? report.metadata.credentialId : undefined);
+    return report?.metadata?.vibeQuota as PlanQuota | undefined;
   } catch {
-    // Fall back to the cache: the line still shows the last known meters.
+    selected(undefined);
+    return undefined;
   }
-  return readQuota();
 }
 
 /** Vibe's own labels for the billing plan codes; an unmapped code stays unnamed. */
@@ -588,7 +589,7 @@ async function probe(url: string, key: string | undefined): Promise<string> {
       headers: {
         accept: "application/json",
         ...(key ? { authorization: `Bearer ${key}` } : {}),
-        ...planHeaders(),
+        ...planHeaders(key ? tenantForAccess(key) : undefined),
       },
       signal: boundedSignal(),
     });

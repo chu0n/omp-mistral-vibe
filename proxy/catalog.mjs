@@ -13,7 +13,7 @@ export const CATALOG = [
   {
     id: 'mistral-large-4-0',
     name: 'Mistral Large 4',
-    contextWindow: 1_000_000,
+    contextWindow: 1_048_576,
     vision: true,
     maxOutput: undefined,
     reasoning: ['low', 'medium', 'high'],
@@ -31,7 +31,7 @@ export const CATALOG = [
   {
     id: 'zai-glm-5-3',
     name: 'GLM 5.3 (Mistral Hosted)',
-    contextWindow: 1_000_000,
+    contextWindow: 1_048_576,
     vision: false,
     maxOutput: 128_000,
     reasoning: ['low', 'high', 'max'],
@@ -40,7 +40,7 @@ export const CATALOG = [
   {
     id: 'zai-glm-5-3-flash',
     name: 'GLM 5.3 Flash',
-    contextWindow: 1_000_000,
+    contextWindow: 1_048_576,
     vision: true,
     maxOutput: 128_000,
     reasoning: ['low', 'high', 'max'],
@@ -58,7 +58,7 @@ export const CATALOG = [
   {
     id: 'deepseek-v4-1-flash-1017',
     name: 'DeepSeek V4.1 Flash',
-    contextWindow: 1_000_000,
+    contextWindow: 1_048_576,
     vision: true,
     maxOutput: 128_000,
     reasoning: ['none', 'low', 'high', 'max'],

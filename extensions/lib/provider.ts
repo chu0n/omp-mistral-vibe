@@ -9,23 +9,25 @@
  * machine this runs on.
  */
 
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { release } from "node:os";
 import {
   PLAN_BASE_URL,
   PLAN_PROVIDER_ID,
   loginPlan,
   planBaseUrl,
-  planHeaders,
+  rememberCredentialTenant,
   refreshPlan,
-  rememberTenant,
   type PlanCredentials,
   type PlanLoginCallbacks,
 } from "./plan.js";
+import type { ProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
+import { createPlanStream } from "./native.js";
+import { planUsageProvider } from "./usage.js";
 
 /** The Vibe build the requests claim to be; overridable to track the CLI. */
 const VIBE_VERSION = process.env.MISTRAL_VIBE_VERSION?.trim() || "3.2.1";
-/** Headers are resolved per request, so a login can update the tenant. */
+/** Stable client affinity; selected-credential tenant headers belong to the stream. */
 const SESSION_ID = randomUUID();
 
 const MAX_TOKENS = 32_000;
@@ -40,13 +42,14 @@ interface PlanModelConfig {
   reasoning: boolean;
   /** OMP 19.4.1 reads this projection for the picker. */
   thinking?: { mode: "effort"; efforts: string[]; effortMap: Record<string, string> };
-  headers?: Record<string, string>;
   compat?: {
     extraBody?: Record<string, unknown>;
     supportsStore?: boolean;
     supportsReasoningEffort?: boolean;
-    thinkingFormat?: string;
-    maxTokensField?: string;
+    thinkingFormat?: "openai";
+    supportsPromptCacheKey?: boolean;
+    reasoningDisableMode?: "none-effort";
+    maxTokensField?: "max_tokens";
     mistralReasoningContentParts?: boolean;
     reasoningEffortMap?: Record<string, string>;
   };
@@ -63,7 +66,7 @@ interface PlanOAuthConfig {
     providerOrCallbacks: string | PlanLoginCallbacks,
     maybeCallbacks?: PlanLoginCallbacks,
   ): Promise<PlanCredentials | string>;
-  refreshToken?(credentials: PlanCredentials, signal: AbortSignal): Promise<PlanCredentials>;
+  refreshToken?(credentials: PlanCredentials, signal?: AbortSignal): Promise<PlanCredentials>;
   getApiKey?(credentials: PlanCredentials): string;
 }
 
@@ -71,10 +74,11 @@ interface PlanProviderConfig {
   name: string;
   api: string;
   baseUrl: string;
-  /** OMP resolves a header function on every request (measured in 19.4.1). */
-  headers: () => Record<string, string>;
+  headers: Record<string, string>;
   models: PlanModelConfig[];
   oauth: PlanOAuthConfig;
+  stream?: ProviderHooks["stream"];
+  usage: typeof planUsageProvider;
 }
 
 /** The CLI names its terminal; the same names, derived from the environment. */
@@ -132,7 +136,7 @@ export function vibeMetadata(): Record<string, string> {
     call_type: "main_call",
     call_source: "vibe_code",
     host_kind: "local",
-    message_id: `user-turn-${randomBytes(16).toString("hex")}-1`,
+    message_id: `user-turn-${createHash("sha256").update(`${SESSION_ID}:1`).digest("hex").slice(0, 32)}-1`,
   };
 }
 
@@ -154,7 +158,7 @@ const CATALOG: readonly {
   {
     id: "mistral-large-4-0",
     name: "Mistral Large 4",
-    contextWindow: 1_000_000,
+    contextWindow: 1_048_576,
     vision: true,
     cost: { input: 0.7, output: 2.1, cacheRead: 0.07, cacheWrite: 0 },
     reasoning: ["low", "medium", "high"],
@@ -170,7 +174,7 @@ const CATALOG: readonly {
   {
     id: "zai-glm-5-3",
     name: "GLM 5.3 (Mistral Hosted)",
-    contextWindow: 1_000_000,
+    contextWindow: 1_048_576,
     vision: false,
     cost: { input: 1.4, output: 4.4, cacheRead: 0.14, cacheWrite: 0 },
     reasoning: ["low", "high", "max"],
@@ -179,7 +183,7 @@ const CATALOG: readonly {
   {
     id: "zai-glm-5-3-flash",
     name: "GLM 5.3 Flash",
-    contextWindow: 1_000_000,
+    contextWindow: 1_048_576,
     vision: true,
     cost: { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0 },
     reasoning: ["low", "high", "max"],
@@ -196,7 +200,7 @@ const CATALOG: readonly {
   {
     id: "deepseek-v4-1-flash-1017",
     name: "DeepSeek V4.1 Flash",
-    contextWindow: 1_000_000,
+    contextWindow: 1_048_576,
     vision: true,
     cost: { input: 0.3, output: 1.2, cacheRead: 0.007, cacheWrite: 0 },
     reasoning: ["none", "low", "high", "max"],
@@ -269,6 +273,8 @@ function modelConfig(entry: (typeof CATALOG)[number]): PlanModelConfig {
       thinkingFormat: "openai",
       supportsReasoningEffort: true,
       maxTokensField: "max_tokens",
+      supportsPromptCacheKey: true,
+      ...(entry.reasoning.includes("none") ? { reasoningDisableMode: "none-effort" as const } : {}),
       // Mistral streams thinking as typed content parts, not reasoning_content.
       mistralReasoningContentParts: true,
       // The CLI sets this whenever tools ride along; the API ignores it otherwise.
@@ -281,36 +287,47 @@ function models(): PlanModelConfig[] {
   return CATALOG.map((entry) => modelConfig(entry));
 }
 
-export function createPlanProvider(): PlanProviderConfig {
+export function createPlanProvider(nativeStream?: Parameters<typeof createPlanStream>[0]): PlanProviderConfig {
   return {
     name: "Mistral Vibe",
     api: "openai-completions",
     baseUrl: planBaseUrl(),
-    // A function, not an object: the tenant ids are read after `/login` and
-    // OMP 19.4.1 resolves this on every request.
-    headers: () => ({
-      ...planHeaders(),
+    ...(nativeStream ? { stream: createPlanStream(nativeStream) } : {}),
+    usage: planUsageProvider,
+    headers: {
       "user-agent": `mistral-client-python/Mistral-Vibe/${VIBE_VERSION}`,
       "x-affinity": SESSION_ID,
-    }),
+    },
     models: models(),
     oauth: {
       name: "Mistral Vibe",
-      // `omp login`/`/login` pass `(providerId, callbacks)`; a host that hands
-      // extension providers only the callbacks still works. The method is
-      // asked inside the flow, after the risk gate.
-      login: (providerOrCallbacks, maybeCallbacks) =>
-        loginPlan((maybeCallbacks ?? providerOrCallbacks) as PlanLoginCallbacks),
-      refreshToken: refreshPlan,
+      // Support both host callback signatures without changing the login entry.
+      login: async (providerOrCallbacks, maybeCallbacks) => {
+        const credentials = await loginPlan((maybeCallbacks ?? providerOrCallbacks) as PlanLoginCallbacks);
+        return identifyCredential(credentials);
+      },
+      refreshToken: async (credentials, signal) => identifyCredential(await refreshPlan(credentials, signal)) as PlanCredentials,
       // Both plans authenticate with the `access` value: an OIDC id token or a
       // Vibe API key. The API key stays inside OMP's OAuth credential store.
-      // OMP resolves this before headers, so a credential tenant can heal a
-      // missing cache without another file read.
+      // Record only this selected access token's tenant; never ambient state.
       getApiKey: (credentials) => {
-        rememberTenant(credentials.tenant);
+        rememberCredentialTenant(credentials.access, credentials.mode === "api_key" ? undefined : credentials.tenant);
         return credentials.access;
       },
     },
+  };
+}
+
+/** Standard host identity exists only for the OAuth device credential. */
+function identifyCredential<T extends PlanCredentials | string>(credentials: T): T {
+  if (typeof credentials === "string" || credentials.mode === "api_key") return credentials;
+  return {
+    ...credentials,
+    ...(credentials.subject ? { accountId: credentials.subject } : {}),
+    ...(credentials.tenant ? {
+      orgId: credentials.tenant.organizationId,
+      projectId: credentials.tenant.workspaceId,
+    } : {}),
   };
 }
 

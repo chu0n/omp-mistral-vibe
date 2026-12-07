@@ -91,6 +91,7 @@ async function requestJson(
 ): Promise<{ response: Response; payload: unknown }> {
   const send = options.fetch ?? fetch;
   const signal = bounded(options.signal, options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS);
+  options.signal?.throwIfAborted();
   let response: Response;
   try {
     response = await send(url, { ...init, signal });
@@ -104,6 +105,7 @@ async function requestJson(
   } catch {
     payload = undefined;
   }
+  options.signal?.throwIfAborted();
   return { response, payload };
 }
 
@@ -237,7 +239,7 @@ async function exchange(
       if (options.signal?.aborted || attempt >= 2) throw error;
     }
     if (attempt >= 2) break;
-    await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** attempt));
+    await delay(400 * 2 ** attempt, undefined, { signal: options.signal });
   }
   const data = payload as Partial<{ api_key: unknown; error_code: unknown }>;
   if (!response) throw new Error("Mistral sign-in exchange did not answer");
@@ -250,6 +252,7 @@ async function exchange(
   if (typeof data?.api_key !== "string" || data.api_key === "") {
     throw new Error("Mistral sign-in exchange returned no API key");
   }
+  options.signal?.throwIfAborted();
   return data.api_key;
 }
 

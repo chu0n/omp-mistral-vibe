@@ -1,44 +1,45 @@
 # Handoff
 
-Status: released. `0.1.2` is on npm and on GitHub, and the tag-triggered
-workflow publishes future versions. Three live checks still have no recorded
-result; those are gaps in evidence, not in the code. This page is the maintainer
-handoff, not a user guide.
+Status: local fixes are verified offline against OMP `19.4.8`, but unreleased.
+The release tables below are historical records, not publication approval or
+a new registry check. This page is the maintainer handoff, not a user guide.
 
-The OMP `19.4.6`–`19.4.8` recheck is settled in
-[docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md): the host checks ran on
-`19.4.8` without a live seat turn. Read that page for what was tested and what
-still needs the account holder.
+The OMP `19.4.6`–`19.4.8` recheck is **reopened** in
+[docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md). Joined local auth,
+native, proxy, packaged-asset, and TUI controls now pass; catalogue adoption,
+live billing, account/refresh races, and interactive keyring gates remain.
+Commands and confidence classes are in
+[docs/evidence.md](docs/evidence.md#joined-offline-acceptance-2026-12-08).
 
 ## Snapshot
 
 | Item | State at this handoff |
 |---|---|
 | Repository | https://github.com/chu0n/omp-mistral-vibe, public |
-| Branch | `main`, tracking `origin/main`; `dev` exists locally and is never pushed |
-| Head | `f3f7728` on `dev` when this page was written; later commits advance it |
+| Branch | `dev`, local only, no upstream; never push, tag, open a PR, or release from it |
+| Head | Local fix commits after `9aec2fe`; inspect the local `dev` history |
 | Remote | `origin`, HTTPS |
 | Tags | `v0.1.0`, `v0.1.1`, `v0.1.2` |
-| Working tree | `README.md` and `assets/banner.svg` modified and uncommitted, held for the owner's preview; everything else clean |
-| Untracked entries | None |
+| Working tree | Fixes remain local on `dev`; owner previews `README.md` and `assets/banner.svg` stay outside this task |
+| Untracked entries | No generated probe, cache, credential, or package artifact belongs in a commit |
 | Provider id | `mistral-vibe` |
 | Login entry | `mistral-vibe` (one row; two prompts: the risk gate, then the method) |
 | Models | The rows in `extensions/lib/provider.ts`; the count is derived by `PLAN_MODEL_COUNT`, never written by hand |
-| Tested OMP | `19.4.4` reference; `19.4.1` and `19.4.2` share the extension surface; the `19.4.8` recheck is recorded in [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md) |
-| Installed, tested | `19.4.8`: discovery hook, `model_length` stop, login rows, status row, invalid `models.yml` entry and the auth-broker surface were checked on 2026-12-08 without a live seat turn. A live sign-in and turn on that build are still unrecorded |
+| Tested OMP | Current checkout: `19.4.8`; older `19.4.4`, `19.4.1`, and `19.4.2` observations describe the earlier release, not a fresh compatibility check |
+| Installed, tested | `19.4.8`: checkout import, native ordinary/utility streams, dynamic-model controls, native usage and synthetic-meter TUI checked on 2026-12-08 in isolated `omp-dev`; no new live sign-in or billing turn |
 | Test profile | `omp --profile omp-dev`, symlinked to this checkout; the default profile keeps the npm copy |
 | Extension version | `0.1.2`, published to npm |
 | Proxy version | `0.1.0`, `private: true`, source only |
 | Runtime dependencies | None in either package |
 | License | MIT, held by the repository owner |
-| Offline tests | `bun test`: 179 pass, 0 fail, 7 files. `npm run test:proxy`: 115 pass, 0 fail, 6 files. |
-| Host plugin doctor | `5 ok, 0 warnings, 0 errors` in the tested profile, including a `plugin:omp-mistral-vibe` line |
+| Offline tests | `bun test`: 238 pass, 0 fail, 9 files. `npm run test:proxy`: 142 pass, 0 fail |
+| Host plugin doctor | `omp --profile omp-dev plugin doctor`: 3 ok, expected `package_manifest: Not created yet` warning, 0 errors; keep the checkout link |
 | Release status | `0.1.2` is `latest` on npm with signed provenance; every version has a GitHub release |
 | CI | `.github/workflows/release.yml`, triggered by a `v*` tag |
 
-The counts describe `main` and reproduce on a fresh clone. Two commits published
-the package: `0.1.0` was uploaded from this machine before trusted publishing
-existed, and `0.1.1` came from the release workflow with a provenance statement.
+The current offline counts above are recorded in the evidence ledger. Release
+and older verification tables below remain historical. Two early publications
+were recorded: `0.1.0` locally and `0.1.1` from the workflow with provenance.
 The npm package page carries the README as it stood at publish time, so a README
 edit needs a release before it shows there.
 
@@ -79,7 +80,7 @@ The extension and the proxy do not import each other. They hold separate copies
 of the catalogue and the request shape by design. A test compares the two
 catalogues row by row.
 
-### Shipped and verified
+### Historical shipped behavior and verification
 
 **Provider and catalogue.** One provider is registered as `mistral-vibe` with
 six models: `mistral-large-4-0`, `mistral-medium-latest`, `zai-glm-5-3`,
@@ -96,11 +97,11 @@ from the array.
 `x-affinity` per process, and metadata with `client_name: "vibe_client"` and
 `call_source: "vibe_code"`. The device-grant credential also carries
 `x-external-organization-id` and `x-external-workspace-id`. The request shaper
-rewrites `session_id`, `message_id`, and `call_type` per call, sets
-`prompt_cache_key` to the OMP session id, sets `temperature: 1` when absent,
-deletes `thinking`, deletes `reasoning_content` from every message, and clamps
-`reasoning_effort` to the model's accepted ladder. `compat.supportsStore` is
-`false`, `compat.thinkingFormat` is `openai`, `compat.maxTokensField` is
+rewrites `session_id`, `message_id`, and `call_type` per call, leaves native
+prompt-cache keys and retention policy untouched, sets `temperature: 1` when
+absent, strips `thinking` and replayed `reasoning_content`, and clamps the
+prepared request's effort without reading a session picker.
+`compat.supportsStore` remains `false`, `compat.thinkingFormat` is `openai`, `compat.maxTokensField` is
 `max_tokens`, and `compat.mistralReasoningContentParts` is `true`.
 
 **Billing control.** On 2026-12-04, on one account whose API allowance was
@@ -131,20 +132,19 @@ not stored. The device grant returns an OAuth object with the OIDC id token,
 refresh token, expiry, tenant, and subject. All three write the one
 `mistral-vibe` credential.
 
-**OIDC lifecycle.** The device grant uses the public CLI client, discovers the
-tenant with `GET /users/me/workspaces?limit=100&offset=0`, and resolves the
-tenant before the token POST on a refresh. The refresh token is single-use and
-rotates on every successful refresh. The extension retries a token request
-three times in total on 5xx, 429, and network errors, honours `Retry-After` up
-to a five-second cap, and never retries a 4xx other than 429. OMP persists the
-rotated pair only after the handler returns; a lost rotation needs one sign-in.
+**OIDC lifecycle correction.** The extension resolves the selected tenant and
+convenience quota before a rotating refresh POST. That POST now runs once:
+no automatic replay on `429`, `5xx`, or ambiguous network failure. No
+asynchronous validation follows rotation. Discovery/poll/sign-in retries remain
+separate. Cancellation in final validation returns no credential or metadata
+writes. OMP still owns persistence after return; a lost rotation can need login.
 
-**Headers and host integration.** Provider and model headers accept a function,
-and OMP resolves that function on every request. A tenant discovered at sign-in
-therefore reaches the next turn without a restart. The function receives no
-session context, so affinity stays per process and the session travels in
-`prompt_cache_key`. The login list shows one **Mistral Vibe** row; the method is
-asked inside the flow.
+**Native integration.** Provider `stream` registration delegates once to OMP's
+public OpenAI adapter after composing caller `onPayload`. Provider headers
+carry only client identity and process affinity; tenant headers come solely
+from the exact selected request key's explicit binding, with stale header
+copies removed. Plain keys remain tenant-free. No global session request hook
+or independent HTTP/SSE implementation remains.
 
 **Native checks (2026-12-05).** `omp models mistral-vibe` printed the six rows,
 `omp -p` answered `native-ok`, and `omp --mode rpc` ran `/mistral-vibe status`,
@@ -161,8 +161,8 @@ prints the seat line. `/mistral-vibe doctor` prints endpoint, credential
 presence, two probe results, and session prefix. `/mistral-vibe display
 text|bar|off` and `display ctx on|off` control the status row. The wordmark is
 printed above `status`, `quota`, and `doctor`; control verbs stay plain. The row
-repaints at session start, after every turn, and every ten minutes from a
-session-owned timer.
+reads the selected report at startup, turn end, and commands. Native usage owns
+freshness/request sharing; the independent ten-minute poll timer is removed.
 
 **Proxy billing.** A paid `mistral-medium-latest` turn through the proxy moved
 `vibe_budget` from `24.975038%` to `24.975065%` on 2026-12-05 while `api_budget`
@@ -191,10 +191,10 @@ count, keeps the metadata block, and records forward-mode JSON responses up to
 8000 characters. `CAPTURE_TIMING` records one row per streamed chunk;
 `CAPTURE_SSE` adds up to 400 characters of chunk text and is opt-in.
 
-**Offline checks.** `bun test` passes 179 tests across 7 files, including the
-proxy tests Bun discovers. `npm run test:proxy` passes 115 tests across 6 files
-on Node. `omp plugin doctor` reports `5 ok, 0 warnings, 0 errors` in the tested
-profile. These are the counts to reproduce before a release.
+**Historical offline checks.** The earlier handoff records 179 tests across
+7 files under Bun and 115 tests across 6 files on Node, plus a healthy plugin
+doctor. These counts are not a current acceptance gate or proof of pending
+fixes. Record the coordinator's final scoped checks after integration.
 
 ### Shipped but not fully verified
 
@@ -206,7 +206,7 @@ profile. These are the counts to reproduce before a release.
 | Model menu prices | The suite cannot assert a rendered menu. The rule it depends on is recorded: the host marks a row free only when all four cost rates are zero, and the five paid ids carry non-zero input and output rates. | Optional visual confirmation in the model picker; no code change needed. |
 | Terminal key echo | Read in upstream source at `142a6b6`: `cli/oauth-terminal.ts` prompts with plain `readline` and applies no mask, so a terminal sign-in with the API-key method echoes the pasted key. The TUI masks the same prompt. | Use the TUI for the key method; the terminal form is for automation. |
 | OMP credential CAS on `19.4.4` | Read in upstream source at `142a6b6`: refresh persists through `tryUpdateAuthCredentialIfMatches` with a lease, and a lost compare-and-set logs `OAuth refresh lost its compare-and-set; exchanged token not saved` instead of overwriting a peer rotation. No such line appears in this session's logs, but a refresh race was not reproduced. | Reproduce only in a disposable profile with two processes refreshing one credential. |
-| Background usage poller on a custom provider | Read in upstream source at `142a6b6`: usage reports are fetched only on demand (command, selector, ACP) through a registered `UsageProvider`; this provider registers none. The background refresh loop starts only inside `omp auth-broker serve`, an opt-in daemon. A normal session does not poll or rotate the credential in the background. | Verify again if OMP starts polling credentials automatically in a future release. |
+| Native usage and thin footer | The plugin registers selected-credential native usage. The custom monthly row consumes host report cache because native monthly rendering excludes `mistral-vibe`; no independent quota poll timer remains. | Worker reports scoped regressions, but coordinator installed-host import/dispatch, disposal, utility coverage, and visual checks remain pending. |
 | Effective stream idle timeout | OMP's default `providers.streamIdleTimeoutSeconds = -1` defers to provider and environment defaults; the effective value is unmeasured. | Run a deliberately silent mock stream and time the abort, or set `120` explicitly and document that value. |
 | Capture-proxy redaction | The header mapper lives inside the Bun server, so it has no unit test; a manual run on 2026-12-05 logged `authorization` as `Bearer len=19` and `<redacted>` for `cookie`, `x-api-key`, and both `x-external-*` headers. | Repeat the manual capture after any change to the mapper, or move it into a module the Node suite can import. |
 | Windows file modes | `0600` is requested, but NTFS treats POSIX mode as advisory. A check on 2026-12-05 found `credentials.json`, the proxy data directory, and the OMP quota cache inheriting only `SYSTEM`, `BUILTIN\Administrators`, and the account itself. | Re-read `icacls` after any move to a shared or non-profile directory. |
@@ -224,8 +224,8 @@ profile. These are the counts to reproduce before a release.
 | Recommend browser sign-in, keep the manual key | Browser sign-in is the official console flow and mints the same long-lived API-key credential, so it removes the refresh path, the rotation loss, and the five-minute credential block without asking the user to create a key first. Manual paste remains for users who already own one. | The browser row is marked recommended; the API-key row stays supported, and both store an `api_key` credential. |
 | Put the risk gate in the extension | OMP's own login warning is catalogue-only and does not apply to a custom provider. | The extension sends the warning itself and requires a typed answer (`yes`/`1`, `2`, `3`); a refusal stores nothing and opens nothing. |
 | Preserve the captured client shape exactly | The seat-versus-API decision is measured on the request shape, not on the credential type or the editor. | The metadata, user agent, affinity, tenant headers, and compat flags are billing-critical and must not be simplified. |
-| Keep a static catalogue | `fetchDynamicModels` does fire for an extension provider, but a live row carries no price or reasoning ladder. | Six models are maintained by hand in two packages; a model change needs a code change, a test update, a docs update, and a release. |
-| Use a header function, not a static header object | OMP resolves a provider header function on every request, so a tenant discovered at sign-in applies to the next turn without a restart. | Affinity cannot follow the session; the session id travels in `prompt_cache_key` instead. |
+| Keep reviewed catalogue enrichment | Dynamic `ProviderModelConfig` carries cost, thinking, and output caps; Vibe's declared model-catalog schema lacks prices and output caps. | Preserve reviewed price/output policy. Host static-plus-dynamic union retains omitted static ids; unknown `pricingStatus` is not forwarded and remains a blocker. |
+| Selected-credential tenant headers | Provider-scoped stream receives the exact request key and prepared native options. | Remove stale model/caller tenant copies and add only that identity's explicit tenant; retain process affinity and native cache policy. |
 | Resolve the tenant before spending the refresh token | OMP persists the rotated pair only after the handler returns; the refresh token is single-use. | A discovery failure aborts before the token POST and leaves one sign-in as recovery. |
 | Keep the proxy as a separate package | The extension serves OMP; the proxy serves clients that cannot load an extension. | No shared import, no shared credential store, two catalogues, and one contract test. |
 | Loopback, token, allowlist, and 0600 by default | The proxy holds a seat credential and is not a multi-user gateway. | Off-loopback use requires an explicit token and an operator decision; `--allow-anonymous` is a documented risk. |
@@ -243,34 +243,35 @@ The entries below are the known unresolved issues. Each states what is known,
 what is not known, the practical effect, and the next action. Do not convert an
 open item into a guarantee in a user-facing page.
 
-### OMP 19.4.8 changelog triage (settled 2026-12-08)
+### OMP 19.4.8 changelog triage (reopened 2026-12-08)
 
-`19.4.6` through `19.4.8` were rechecked on the installed `19.4.8` in
-disposable profiles, with a scratch extension and a local stub. No seat turn was
-made and no credential was used.
+The earlier scratch-extension and local-stub controls remain recorded, without
+a live seat turn or credential. They do not settle all races or verify the
+runtime changes being edited concurrently.
 
-- `finish_reason: "model_length"` now ends a turn as a length stop on `19.4.8`;
-  the same stub on `19.4.5` ended as an error. The lead is reproduced.
-- `fetchDynamicModels` does fire for an extension-registered provider, on both
-  `19.4.4` and `19.4.8`, with the resolved key or `undefined` when
-  unauthenticated. A dynamic roster is cached, and a failed fetch leaves the
-  static rows in place. The hook is **not adopted**: a dynamic row carries no
-  price or reasoning ladder. The static catalogue stays.
+- `model_length` mapped to `length` on `19.4.8` and an error on `19.4.5`
+  in the recorded local control.
+- `fetchDynamicModels` fires and preserves rich cost/thinking/output metadata.
+  Host static-plus-dynamic registration is a union: a retired static id survives
+  successful nonempty and empty live omission. F3 is reopened for adoption.
+- F2 is a vendor-documented ladder, not a reproduced backend rejection.
 - The built-in `mistral` sign-in and this provider's `mistral-vibe` row are two
   login entries with different ids and separate credentials.
 - An invalid `models.yml` entry is skipped alone; the provider's valid model,
   URL, key and headers survive.
-- The `19.4.8` status-row fix is in the host's built-in usage segment, not in
-  this provider's `setStatus` row, which survived model switches unchanged.
-- The auth-broker compare-and-set fix is inactive here: no broker is
-  configured, and the local SQLite CAS still has the recorded risk.
-- The keyring write-lock fix is present; the Windows vault does not prompt.
+- The model-switch-only status negative is retained, but F5 is reopened:
+  it does not settle an old quota request completing after an account switch.
+- F6 is reopened with the source correction: local `19.4.8` credential CAS
+  matches parsed JSON semantically, not byte-exactly. The broker fix is separate
+  from generic single-use rotation loss.
+- F7 is reopened: source-verified transaction ordering and Windows starts
+  without stalls do not reproduce an interactive-keyring race.
+- Native usage exists, but the monthly footer whitelist, informational API
+  guard, and PAYG health semantics constrain adoption.
 
-The old sentence "discovery hooks do not run for an extension provider" is
-wrong for `fetchDynamicModels` and has been removed from the guides. Results,
-commands and the remaining open questions are in
-[docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md), with dated rows in
-[docs/evidence.md](docs/evidence.md#omp-1948-recheck).
+The remaining questions and retained negative controls are in
+[docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md), with dated methods
+and classes in [docs/evidence.md](docs/evidence.md#omp-1948-recheck).
 
 ### Vendor policy versus measured `call_source`
 
@@ -305,47 +306,49 @@ and confirm there is no seat meter. Run the key login, expect the refusal,
 confirm no credential was written, and delete the key. Record the result in
 [docs/evidence.md](docs/evidence.md).
 
-### OMP credential CAS save issue
+### OMP credential CAS and generic rotation loss
 
-OMP stores OAuth credentials as JSON in its credential database and refreshes
-them with a byte-exact compare-and-set update. OMP issue #20601 reports that
-when an existing credential row is valid JSON but not byte-identical to OMP's
-own serialization, the CAS never matches. The exchange succeeds, OMP retries
-the save for its save window, discards the newly minted access and refresh
-tokens, and leaves the account with a burned single-use refresh token. The issue
-was closed as wontfix against `19.2.1`.
+The old byte-exact claim does not describe OMP `19.4.8`. Cached tag source
+`packages/ai/src/auth/sqlite-credential-store.ts:207–221` shows
+`credentialDataMatches`: it first compares serialized strings, then parses
+both values and calls `Bun.deepEquals`. Whitespace and key order therefore
+do not cause the historical serialization-format mismatch on this tag.
+The old issue report is not a current reproduction.
 
-The extension never writes OMP's credential database. OMP owns that row. The
-practical effect is limited to the device-grant credential, because browser and
-API-key sign-in have no refresh token. A device-grant credential
-that hits this defect needs one `/login`; retrying the refresh cannot recover
-the discarded pair.
+The broker's disable-if-matches fix protects a different path: a failing
+refresh must not disable a credential that a peer already rotated. No broker
+race was reproduced. Semantic local CAS also cannot recover a rotation response
+lost after a single-use refresh token was spent, or guarantee every persistence
+race. Preserve tenant-before-token ordering; prefer the browser/API-key
+credential when OIDC is unnecessary. If a rotation really is lost, sign in
+again; retrying the spent token cannot recover the discarded pair.
 
-Do not hand-edit the credential row, do not write pretty-printed JSON into it,
-and do not use an external credential manager to rewrite it. If OMP logs
-`peer holds the lease`, `exchanged token not saved`, or a compare-and-set
-failure around a refresh, stop and sign in again. Check whether `19.4.4` still
-reproduces the defect before describing it as current in a user-facing page.
+OMP owns its credential store. Do not hand-edit it or use an external writer;
+that remains a state-integrity rule, not a claim that harmless JSON formatting
+breaks the `19.4.8` CAS.
 
 ### OMP background poller
 
-OMP issue #17468 reports that a background usage fetch could disable an OAuth
-credential after an `invalid_grant`, even though an interactive request could
-still use the account. The report is against a built-in provider. There is no
-record that OMP polls usage for a custom provider, and no reproduction for
-`mistral-vibe`.
+The historical built-in-provider issue and pre-fix plugin controls remain in
+the evidence ledger. The old plugin timer polled while hidden, and adjacent
+quota calls made two budget plus two subscription requests; neither observation
+measures billed quota-read cost.
 
-The extension adds a background path of its own: the ten-minute status timer
-calls `getApiKeyForProvider` to read the live meters, and that host call can
-enter the refresh path when the credential is near expiry. `display off` hides
-the row but does not stop the timer or the quota fetch. This is a design risk,
-not a confirmed defect in this repository.
+The native worker removed that independent poller. Startup, turn end, and
+commands read selected reports from OMP's native usage cache, with host-owned
+freshness/request sharing. Matching credential invalidation clears the row;
+revision guards reject stale repaint after invalidation or shutdown.
+`credential_disabled` excludes user logout, so immediate idle logout clearing
+is still blocked on a public removal event. The next read without credentials
+clears the row.
 
-Mitigations: prefer the API-key credential; if a device-grant credential is
-disabled, one `/login` restores it; if the timer's fetch is suspected, reproduce
-in a disposable profile with logging enabled. A future change could skip the
-quota fetch when the display is off or when the credential is not near expiry;
-that is a code change and is not part of this documentation pass.
+Auth's final scoped report records 21 passing regressions; native's records
+74 across its two scoped files. These are worker-reported synthetic results,
+not coordinator-installed-host, package-consumer, visual, or live billing proof.
+Static authoritative roster/unknown-price/scoped-discovery, monthly rendering,
+and informational/PAYG-limit semantics remain host constraints. Only explicit
+non-PAYG seat allowance becomes an enforced limit; API guard and true/unknown
+PAYG remain metadata/notes. No routing strategy or spend cap is invented.
 
 ### OIDC refresh host dependency
 
@@ -567,33 +570,32 @@ continuous SDK compatibility.
 
 ## Blockers
 
-Nothing blocks publication any more: the repository is public, `0.1.2` is on npm,
-and a tag publishes the next version. Three live checks still have no recorded
-result, and they are the only evidence gaps left.
+Publication status above is historical. The current checkout still needs
+joined runtime verification, package contents, documentation links, and evidence
+checks. These are not settled by the earlier test counts.
 
 1. **Real non-Vibe key rejection is untested.** The unit tests mock the budget
    response. The refusal that stops a Studio key from being stored as a seat
    credential has not been exercised with a real key.
-2. **The proxy has no live seat turn on record.** Unit and HTTP tests are not an
-   end-to-end seat test. One Chat turn through the proxy, with both meters read
-   before and after, is required.
+2. **The proxy live control is historical, not a new-fix check.** The
+   2026-12-05 paid-turn control is recorded in the ledger; no live turn was
+   authorized or performed in this pass.
 3. **The TUI visual checks are not recorded.** The key mask, the wordmark, and
    the paid-model price rendering are manual surfaces. The suite cannot prove
    them. The prompt panels and their rules were seen in a real terminal on
    2026-12-05; the plan label was verified through the command handler rather
    than in a real footer.
 
-The vendor-policy risk and the OMP CAS/poller risks do not block a release by
-themselves, provided the documentation discloses them and the API key remains the
-recommended credential. They are not resolved, and they cannot be resolved from
-this repository alone.
+Unknown dynamic pricing remains a blocker while the host drops `pricingStatus`.
+Native monthly-footer coverage, API-guard/PAYG semantics, account-switch races,
+and interactive-keyring behavior must not be represented as universally settled.
+The coordinator owns the final integration decision and scoped check record.
 
 ## Required next steps
 
-The earlier list is done: the tree is split into commits and pushed, the checks
-reproduce, the documentation set is committed, the publication decisions are
-recorded above, CI exists, test material is cleaned, and this page is updated.
-Each remaining step needs an account holder present.
+Keep runtime behavior claims provisional until the auth, native, and proxy
+workers report and the coordinator joins their results. The procedures below
+are future account-holder checks, not authorization to run them in this pass.
 
 1. **Run the provider live checks in an isolated profile.** Sign in with the API
    key first, then with the browser flow in a separate profile. Check
@@ -613,15 +615,14 @@ Each remaining step needs an account holder present.
    requires it.** Use a dedicated account and a short turn. Acceptance: a dated
    entry in [docs/evidence.md](docs/evidence.md) with the two meter readings and
    the account class, no account identifier.
-5. **Check the OMP CAS and poller behavior on `19.4.4`.** Search the OMP log for
-   the CAS strings after a device-grant refresh; do not hand-edit the credential
-   database. Acceptance: a recorded result, either "not reproduced" with the log
-   evidence or "reproduced" with the workaround and the upstream issue reference.
-6. **Close the live gaps in [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md).**
-   The host checks are settled. Three live details still need the account holder:
-   the Large 4 `400` for `minimal`/`xhigh`, an account switch during a usage
-   refresh, and a real broker rotation race. They are listed under "What remains
-   open" with the call that would settle each.
+5. **Recheck refresh and polling races only in disposable synthetic controls.**
+   The `19.4.8` source disproves the byte-format CAS premise; generic lost
+   rotations and in-flight account switching remain distinct risks.
+6. **Append the joined results to the evidence ledger.** F2 remains
+   vendorDocumented until a permitted backend test; F3, F5, F6, and F7 are
+   reopened, with their negative controls retained. Record which path each
+   scoped check actually covers; do not promote source inspection into a race
+   reproduction.
 
 ## Risks
 
@@ -630,14 +631,13 @@ Each remaining step needs an account holder present.
 | Vendor policy or account action | Mistral changes attribution or treats the traffic as unexpected | Turns bill the API allowance, or the account is limited, suspended, or closed | Keep the risk gate, state the policy risk, prefer the API key, re-measure after notices. |
 | Request-shape drift | A cleanup removes metadata, the user agent, affinity, tenant headers, or a compat flag | Turns silently bill the API allowance and end in `402` when it is spent | Treat the shape as billing-critical, review it as a unit, require a before/after meter check. |
 | Refresh-token burn | A rotation response is lost, or a CAS save fails after the exchange | The device-grant credential is dead and needs `/login` | Prefer the API key, keep tenant-before-refresh ordering, do not edit the credential row. |
-| OMP CAS defect | A credential row is not byte-identical to OMP's serialization | OMP discards a freshly minted token and burns the refresh token | Do not hand-edit the row; re-login; track the upstream issue. |
+| Concurrent refresh or persistence loss | A single-use rotation is spent but its replacement is not durably available | The device-grant credential may need `/login` | Prefer the API key, preserve ordering, and distinguish generic loss from semantic CAS and the broker fix. |
 | Background poller disables a credential | A usage refresh receives `invalid_grant` | A usable device-grant credential is disabled | Prefer the API key; watch the log; re-login if disabled. |
 | Proxy exposure | A non-loopback bind without a token, a leaked client token, or a permissive Origin | Another process or user can spend the seat | Loopback by default, require a token, keep the Origin allowlist, terminate TLS in a trusted reverse proxy. |
 | Base or issuer override | `MISTRAL_VIBE_BASE`, `--upstream`, or an OIDC override points at an untrusted or plaintext host | Bearer, tenant headers, device code, or refresh token is exposed | Treat the override as a trust boundary; use it only for a local capture or a controlled host. |
 | Static catalogue drift | A seat model, context window, cap, or price changes | Wrong model list, wrong spend display, or a failed turn | Re-read the seat catalogue and vendor pages before every release; update both copies and the parity test. |
 | Documentation or evidence drift | A behavior changes without the owning page or evidence entry | Users and maintainers act on a stale claim | Update the owning page and the evidence entry in the same commit; review links. |
-| No CI | A regression lands without a recorded check | A release ships with a broken suite or a stale count | Add CI or write the manual gate into the release checklist. |
-| No remote or backup | The only copy is a local checkout | History loss or an unreviewed publication | Add the remote after the publication decision; do not push without authorisation. |
+| Joined fixes lack final evidence | Concurrent edits outpace the historical check record | An unverified checkout is mistaken for release-ready | Record scoped auth/native/proxy checks, package contents, links, and evidence after integration. |
 | Windows ACL | A local cache or proxy data directory is created on NTFS | POSIX `0600` is advisory | Verify the profile ACL; do not claim POSIX-equivalent protection. |
 | Capture log with prompt text | `CAPTURE_SSE=1` records answer and thinking text | Prompt-adjacent material is stored on disk | Keep the log local, delete it after the capture, never commit or paste it unredacted. |
 | Package publication before review | `private: true` is flipped or a package is published with local state | Credentials, logs, or an unreviewed API surface become public | Do not publish before the blockers are cleared; review the package contents and `.gitignore`. |
@@ -657,10 +657,8 @@ Each remaining step needs an account holder present.
   uncommitted edits load on the next session. The default profile keeps the npm
   copy. Both report `0.1.2`, so name the profile, not the version, when recording
   a result.
-- To reach the Vibe session that wrote
-  [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md):
-  `cd /i/Data/Projects/Github/omp-mistral-vibe && vibe --resume 76381022-5c87-ac6d-a70f-88e8f6128130`.
-  Prompt it only while it is idle, and treat it as the same session, not a copy.
+- Use the dated evidence rows rather than a local session identifier to locate
+  the audit record. No resumed session or old negative result verifies a new fix.
 - A tenant discovered at sign-in applies to the next turn without a restart,
   because the provider's headers are a function. `MISTRAL_VIBE_BASE` is
   different: the provider's base URL is fixed at registration, so a base change
@@ -673,15 +671,15 @@ Each remaining step needs an account holder present.
 - `/mistral-vibe doctor` sends no user-agent override, no affinity, and no
   metadata. It proves the endpoint and bearer, not the billing shape. Use one
   short turn with the meters for that.
-- The ten-minute status timer calls `getApiKeyForProvider` even when the row is
-  hidden. `display off` hides the row; it does not stop the quota fetch. If you
-  are debugging a background refresh, account for that call.
+- The independent ten-minute quota timer is removed; the thin footer consumes
+  native usage reports. Hiding it does not disable the host usage service.
+  Immediate idle logout notification remains unavailable.
 - Browser and API-key credentials have no refresh path. When a device-grant
   credential is failing and you do not need OIDC, switching to the key removes an
   entire class of failure.
-- If the tenant cache is missing but the credential carries a tenant,
-  `getApiKeyForProvider` mirrors it into the process memo before the header
-  function runs. A missing cache file does not necessarily mean a `401`.
+- Tenant headers use only the selected request key's explicit binding, never
+  ambient metadata. A credential carrying a tenant establishes that binding;
+  a plain key clears its own tenant and sends neither tenant header.
 - The proxy's `--port 0` selects a free port, which is useful for tests. Keep
   `--data-dir` outside the repository; the proxy refuses a data directory inside
   a git worktree.
@@ -871,8 +869,8 @@ fails, the refresh token was not spent; one `/login` is still enough.
   `proxy/credentials.json`, a `*.key` file, a proxy data directory, or a `.env`
   file.
 - Do not hand-edit OMP's credential database or import/export credentials with
-  an external tool. The CAS update is byte-exact and a mismatch can burn the
-  refresh token.
+  an external tool. `19.4.8` uses semantic JSON CAS; state integrity and
+  single-use rotation loss remain concerns independent of whitespace/key order.
 - Do not rename `mistral-vibe` without a migration
   plan. The credential is keyed by the exact provider id.
 - Do not remove or rename the billing metadata, the Vibe user agent,
@@ -893,9 +891,9 @@ fails, the refresh token was not spent; one `/login` is still enough.
   without explicit authorisation. None is granted by this handoff.
 - Do not push `dev`, open a pull request from it, or release from it. It is a
   local branch; the owner reviews the working tree first.
-- Do not present [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md) as a
-  result, quote it in a release note, or delete it. When its items are settled,
-  rewrite the page with the measured outcome, including the negative ones.
+- Do not present [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md)
+  as universally settled or as proof of a pending fix. Append scoped measured
+  outcomes, retain negative results, and leave untested races explicitly open.
 - Do not add documentation subdirectories or restore the deleted legacy pages;
   the flat set under `docs/` is the canonical one.
 - Do not invent a model id, price, context window, output cap, or reasoning

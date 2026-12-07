@@ -78,9 +78,8 @@ including the per-call fields, belongs to [protocol.md](protocol.md).
 ### What must not be cleaned up
 
 - `metadata.call_source` and `metadata.client_name` are billing-critical.
-  `client_name` has a second role: the extension's request hook recognises its
-  own traffic by `client_name === "vibe_client"` before rewriting the per-call
-  fields.
+  `client_name` also guards the final payload rewrite inside this provider's
+  stream wrapper; no global session request hook is registered.
 - The user agent and `x-affinity` are part of the same measured shape. No
   per-field ablation was run for them, so treat them as required until a control
   removes one and the seat meter still moves.
@@ -90,9 +89,9 @@ including the per-call fields, belongs to [protocol.md](protocol.md).
   of the shape nor a substitute for any element of it.
 
 Per-call fields (`session_id`, `message_id`, `call_type`) are rewritten as each
-request leaves: by the request hook in the extension, from the transcript in the
-proxy. A tool round trip keeps the message id and reports `secondary_call`; the
-first call of a user turn reports `main_call`.
+request leaves: in the provider stream's final payload callback for the extension,
+and from the transcript in the proxy. A tool round trip keeps the message id and
+reports `secondary_call`; the first call of a user turn reports `main_call`.
 
 ## Tenant headers
 
@@ -105,19 +104,19 @@ workspace the request acts for and the seat bills.
   picks the workspace named by `VIBE_CLI_OIDC_WORKSPACE_ID`, else the first
   workspace of the organization named by `VIBE_CLI_OIDC_ORGANIZATION_ID`, else
   the first workspace in the response.
-- **Storage.** The pair is cached with mode `0600` and mirrored into the
-  credential. `MISTRAL_VIBE_TENANT` moves the extension's cache; the proxy keeps
-  it in its per-user data directory.
-- **Per-request resolution.** The extension registers `headers` as a function,
-  which OMP resolves on every request, so a sign-in updates the next turn without
-  a restart. The proxy reads the credential on every request for the same reason.
-- **Failure.** A missing tenant cache sends no `x-external-*` pair at all, and the
-  request answers `401 Invalid API Key` even though a valid credential is stored.
+- **Storage.** The extension binds tenant metadata to the active OMP profile,
+  API endpoint, and selected credential; quota metadata also binds organization
+  and workspace. Identity-suffixed files hold metadata, never tokens, under
+  the active agent directory. Legacy unbound files are ignored, not migrated.
+  `MISTRAL_VIBE_TENANT` and `MISTRAL_VIBE_QUOTA` override filename prefixes.
+- **Per-request resolution.** Tenant headers use only the selected credential's
+  explicit binding, never a last-account memo or ambient disk fallback.
+  The proxy separately reads its own credential for each request.
+- **Failure.** An id token without its selected tenant cannot authenticate;
+  an unrelated tenant cache is not a remedy.
 
-A Vibe API key does not need these headers. It reads `/v1/models`,
-`/v1/billing/budget` and `/v1/billing/subscription` with the bearer alone, and
-the extension clears any cached tenant when a key login succeeds so that a stale
-pair cannot be sent with the new account.
+A Vibe API key needs no tenant headers and reads models and meters with the
+bearer alone. No selected credential means no displayed meter.
 
 ## The budget endpoint
 
@@ -169,22 +168,38 @@ date.
 
 ### What the clients do with it
 
-The extension caches rather than polls. It reads the meters at sign-in, on every
-successful token refresh, and when a status or quota command runs and a live
-credential is available. The cache holds no token. A cached reading older than
-thirty minutes is labelled with its age, and the status row refreshes on its own
-timed repaint while a session is open.
+The extension registers a credential-scoped native usage fetcher. Startup,
+turn end, and commands read the selected report from OMP's usage cache, which
+owns freshness and request sharing. The independent ten-minute network poller
+is removed; the pre-fix off-display polling control remains historical evidence,
+not current policy. With no native surface, only exact identity-bound metadata
+may be reused. No selected credential means no meter.
 
 A response without a numeric `vibe_budget.usage_percentage`, a non-2xx status,
 or a network error leaves the previous cache in place and does not fail the
-login or refresh that triggered the read. With no cached tenant the request is
-skipped, so the meters stay unknown until a tenant is discovered. The meters are
-a convenience, never a precondition for a turn.
+login or refresh that triggered the read. Only a cache matching the selected
+credential and workspace may be used; no selected access means no meter.
+An API key needs no tenant, while an id token requires its own tenant.
+
+Normalized enforced seat limits require explicit `payg === false`. PAYG true
+or unknown/malformed values and API-guard counters remain metadata/notes only,
+because the host has no informational-only limit flag. The thin footer remains
+for monthly display; the native monthly whitelist excludes this provider.
 
 The proxy answers `GET /v1/proxy/quota` with the same two meters, filtered to the
 fields it reports, and prints a seat line from `status` and `login`.
 Its `doctor` command probes `/models` and `/billing/budget` with the stored
 credential and prints the status codes.
+
+The API guard reports attribution risk; it is not a seat-blocking quota.
+An exhausted API allowance can coexist with available seat budget. With PAYG
+enabled, consumption above 100% can continue with billing, so it must not
+automatically imply blocked-seat health. Native usage adoption must preserve
+both distinctions; see [omp.md](omp.md#native-usage-and-compaction-policy).
+
+The local pre-fix stub control recorded two adjacent `refreshQuota` calls
+making two budget and two subscription requests. This is a request-count
+observation, not evidence that quota reads incur billed usage.
 
 ### Reading the meters directly
 
@@ -245,8 +260,8 @@ client shape returned `402 billing_api_budget_exhausted`; with the shape it
 returned `200` and moved only `vibe_budget`. The key is only the bearer, and both
 clients use the same default shape for it.
 
-A key credential has no tenant. A successful key login clears any tenant cached
-from a previous device-grant account; the proxy keeps no tenant for a key.
+A key credential has no tenant. The extension records an empty tenant binding
+for that selected identity; the proxy keeps no tenant for a key.
 
 ### The device-grant credential
 
@@ -293,36 +308,34 @@ A refresh token is single-use, and neither client can recover one that was spent
 without a durable copy of its replacement. Each therefore protects the same
 invariant at the point where it can fail:
 
-- **Extension.** `refreshPlan()` resolves the tenant before the token POST. It
-  uses the stored tenant, else the cached one, else `GET /users/me/workspaces`
-  with the still-valid old id token. If that lookup fails, the refresh token has
-  not been used and the error says so: run one sign-in. OMP persists the rotated
-  pair only after the refresh function returns, so nothing may be spent before
-  the tenant is known.
+- **Extension.** `refreshPlan()` resolves the selected credential's tenant and
+  convenience quota before the single-use token POST. A tenant failure or
+  cancellation aborts before spending the token. After rotation no asynchronous
+  validation remains; OMP persists the pair after the refresh handler returns.
 - **Proxy.** The refresh runs under a file lock with in-process single-flight.
   It writes the rotated pair atomically first, then resolves the tenant with the
   new id token and rewrites the record. A tenant lookup that fails after the
   rotation cannot cost the refresh token, because the new one is already on disk.
 
-Neither path can spend the token before the replacement is safe: the extension
-by ordering the lookup before the POST, the proxy by ordering the write before
-the lookup.
+The extension minimizes fallible work between rotation and host persistence;
+the proxy persists before tenant lookup. Neither ordering can recover a token
+response lost after the server has already rotated the grant.
 
 The consequence for an operator is the same on both paths: a missing tenant is a
 sign-in prompt, not a lost credential.
 
 ### Retry policy
 
-The token POST is attempted three times in total. A response is returned at once
-when its status is below 500 and is not `429`; a 5xx, a `429`, or a thrown fetch
-consumes an attempt. Between attempts the wait is `400 ms × 2**attempt`, so
-400 ms and then 800 ms, unless the failing response carried `Retry-After`. That
-header is honoured as delay-seconds or as an HTTP date and capped at 5000 ms. A
-4xx is never retried, so a rejected grant fails at once.
+The extension attempts a rotating refresh POST **once**. It does not replay
+after `429`, `5xx`, cancellation, or an ambiguous network failure: the server
+may already have consumed the single-use token. A lost rotation may require
+sign-in.
 
-OIDC discovery is retried on the same test with the same waits and is then cached
-for one hour per issuer. The extension checks the caller's signal before each
-attempt and throws `token request cancelled` when the host has already given up.
+Discovery, device polling, and sign-in exchange retain their bounded transient
+retry behavior; they are not rotating refresh POSTs. The proxy's separate
+refresh retry policy is described in [proxy-internals.md](proxy-internals.md).
+Cancellation propagates through final budget/subscription parsing: aborted
+validation returns no credential and writes no metadata.
 
 ### The five-minute credential block
 

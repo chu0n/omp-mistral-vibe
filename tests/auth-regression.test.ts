@@ -1,0 +1,231 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { browserSignIn } from "../extensions/lib/browser-signin.js";
+import {
+  loginPlan, OAuthInvalidGrantError, planHeaders, readQuota, refreshPlan, refreshQuota,
+  rememberCredentialTenant, tenantForAccess, type LoginMethod,
+} from "../extensions/lib/plan.js";
+
+let root: string;
+const envKeys = ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE",
+  "MISTRAL_VIBE_TENANT", "MISTRAL_VIBE_QUOTA", "MISTRAL_VIBE_BASE", "MISTRAL_VIBE_CONSOLE",
+  "VIBE_CLI_OIDC_ISSUER", "VIBE_CLI_OIDC_WORKSPACE_ID", "VIBE_CLI_OIDC_ORGANIZATION_ID"];
+let saved: Array<string | undefined>;
+const tenant = { organizationId: "synthetic-org", workspaceId: "synthetic-workspace" };
+const budget = { vibe_budget: { usage_percentage: 12, initial_budget: 100 } };
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+beforeEach(() => {
+  saved = envKeys.map((key) => process.env[key]);
+  root = mkdtempSync(join(import.meta.dir, "auth-fixture-"));
+  for (const key of envKeys) delete process.env[key];
+  process.env.HOME = root;
+  process.env.USERPROFILE = root;
+  process.env.PI_CODING_AGENT_DIR = join(root, "profile-a");
+  process.env.MISTRAL_VIBE_BASE = "https://synthetic-api.test/v1";
+  process.env.VIBE_CLI_OIDC_ISSUER = `https://synthetic-issuer-${root.split(/[\\/]/).pop()}.test`;
+});
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+  envKeys.forEach((key, index) => {
+    if (saved[index] === undefined) delete process.env[key];
+    else process.env[key] = saved[index];
+  });
+});
+
+function transport(handler?: (url: string, init?: RequestInit) => Response | undefined): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const response = handler?.(url, init);
+    if (response) return response;
+    if (url.endsWith("/models")) return json({ data: [] });
+    if (url.endsWith("/billing/budget")) return json(budget);
+    if (url.endsWith("/billing/subscription")) return json({ plan_name: "synthetic-plan" });
+    if (url.endsWith("/.well-known/openid-configuration")) {
+      return json({ device_authorization_endpoint: "https://synthetic-issuer.test/device", token_endpoint: "https://synthetic-issuer.test/token" });
+    }
+    if (url.endsWith("/device")) return json({ device_code: "synthetic-device", user_code: "TEST", verification_uri: "https://synthetic-issuer.test/approve", interval: 0 });
+    if (url.endsWith("/token")) return json({ id_token: "header.eyJzdWIiOiJzeW50aGV0aWMtc3ViamVjdCJ9.signature", refresh_token: "synthetic-refresh" });
+    if (url.includes("/users/me/workspaces")) return json({ workspaces: [{ id: tenant.workspaceId, organization_id: tenant.organizationId }] });
+    if (url.endsWith("/api/vibe/sign-in")) return json({ process_id: "synthetic-process", sign_in_url: "https://console.mistral.ai/approve", poll_url: "https://console.mistral.ai/api/poll", expires_at: new Date(Date.now() + 60_000).toISOString() });
+    if (url.endsWith("/api/poll")) return json({ status: "completed", exchange_token: "synthetic-exchange" });
+    if (url.endsWith("/exchange")) return json({ api_key: "synthetic-key" });
+    throw new Error("Unexpected synthetic request");
+  }) as typeof fetch;
+}
+
+for (const method of ["api_key", "browser", "device_code"] satisfies LoginMethod[]) {
+  for (const finalResponse of ["budget", "subscription"]) {
+    test(`${method} cancellation during final ${finalResponse} rejects without metadata writes`, async () => {
+      const controller = new AbortController();
+      let sawBudget = false;
+      let sawSubscription = false;
+      const send = transport((url, init) => {
+        if (url.includes("/billing/")) {
+          expect(init?.signal).toBeInstanceOf(AbortSignal);
+          if (url.endsWith("/budget")) sawBudget = true;
+          else sawSubscription = true;
+        }
+        if (!url.endsWith(`/billing/${finalResponse}`)) return undefined;
+        const response = json(finalResponse === "budget" ? budget : { plan_name: "synthetic-plan" });
+        response.json = async () => {
+          controller.abort(new Error("synthetic cancellation"));
+          return finalResponse === "budget" ? budget : { plan_name: "synthetic-plan" };
+        };
+        return response;
+      });
+      await expect(loginPlan({ signal: controller.signal, onAuth() {},
+        onPrompt: async (prompt) => prompt.riskAcknowledgement ? "yes" : method === "api_key" ? "synthetic-key" : "",
+      }, method, send)).rejects.toThrow("synthetic cancellation");
+      expect(sawBudget).toBe(true);
+      expect(sawSubscription).toBe(true);
+      expect(readdirSync(root)).toEqual([]);
+    });
+  }
+}
+
+test("quota binds two profiles, two keys, endpoint and workspace without plaintext credentials", async () => {
+  const send = transport();
+  process.env.MISTRAL_VIBE_QUOTA = join(root, "shared-quota");
+  for (const profile of ["profile-a", "profile-b"]) {
+    process.env.PI_CODING_AGENT_DIR = join(root, profile);
+    for (const key of ["synthetic-key-a", "synthetic-key-b"]) {
+      expect(readQuota(key, tenant)).toBeUndefined();
+      await refreshQuota(key, tenant, send);
+      expect(readQuota(key, tenant)?.usedPercent).toBe(12);
+      expect(readQuota(key)).toBeUndefined();
+      expect(readQuota(key, { ...tenant, workspaceId: "other-workspace" })).toBeUndefined();
+    }
+  }
+  expect(readQuota()).toBeUndefined();
+  expect(readQuota("unknown-key", tenant)).toBeUndefined();
+  process.env.MISTRAL_VIBE_BASE = "https://other-synthetic-api.test/v1";
+  expect(readQuota("synthetic-key-a", tenant)).toBeUndefined();
+  const files = readdirSync(root);
+  expect(files).toHaveLength(4);
+  for (const file of files) {
+    expect(file).not.toContain("synthetic-key");
+    expect(readFileSync(join(root, file), "utf8")).not.toContain("synthetic-key");
+  }
+});
+
+test("account switches never graft an old tenant onto plain keys or another profile", () => {
+  rememberCredentialTenant("synthetic-oauth-a", tenant);
+  expect(tenantForAccess("synthetic-oauth-a")).toEqual(tenant);
+  rememberCredentialTenant("synthetic-key-b", undefined);
+  expect(tenantForAccess("synthetic-key-b")).toBeUndefined();
+  expect(planHeaders()).toEqual({});
+  expect(planHeaders(tenantForAccess("synthetic-key-b"))).toEqual({});
+  rememberCredentialTenant("synthetic-oauth-a", undefined);
+  expect(tenantForAccess("synthetic-oauth-a")).toBeUndefined();
+  rememberCredentialTenant("synthetic-oauth-a", tenant);
+  process.env.PI_CODING_AGENT_DIR = join(root, "profile-b");
+  expect(tenantForAccess("synthetic-oauth-a")).toBeUndefined();
+});
+
+test("legacy unbound caches never migrate into an account or profile", async () => {
+  process.env.MISTRAL_VIBE_TENANT = join(root, "legacy-tenant.json");
+  process.env.MISTRAL_VIBE_QUOTA = join(root, "legacy-quota.json");
+  writeFileSync(process.env.MISTRAL_VIBE_TENANT, JSON.stringify(tenant));
+  writeFileSync(process.env.MISTRAL_VIBE_QUOTA, JSON.stringify({ usedPercent: 99, fetchedAt: 1 }));
+  expect(readQuota("synthetic-key")).toBeUndefined();
+  expect(tenantForAccess("synthetic-key")).toBeUndefined();
+  let tokenCalls = 0;
+  await expect(refreshPlan({ access: "synthetic-expired", refresh: "synthetic-refresh", expires: 1 }, undefined,
+    transport((url) => {
+      if (url.includes("/users/me/workspaces")) return json({}, 403);
+      if (url.endsWith("/token")) tokenCalls += 1;
+      return undefined;
+    }))).rejects.toThrow("the refresh token was not used");
+  expect(tokenCalls).toBe(0);
+});
+
+for (const status of [400, 401, 403, 500]) {
+  test(`refresh classifies invalid_grant at HTTP ${status} without response secrets or retries`, async () => {
+    let tokenCalls = 0;
+    rememberCredentialTenant("synthetic-access", tenant);
+    const error = await refreshPlan({ access: "synthetic-access", refresh: "synthetic-refresh", expires: 1, tenant }, undefined,
+      transport((url) => {
+        if (!url.endsWith("/token")) return undefined;
+        tokenCalls += 1;
+        return json({ error: "invalid_grant", error_description: "synthetic-secret-response" }, status);
+      })).catch((error) => error);
+    expect(error).toBeInstanceOf(Error);
+    expect(error instanceof OAuthInvalidGrantError).toBe(status === 400 || status === 401);
+    expect(error.message).not.toContain("synthetic-secret-response");
+    expect(tokenCalls).toBe(1);
+    expect(tenantForAccess("synthetic-access")).toEqual(tenant);
+  });
+}
+
+test("refresh cancellation during budget validation never spends rotating token", async () => {
+  const controller = new AbortController();
+  let tokenCalls = 0;
+  const send = transport((url) => {
+    if (url.endsWith("/billing/budget")) {
+      const response = json(budget);
+      response.json = async () => { controller.abort(new Error("synthetic cancellation")); return budget; };
+      return response;
+    }
+    if (url.endsWith("/token")) tokenCalls += 1;
+    return undefined;
+  });
+  await expect(refreshPlan({ access: "synthetic-access", refresh: "synthetic-refresh", expires: 1, tenant }, controller.signal, send)).rejects.toThrow("synthetic cancellation");
+  expect(tokenCalls).toBe(0);
+  expect(readdirSync(root)).toEqual([]);
+});
+
+test("browser exchange never returns a key after response-body cancellation", async () => {
+  const controller = new AbortController();
+  await expect(browserSignIn({ signal: controller.signal, onAuth() {}, fetch: transport((url) => {
+    if (!url.endsWith("/exchange")) return undefined;
+    const response = json({ api_key: "synthetic-key" });
+    response.json = async () => { controller.abort(new Error("synthetic cancellation")); return { api_key: "synthetic-key" }; };
+    return response;
+  }) })).rejects.toThrow("synthetic cancellation");
+});
+
+test("refresh never replays a rotating token after a dropped response", async () => {
+  let tokenCalls = 0;
+  const error = await refreshPlan({ access: "synthetic-access", refresh: "synthetic-refresh", expires: 1, tenant }, undefined,
+    transport((url) => {
+      if (url.endsWith("/token")) { tokenCalls += 1; throw new Error("synthetic dropped response"); }
+      return undefined;
+    })).catch((error) => error);
+  expect(error.message).toBe("synthetic dropped response");
+  expect(tokenCalls).toBe(1);
+});
+
+test("refresh never returns rotated credentials after response-body cancellation", async () => {
+  const controller = new AbortController();
+  const send = transport((url) => {
+    if (!url.endsWith("/token")) return undefined;
+    const response = json({});
+    response.json = async () => {
+      controller.abort(new Error("synthetic cancellation"));
+      return { id_token: "synthetic-rotated-access", refresh_token: "synthetic-rotated-refresh" };
+    };
+    return response;
+  });
+  await expect(refreshPlan({ access: "synthetic-access", refresh: "synthetic-refresh", expires: 1, tenant }, controller.signal, send)).rejects.toThrow("synthetic cancellation");
+  expect(tenantForAccess("synthetic-rotated-access")).toBeUndefined();
+});
+
+for (const [label, fields, expected] of [
+  ["true", { payg_enabled: true }, true],
+  ["false", { payg_enabled: false }, false],
+  ["missing", {}, undefined],
+  ["nonboolean", { payg_enabled: "false" }, undefined],
+] as const) {
+  test(`quota preserves ${label} PAYG state in live and cached metadata`, async () => {
+    const quota = await refreshQuota("synthetic-payg-key", tenant, transport((url) =>
+      url.endsWith("/billing/budget")
+        ? json({ vibe_budget: { usage_percentage: 12, ...fields } })
+        : undefined));
+    expect(quota?.usedPercent).toBe(12);
+    expect(quota?.payg).toBe(expected);
+    expect(readQuota("synthetic-payg-key", tenant)?.payg).toBe(expected);
+  });
+}

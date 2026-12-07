@@ -59,11 +59,11 @@ difference is measured, not documented, and is described in [billing.md](billing
 extension. Transport headers such as `content-type` and `content-length` belong to
 the host's HTTP client and are not part of this contract.
 
-The extension supplies the rest through a **header function** rather than a static
-object, because the host resolves it on every request. That is what lets the
-tenant headers follow a sign-in without a restart. It is not a full per-request
-hook: the resolver passes no session context, which is why affinity is one value
-per process and the session identity travels in the body.
+Provider headers carry the Vibe user agent and process affinity. The
+provider-scoped stream adds tenant headers only from the exact selected
+request key's explicit binding, removing stale model/caller tenant copies first.
+Plain keys carry no tenant. Native adapter authorization and stream parsing
+remain unchanged; no ambient last-account tenant supplies headers.
 
 The four values that select the seat are `client_name`, `call_source`, the user
 agent, and `x-affinity`. They are not cosmetic. Normalising them away moves
@@ -138,21 +138,21 @@ as a typed thinking part carrying its `signature`.
 
 Two components shape bodies and they do it differently.
 
-The extension does not rebuild the body. It receives the host's payload, leaves
-the parts it does not own alone, and edits the fields it must:
+The extension wraps provider dispatch, composes caller `onPayload`, then shapes
+the resulting prepared payload last. It edits only fields it owns:
 
 ```text
 metadata         = { ...body.metadata, ...turn_fields, session_id }
-body             = { ...body, metadata, prompt_cache_key }
+body             = { ...body, metadata }           // native cache policy unchanged
 temperature      = 1 when the host left it unset
 delete body.thinking
 delete every messages[].reasoning_content
-reasoning_effort = thinkingFor(body.model, level)   // omitted when undefined
+reasoning_effort = thinkingFor(body.model, body.reasoning_effort) // omit when undefined
 ```
 
-The guard matters: the shaper only touches a payload whose
-`metadata.client_name` is `vibe_client`, so requests belonging to another
-provider in the same host pass through untouched.
+The provider wrapper applies only to `mistral-vibe`, not the API globally.
+The shaper retains its `metadata.client_name === "vibe_client"` guard.
+Effort comes from the prepared request, never an unrelated session picker.
 
 The standalone proxy rebuilds from an allowlist instead, because it receives
 arbitrary client bodies from four dialects. Unknown client fields are dropped and
@@ -275,10 +275,10 @@ The consequences are worth stating plainly. A wrong session id does not corrupt 
 conversation, and a reused one does not merge two. It changes cache behaviour and
 the shape of the billing evidence, nothing else.
 
-The host supplies its session id, which is stable across resume and readable from
-both commands and request hooks. The extension uses the value verbatim as
-`metadata.session_id` and as `prompt_cache_key`, falling back to its process UUID
-when the accessor is unavailable.
+The provider stream uses request/session identity for `metadata.session_id`,
+falling back to its process identity when absent. It does not write
+`prompt_cache_key`: OMP's native cache policy owns session-derived defaults,
+explicit per-request keys, and `cacheRetention: "none"`.
 
 Three values that coincide in the official client diverge here:
 
@@ -286,17 +286,16 @@ Three values that coincide in the official client diverge here:
 |---|---|---|
 | `metadata.session_id` | The persisted session id | The host session id |
 | `x-affinity` | The same session id | One UUID per process |
-| `prompt_cache_key` | Not sent | The host session id |
+| `prompt_cache_key` | Not sent | Native policy: default session key, explicit request key, or absent under retention none |
 
-The divergence is a host limitation, not a preference. The header resolver
-receives no session context, so affinity cannot follow the session; the body field
-carries the identity instead.
+Process affinity preserves the captured client identity. Cache policy is separate:
+the shaper must not force a session key over a caller's explicit key or
+retention-none choice.
 
-With several sessions served by one process, `metadata.session_id` and
-`prompt_cache_key` stay distinct per session, affinity is shared, and the turn
-fields are classified from each request's own transcript. Interleaving two
-sessions lowers the cache hit rate for both, because neither transcript is the
-other's prefix.
+With several sessions in one process, turn fields follow each request's
+transcript and affinity remains shared. Cache identity follows native policy,
+including explicit caller keys and retention none. No cache-hit-rate consequence
+of interleaving is established by the current synthetic checks.
 
 ## Prompt cache
 
@@ -442,6 +441,26 @@ the finish chunk or on a chunk of its own.
 
 Metering does not depend on the usage chunk. The seat and API meters are read from
 the budget endpoint; usage describes the call, not the allowance.
+
+### Proxy failure and Responses tool-call boundaries
+
+The standalone proxy treats a non-null upstream SSE error envelope as failure,
+even with HTTP `200`. It stops translation before later finish or `[DONE]`
+chunks. Chat and legacy failures close without `[DONE]`; Responses omits
+`response.completed`, and Anthropic omits `message_stop`. Streaming clients keep
+text already received; buffered clients receive `502`, not a partial success.
+
+Responses tool calls accumulate name and argument fragments until terminal
+close because Chat has no name-complete marker. The adapter then emits the added
+item with its complete name before argument delta/done and item-done events.
+Ordinary text continues to stream. A terminal done item is not assumed to repair
+a name already published in an added event.
+
+For non-OK HTTP responses, the proxy retains the request deadline during the
+capped error-body read. Expiry preserves upstream HTTP classification and
+`Retry-After`, and does not trigger another upstream attempt. These local
+contract corrections are separate from the historical live captures above;
+joined verification belongs in [evidence.md](evidence.md).
 
 ## Streaming timeout
 

@@ -221,7 +221,7 @@ test('the catalogue exposes the six seat models with ladders and prices', () => 
   const glm = modelEntry(findModel('zai-glm-5-3'));
   assert.deepEqual(glm.reasoning_effort, ['low', 'high', 'max']);
   assert.equal(glm.max_output_tokens, 128_000);
-  assert.equal(glm.context_length, 1_000_000);
+  assert.equal(glm.context_length, 1_048_576);
   assert.equal(modelEntry(MODEL).max_output_tokens, 32_000);
   assert.equal(findModel('Mistral-Large-4-0').id, 'mistral-large-4-0');
   assert.equal(findModel('nope'), undefined);

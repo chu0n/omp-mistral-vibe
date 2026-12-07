@@ -1,5 +1,5 @@
  
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test, mock } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -29,6 +29,46 @@ import {
   type PlanCredentials,
 } from "../extensions/lib/plan.js";
 import { CATALOG as PROXY_CATALOG, effectiveMaxOutput } from "../proxy/catalog.mjs";
+import { usageCredentialKey } from "../extensions/lib/usage.js";
+
+mock.module("@oh-my-pi/pi-ai/providers/openai-completions", () => ({
+  streamOpenAICompletions: () => { throw new Error("Unit tests must not invoke inference"); },
+}));
+
+/** Supply the host's cached report surface, never a real credential or meter. */
+async function loadPlugin() {
+  // The host-only transport module must be mocked before loading the extension.
+  const extension = (await import("../extensions/index.js")).default;
+  type Handler = (event: unknown, ctx: Record<string, unknown>) => unknown;
+  type Command = { handler: (args: string, ctx: Record<string, unknown>) => unknown };
+  type TestHost = {
+    on: (event: string, handler: Handler) => void;
+    registerCommand: (name: string, definition: Command) => void;
+  };
+  const registry = {
+    getApiKeyForProvider: async () => "fixture-key",
+    authStorage: { usage: { reports: async () => {
+      try {
+        const quota = JSON.parse(readFileSync(process.env.MISTRAL_VIBE_QUOTA!, "utf8"));
+        return [{ provider: PLAN_PROVIDER_ID, fetchedAt: quota.fetchedAt, limits: [], metadata: {
+          credentialKey: usageCredentialKey("fixture-key"), vibeQuota: quota,
+        } }];
+      } catch { return []; }
+    } } },
+  };
+  return (pi: unknown) => {
+    const host = pi as TestHost;
+    return extension({
+      ...host,
+      on: (event: string, handler: Handler) => host.on(event, (data, ctx) =>
+        handler(data, { modelRegistry: registry, ...ctx })),
+      registerCommand: (name: string, definition: Command) => host.registerCommand(name, {
+        ...definition,
+        handler: (args, ctx) => definition.handler(args, { modelRegistry: registry, ...ctx }),
+      }),
+    } as never);
+  };
+}
 
 const realFetch = globalThis.fetch;
 const realEnv = { ...process.env };
@@ -381,7 +421,7 @@ test("browser login stores only the minted key and clears an old tenant", async 
 
   expect(credentials).toBe("browser-key");
   expect(planHeaders()).toEqual({});
-  expect(readQuota()).toMatchObject({ usedPercent: 4, budget: 150 });
+  expect(readQuota("browser-key")).toMatchObject({ usedPercent: 4, budget: 150 });
 });
 
 test("browser login uses the host's injected fetch", async () => {
@@ -587,7 +627,7 @@ test("a custom console completes sign-in over real HTTP", async () => {
     );
     expect(key).toBe("http-key");
     expect(opened).toBe(`${origin}/codestral/cli/authenticate?process_id=proc-http`);
-    expect(readQuota()).toMatchObject({ usedPercent: 3, budget: 150 });
+    expect(readQuota("http-key")).toMatchObject({ usedPercent: 3, budget: 150 });
   } finally {
     server.stop(true);
   }
@@ -628,17 +668,9 @@ test("device-code login keeps the id token as the API key and caches the tenant"
     openBrowserOnConfirm: true,
   });
   expect(auth).toHaveLength(0);
-  expect(JSON.parse(readFileSync(process.env.MISTRAL_VIBE_TENANT!, "utf8"))).toEqual({
-    organizationId: "org-1",
-    workspaceId: "ws-1",
-  });
-  // The provider reads the cache before any credential exists.
-  expect(planHeaders()).toEqual({
-    "x-external-organization-id": "org-1",
-    "x-external-workspace-id": "ws-1",
-  });
-  // The seat meters are cached while the token is in hand.
-  expect(readQuota()).toEqual({
+  expect(planHeaders()).toEqual({});
+  // The seat meters are cached only for this credential and workspace.
+  expect(readQuota(credentials.access, credentials.tenant)).toEqual({
     usedPercent: 12.5,
     budget: 150,
     currency: "USD",
@@ -654,10 +686,7 @@ test("API-key login keeps the pasted Vibe key and reads the meters without a ten
     process.env.MISTRAL_VIBE_TENANT!,
     JSON.stringify({ organizationId: "org-old", workspaceId: "ws-old" }),
   );
-  expect(planHeaders()).toEqual({
-    "x-external-organization-id": "org-old",
-    "x-external-workspace-id": "ws-old",
-  });
+  expect(planHeaders()).toEqual({});
 
   const seen: Array<{ url: string; headers: Headers }> = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -712,17 +741,17 @@ test("API-key login keeps the pasted Vibe key and reads the meters without a ten
     `${planBaseUrl()}/billing/budget`,
     `${planBaseUrl()}/billing/subscription`,
   ]);
-  expect(readQuota()?.planName).toBe("EDU");
+  expect(readQuota("vibe-key-1234567890")?.planName).toBe("EDU");
   for (const request of seen) {
     expect(request.headers.get("authorization")).toBe("Bearer vibe-key-1234567890");
     expect(request.headers.get("x-external-organization-id")).toBeNull();
     expect(request.headers.get("x-external-workspace-id")).toBeNull();
   }
   expect(planHeaders()).toEqual({});
-  expect(readQuota()).toMatchObject({ usedPercent: 12.5, budget: 150, payg: false });
+  expect(readQuota("vibe-key-1234567890")).toMatchObject({ usedPercent: 12.5, budget: 150, payg: false });
 });
 
-test("API-key login rejects a key with no Vibe budget and keeps the old tenant", async () => {
+test("API-key login rejects a key with no Vibe budget without adopting a legacy tenant", async () => {
   writeFileSync(
     process.env.MISTRAL_VIBE_TENANT!,
     JSON.stringify({ organizationId: "org-old", workspaceId: "ws-old" }),
@@ -744,10 +773,7 @@ test("API-key login rejects a key with no Vibe budget and keeps the old tenant",
       "api_key",
     ),
   ).rejects.toThrow("no confirmed Vibe budget");
-  expect(planHeaders()).toEqual({
-    "x-external-organization-id": "org-old",
-    "x-external-workspace-id": "ws-old",
-  });
+  expect(planHeaders()).toEqual({});
 });
 
 test("an API key is long-lived and never calls the refresh endpoint", async () => {
@@ -919,13 +945,14 @@ test("refresh without a tenant fails before spending the refresh token", async (
   expect(tokenCalls).toBe(0);
 });
 
-test("refresh uses a cached tenant before spending the refresh token", async () => {
+test("refresh ignores an unbound legacy tenant cache", async () => {
   writeFileSync(
     process.env.MISTRAL_VIBE_TENANT!,
     JSON.stringify({ organizationId: "org-cache", workspaceId: "ws-cache" }),
   );
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input);
+    if (url.includes("/users/me/workspaces")) return json({ workspaces: [{ id: "ws-selected", organization_id: "org-selected" }] });
     if (url.endsWith("/.well-known/openid-configuration")) {
       return json({
         device_authorization_endpoint: "https://auth.mistral.ai/device",
@@ -946,7 +973,7 @@ test("refresh uses a cached tenant before spending the refresh token", async () 
   const after = await refreshPlan({ access: "old", refresh: "refresh-1", expires: 1 });
 
   expect(after.refresh).toBe("refresh-2");
-  expect(after.tenant).toEqual({ organizationId: "org-cache", workspaceId: "ws-cache" });
+  expect(after.tenant).toEqual({ organizationId: "org-selected", workspaceId: "ws-selected" });
 });
 
 test("refresh reads the quota before spending the single-use refresh token", async () => {
@@ -997,7 +1024,7 @@ test("refresh survives OMP's refresh context in the fetch slot", async () => {
   expect(after.access).toBe(token);
 });
 
-test("refresh retries a transient token-endpoint failure", async () => {
+test("refresh never replays an ambiguous token-endpoint failure", async () => {
   let calls = 0;
   const token = idToken("sub-1", 2_000_000_000);
   globalThis.fetch = (async (input: string | URL | Request) => {
@@ -1018,9 +1045,8 @@ test("refresh retries a transient token-endpoint failure", async () => {
     if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1 } });
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
-  const after = await refreshPlan({ access: "old", refresh: "refresh-1", expires: 1 });
-  expect(calls).toBe(2);
-  expect(after.access).toBe(token);
+  await expect(refreshPlan({ access: "old", refresh: "refresh-1", expires: 1 })).rejects.toThrow();
+  expect(calls).toBe(1);
 });
 
 test("refresh failure names the remedy", async () => {
@@ -1040,7 +1066,7 @@ test("requests carry the Vibe client identity the seat is billed on", () => {
   expect(metadata.agent_entrypoint).toBe("cli");
   expect(metadata.session_id).toMatch(/^[0-9a-f-]{36}$/);
   expect(metadata.message_id).toMatch(/^user-turn-[0-9a-f]{32}-1$/);
-  expect(metadata.message_id).not.toBe(vibeMetadata().message_id);
+  expect(metadata.message_id).toBe(vibeMetadata().message_id);
 });
 
 test("the terminal is named after the environment, not the platform", () => {
@@ -1080,7 +1106,7 @@ test("the command reports the cached seat meters", async () => {
     apiBudget: 15,
   }));
   const registered: Record<string, { description: string; handler: (args: string, ctx: unknown) => Promise<string> }> = {};
-  const plugin = (await import("../extensions/index.js")).default;
+  const plugin = await loadPlugin();
   plugin({
     registerProvider: () => {},
     on: () => {},
@@ -1140,14 +1166,11 @@ test("the command reports the cached seat meters", async () => {
   expect(failed).toContain("HTTP 401 (Invalid API Key)");
 });
 
-test("the provider resolves tenant headers per request", () => {
-  writeFileSync(
-    process.env.MISTRAL_VIBE_TENANT!,
-    JSON.stringify({ organizationId: "org-live", workspaceId: "ws-live" }),
-  );
-  const headers = createPlanProvider().headers();
-  expect(headers["x-external-organization-id"]).toBe("org-live");
-  expect(headers["x-external-workspace-id"]).toBe("ws-live");
+test("provider headers never load an unbound tenant", () => {
+  writeFileSync(process.env.MISTRAL_VIBE_TENANT!, JSON.stringify({ organizationId: "org-live", workspaceId: "ws-live" }));
+  const headers = createPlanProvider().headers;
+  expect(headers["x-external-organization-id"]).toBeUndefined();
+  expect(headers["x-external-workspace-id"]).toBeUndefined();
   expect(headers["user-agent"]).toContain("Mistral-Vibe");
   expect(headers["x-affinity"]).toMatch(/^[0-9a-f-]{36}$/);
 });
@@ -1165,10 +1188,7 @@ test("the provider heals tenant headers from the credential when the cache is go
       tenant: { organizationId: "org-credential", workspaceId: "ws-credential" },
     }),
   ).toBe(access);
-  expect(provider.headers()).toMatchObject({
-    "x-external-organization-id": "org-credential",
-    "x-external-workspace-id": "ws-credential",
-  });
+  expect(provider.headers["x-external-organization-id"]).toBeUndefined();
 });
 
 test("the plan name reaches status, quota and the status row", async () => {
@@ -1182,7 +1202,7 @@ test("the plan name reaches status, quota and the status row", async () => {
     planName: "EDU",
   }));
   const registered: Record<string, { handler: (args: string, ctx: unknown) => Promise<string> }> = {};
-  const plugin = (await import("../extensions/index.js")).default;
+  const plugin = await loadPlugin();
   plugin({
     registerProvider: () => {},
     on: () => {},
@@ -1244,7 +1264,7 @@ test("the session status shows the cached seat meter", async () => {
   let status: string | undefined;
   let interval: number | undefined;
   let cleared: unknown;
-  const plugin = (await import("../extensions/index.js")).default;
+  const plugin = await loadPlugin();
   plugin({
     registerProvider: () => {},
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
@@ -1263,9 +1283,9 @@ test("the session status shows the cached seat meter", async () => {
     clearTimer: (timer: unknown) => { cleared = timer; },
   });
   expect(status).toBe("● 🦊 Mistral Vibe: 9.05% ($13.58/$150.00)");
-  expect(interval).toBe(600_000);
+  expect(interval).toBeUndefined();
   hooks.session_shutdown({}, {});
-  expect(cleared).toBeDefined();
+  expect(cleared).toBeUndefined();
 });
 
 test("login falls back to onAuth when the host has no device-code callback", async () => {
@@ -1307,7 +1327,7 @@ test("an unwritable quota cache does not hide the live meters", async () => {
 
 test("the display verb persists the chosen mode", async () => {
   let handler: ((args: string, ctx: unknown) => Promise<string>) | undefined;
-  const plugin = (await import("../extensions/index.js")).default;
+  const plugin = await loadPlugin();
   plugin({
     registerProvider: () => {},
     on: () => {},
@@ -1335,7 +1355,7 @@ test("mini bar shows a battery cell and compact money", async () => {
   process.env.MISTRAL_VIBE_BAR = "mini";
   const hooks: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
   let status: string | undefined;
-  const plugin = (await import("../extensions/index.js")).default;
+  const plugin = await loadPlugin();
   plugin({
     registerProvider: () => {},
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
@@ -1368,7 +1388,7 @@ test("the icon can be hidden without leaving a double space", async () => {
   process.env.MISTRAL_VIBE_ICON = "-";
   const hooks: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
   let status: string | undefined;
-  const plugin = (await import("../extensions/index.js")).default;
+  const plugin = await loadPlugin();
   plugin({
     registerProvider: () => {},
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
@@ -1394,7 +1414,7 @@ test("battery fills from the bottom on the status track", async () => {
   const hooks: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
   let status: string | undefined;
   const colors: string[] = [];
-  const plugin = (await import("../extensions/index.js")).default;
+  const plugin = await loadPlugin();
   plugin({
     registerProvider: () => {},
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
@@ -1456,7 +1476,7 @@ test("display off clears the status row", async () => {
   writeFileSync(process.env.MISTRAL_VIBE_UI!, JSON.stringify({ mode: "off" }));
   const hooks: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
   let status: string | undefined = "stale";
-  const plugin = (await import("../extensions/index.js")).default;
+  const plugin = await loadPlugin();
   plugin({
     registerProvider: () => {},
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
@@ -1476,7 +1496,7 @@ test("display off clears the status row", async () => {
 
 test("argument completions cover every verb and display mode", async () => {
   let options: { getArgumentCompletions?: (prefix: string) => Array<{ value: string }> | null } | undefined;
-  const plugin = (await import("../extensions/index.js")).default;
+  const plugin = await loadPlugin();
   plugin({
     registerProvider: () => {},
     on: () => {},
@@ -1505,7 +1525,7 @@ test("bar display draws a fixed ten-cell meter with the live context size", asyn
   writeFileSync(process.env.MISTRAL_VIBE_UI!, JSON.stringify({ mode: "bar", context: true }));
   const hooks: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
   let status: string | undefined;
-  const plugin = (await import("../extensions/index.js")).default;
+  const plugin = await loadPlugin();
   plugin({
     registerProvider: () => {},
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
@@ -1542,7 +1562,7 @@ test("outbound calls carry a deadline", async () => {
   expect(signal.aborted).toBe(true);
 });
 
-test("the token retry honors Retry-After and caches discovery", async () => {
+test("refresh does not replay a rate-limited rotating token and still caches discovery", async () => {
   const issuer = `https://issuer-${Math.random().toString(16).slice(2)}.test`;
   process.env.VIBE_CLI_OIDC_ISSUER = issuer;
   let discovery = 0;
@@ -1583,9 +1603,8 @@ test("the token retry honors Retry-After and caches discovery", async () => {
     expires: 1,
     tenant: { organizationId: "org", workspaceId: "workspace" },
   };
-  const refreshed = await refreshPlan(credentials, undefined, scripted);
-  expect(refreshed.refresh).toBe("refresh-2");
-  expect(tokens).toBe(2);
+  await expect(refreshPlan(credentials, undefined, scripted)).rejects.toThrow("HTTP 429");
+  expect(tokens).toBe(1);
   expect(discovery).toBe(1);
   await oidcEndpoints(issuer, scripted);
   expect(discovery).toBe(1);
@@ -1601,7 +1620,7 @@ test("per-call shaping mirrors the CLI's message id and call type", () => {
   expect(first.metadata.message_id).toMatch(/^user-turn-[0-9a-f]{32}-1$/);
   expect(first.metadata.call_type).toBe("main_call");
   expect((first as unknown as { temperature: number }).temperature).toBe(1);
-  expect((first as unknown as { prompt_cache_key: string }).prompt_cache_key).toBe("session-1");
+  expect(Object.hasOwn(first, "prompt_cache_key")).toBe(false);
 
   const toolTurn = shapeRequestBody(
     {
@@ -1922,7 +1941,7 @@ test("MISTRAL_VIBE_METHOD picks the method without a prompt and rejects junk", a
 
 test("the plugin registers one provider with one login entry", async () => {
   const providers: Array<{ id: string; config: { oauth?: { name?: string; login?: unknown } } }> = [];
-  const plugin = (await import("../extensions/index.js")).default;
+  const plugin = await loadPlugin();
   plugin({
     registerProvider: (id: string, config: { oauth?: { name?: string; login?: unknown } }) =>
       providers.push({ id, config }),

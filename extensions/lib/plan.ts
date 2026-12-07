@@ -10,9 +10,10 @@
  * and `metadata` that `provider.ts` adds.
  */
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { browserSignIn, resolveConsoleOrigin } from "./browser-signin.js";
 import { expiryOf, oidcEndpoints, oidcSettings, startDeviceLogin } from "./device-auth.js";
 import { boundedSignal } from "./http.js";
@@ -31,7 +32,7 @@ export interface PlanQuota {
   budget: number;
   currency: string;
   resetAt: string;
-  payg: boolean;
+  payg?: boolean;
   fetchedAt: number;
   /** The API-credit meter beside the seat meter; it should stay put. */
   apiUsedPercent?: number;
@@ -148,22 +149,37 @@ export interface PlanLoginCallbacks {
   fetch?: typeof fetch;
 }
 
-/** A cache path, or the default under `~/.omp`. */
-function cacheFile(env: string | undefined, name: string): string {
-  return env?.trim() || join(homedir(), ".omp", name);
+/** The host publishes the active profile directory through PI_CODING_AGENT_DIR. */
+function profileDir(): string {
+  const override = process.env.PI_CODING_AGENT_DIR?.trim();
+  if (override) return resolve(override.replace(/^~(?=[/\\]|$)/, homedir()));
+  const root = join(homedir(), process.env.PI_CONFIG_DIR || ".omp");
+  const profile = process.env.OMP_PROFILE ?? process.env.PI_PROFILE;
+  return profile && profile !== "default" ? join(root, "profiles", profile, "agent") : join(root, "agent");
 }
 
-/** Registrations read the last discovered tenant so headers exist before login. */
-function tenantCache(): string {
-  return cacheFile(process.env.MISTRAL_VIBE_TENANT, "mistral-vibe-tenant.json");
+function scope(): string {
+  return JSON.stringify([profileDir(), planBaseUrl()]);
 }
 
-function quotaCache(): string {
-  return cacheFile(process.env.MISTRAL_VIBE_QUOTA, "mistral-vibe-quota.json");
+/** Only digests reach disk; neither credentials nor unbound legacy records are stored. */
+function cacheFile(env: string | undefined, name: string, access: string, tenant?: PlanTenant): string {
+  const identity = createHash("sha256")
+    .update(JSON.stringify([scope(), access, tenant?.organizationId, tenant?.workspaceId]))
+    .digest("hex");
+  return `${env?.trim() || join(profileDir(), name)}.${identity}.json`;
+}
+
+function tenantCache(access: string): string {
+  return cacheFile(process.env.MISTRAL_VIBE_TENANT, "mistral-vibe-tenant", access);
+}
+
+function quotaCache(access: string, tenant?: PlanTenant): string {
+  return cacheFile(process.env.MISTRAL_VIBE_QUOTA, "mistral-vibe-quota", access, tenant);
 }
 
 /** Names the account the request acts for; the API rejects the id token without them. */
-export function planHeaders(tenant: PlanTenant | undefined = readTenant()) {
+export function planHeaders(tenant?: PlanTenant) {
   return tenant
     ? {
         "x-external-organization-id": tenant.organizationId,
@@ -183,6 +199,7 @@ export async function loginPlan(
   // Validate an explicit method first: a bad env value fails before the gate.
   const preset = method ?? envMethod();
   // The warning is confirmed on its own prompt first, then the method is asked.
+  callbacks.signal?.throwIfAborted();
   await acceptRisk(callbacks);
   const chosen = preset ?? (await chooseMethod(callbacks));
   const send = doFetch ?? callbacks.fetch ?? fetch;
@@ -323,7 +340,7 @@ async function loginWithBrowser(
     onProgress: callbacks.onProgress,
     consoleOrigin: await signInTarget(callbacks, configured),
   });
-  const quota = await refreshQuota(key, undefined, doFetch);
+  const quota = await refreshQuota(key, undefined, doFetch, callbacks.signal);
   if (!quota) {
     throw new Error(
       "This browser sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat.",
@@ -332,7 +349,8 @@ async function loginWithBrowser(
   if (quota.payg) {
     callbacks.onProgress?.("warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed");
   }
-  clearTenant();
+  callbacks.signal?.throwIfAborted();
+  rememberCredentialTenant(key, undefined);
   return key;
 }
 
@@ -362,6 +380,7 @@ async function loginWithApiKey(
   if (typeof answer !== "string" || answer.trim() === "") {
     throw new Error("Vibe API key is required");
   }
+  callbacks.signal?.throwIfAborted();
   const key = answer.trim();
   const response = await doFetch(`${planBaseUrl()}/models`, {
     headers: { authorization: `Bearer ${key}`, accept: "application/json" },
@@ -374,7 +393,7 @@ async function loginWithApiKey(
   // A normal Studio key authenticates too, but it bills the API allowance.
   // Require the Vibe budget block before storing it, and keep any existing
   // tenant if the key is rejected.
-  const quota = await refreshQuota(key, undefined, doFetch);
+  const quota = await refreshQuota(key, undefined, doFetch, callbacks.signal);
   if (!quota) {
     throw new Error(
       "This key has no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat.",
@@ -384,7 +403,8 @@ async function loginWithApiKey(
     callbacks.onProgress?.("warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed");
   }
   // A key works without tenant headers; drop any tenant from a prior account.
-  clearTenant();
+  callbacks.signal?.throwIfAborted();
+  rememberCredentialTenant(key, undefined);
   return key;
 }
 
@@ -426,12 +446,14 @@ async function loginWithDeviceCode(
   }
   const tokens = result.tokens;
   if (!tokens.refreshToken) throw new Error("Vibe plan sign-in returned no refresh token");
-  const tenant = await discoverTenant(tokens.idToken, doFetch);
-  writeTenant(tenant);
-  const quota = await refreshQuota(tokens.idToken, tenant, doFetch);
+  const tenant = await discoverTenant(tokens.idToken, doFetch, callbacks.signal);
+  const quota = await refreshQuota(tokens.idToken, tenant, doFetch, callbacks.signal);
   if (quota?.payg) {
     callbacks.onProgress?.("warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed");
   }
+  callbacks.signal?.throwIfAborted();
+  writeTenant(tenant, tokens.idToken);
+  rememberCredentialTenant(tokens.idToken, tenant);
   return {
     access: tokens.idToken,
     refresh: tokens.refreshToken,
@@ -441,53 +463,29 @@ async function loginWithDeviceCode(
   };
 }
 
-/**
- * One token POST, retried on the failures that mean "try again", never on a
- * 4xx: a Cloudflare 520 or a dropped socket should not block the seat, while
- * an invalid_grant must fail at once. OMP turns any throw into a credential
- * block, so the retries happen here.
- */
-/** The server's Retry-After wins, capped so a block is not extended blindly. */
-function retryDelayMs(response: Response | undefined, attempt: number): number {
-  const header = response?.headers.get("retry-after");
-  if (header) {
-    const seconds = Number(header);
-    if (Number.isFinite(seconds)) return Math.min(Math.max(seconds * 1_000, 0), 5_000);
-    const date = Date.parse(header);
-    if (Number.isFinite(date)) return Math.min(Math.max(date - Date.now(), 0), 5_000);
-  }
-  return 400 * 2 ** attempt;
-}
-
+/** A rotating refresh token must never be replayed after an ambiguous response. */
 async function tokenRequest(
   send: typeof fetch,
   url: string,
   body: string,
   signal?: AbortSignal,
 ): Promise<Response> {
-  let lastError: unknown;
-  let lastResponse: Response | undefined;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (signal?.aborted) throw new Error("token request cancelled");
-    try {
-      const response = await send(url, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body,
-        signal: boundedSignal(signal),
-      });
-      if (response.status < 500 && response.status !== 429) return response;
-      lastResponse = response;
-      lastError = new Error(`HTTP ${response.status}`);
-      await response.body?.cancel();
-    } catch (error) {
-      lastError = error;
-    }
-    if (attempt < 2) {
-      await new Promise((resolve) => setTimeout(resolve, retryDelayMs(lastResponse, attempt)));
-    }
+  signal?.throwIfAborted();
+  return send(url, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body,
+    signal: boundedSignal(signal),
+  });
+}
+
+/** A definitive OAuth rejection, safe for the host to classify without response text. */
+export class OAuthInvalidGrantError extends Error {
+  readonly code = "invalid_grant";
+  constructor() {
+    super("Vibe plan refresh rejected (invalid_grant) — run /login mistral-vibe again");
+    this.name = "OAuthInvalidGrantError";
   }
-  throw lastError instanceof Error ? lastError : new Error("token endpoint unreachable");
 }
 
 /** Trade the refresh token for a fresh id token; the API key is that token. */
@@ -497,8 +495,9 @@ export async function refreshPlan(
   doFetch?: typeof fetch,
 ): Promise<PlanCredentials> {
   // A Vibe API key is long-lived; there is no refresh grant to spend it on.
+  signal?.throwIfAborted();
   if (credentials.mode === "api_key") {
-    clearTenant();
+    rememberCredentialTenant(credentials.access, undefined);
     return { ...credentials, expires: Number.MAX_SAFE_INTEGER };
   }
   // OMP passes its refresh context ("auth-recovery") in the third-argument
@@ -508,12 +507,10 @@ export async function refreshPlan(
   // and OMP persists the rotated pair only after this function returns; a
   // discovery failure afterwards would lose the only usable refresh token.
   const tenant =
-    credentials.tenant ?? readTenant() ?? (await tenantBeforeRefresh(credentials.access, send));
-  writeTenant(tenant);
-  // The refresh token is single-use and OMP persists the rotated pair only
-  // after this function returns. Read the convenience quota now, with the
-  // token still in hand, so nothing runs after the rotation can lose it.
-  await refreshQuota(credentials.access, tenant, send);
+    credentials.tenant ?? readTenant(credentials.access) ??
+      (await tenantBeforeRefresh(credentials.access, send, signal));
+  // Read convenience metadata before spending the single-use refresh token.
+  await refreshQuota(credentials.access, tenant, send, signal);
   const settings = oidcSettings();
   const meta = await oidcEndpoints(settings.issuer, send, signal);
   const response = await tokenRequest(
@@ -527,13 +524,20 @@ export async function refreshPlan(
     signal,
   );
   const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!response.ok || typeof payload.id_token !== "string") {
+  signal?.throwIfAborted();
+  if ((response.ok || response.status === 400 || response.status === 401) && payload?.error === "invalid_grant") {
+    throw new OAuthInvalidGrantError();
+  }
+  if (!response.ok || typeof payload?.id_token !== "string") {
     throw new Error(`Vibe plan refresh failed (HTTP ${response.status}) — run /login mistral-vibe again`);
   }
   const expires = millis(
     expiryOf(payload.id_token) ??
       Math.floor(Date.now() / 1_000) + Number(payload.expires_in ?? 0),
   );
+  signal?.throwIfAborted();
+  writeTenant(tenant, payload.id_token);
+  rememberCredentialTenant(payload.id_token, tenant);
   return {
     ...credentials,
     access: payload.id_token,
@@ -551,8 +555,10 @@ export async function refreshQuota(
   idToken: string,
   tenant: PlanTenant | undefined,
   doFetch: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<PlanQuota | undefined> {
   try {
+    signal?.throwIfAborted();
     const headers: Record<string, string> = {
       authorization: `Bearer ${idToken}`,
       accept: "application/json",
@@ -561,15 +567,17 @@ export async function refreshQuota(
     const [response, planName] = await Promise.all([
       doFetch(`${planBaseUrl()}/billing/budget`, {
         headers,
-        signal: boundedSignal(),
+        signal: boundedSignal(signal),
       }),
-      planNameOf(headers, doFetch),
+      planNameOf(headers, doFetch, signal),
     ]);
+    signal?.throwIfAborted();
     if (!response.ok) return undefined;
     const budget = (await response.json()) as {
       vibe_budget?: Record<string, unknown>;
       api_budget?: Record<string, unknown>;
     };
+    signal?.throwIfAborted();
     const seat = budget.vibe_budget;
     if (typeof seat?.usage_percentage !== "number") return undefined;
     const quota: PlanQuota = {
@@ -577,7 +585,7 @@ export async function refreshQuota(
       budget: typeof seat.initial_budget === "number" ? seat.initial_budget : 0,
       currency: typeof seat.currency === "string" ? seat.currency : "USD",
       resetAt: typeof seat.reset_at === "string" ? seat.reset_at : "",
-      payg: seat.payg_enabled === true,
+      payg: typeof seat.payg_enabled === "boolean" ? seat.payg_enabled : undefined,
       fetchedAt: Date.now(),
       apiUsedPercent:
         typeof budget.api_budget?.usage_percentage === "number"
@@ -589,13 +597,17 @@ export async function refreshQuota(
           : undefined,
       planName,
     };
+    signal?.throwIfAborted();
     try {
-      writeFileSync(quotaCache(), JSON.stringify(quota), { mode: 0o600 });
+      const path = quotaCache(idToken, tenant);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify(quota), { mode: 0o600 });
     } catch {
       // The meters are valid even when the convenience cache is unwritable.
     }
     return quota;
   } catch {
+    signal?.throwIfAborted();
     return undefined;
   }
 }
@@ -607,11 +619,12 @@ export async function refreshQuota(
 async function planNameOf(
   headers: Record<string, string>,
   doFetch: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
   try {
     const response = await doFetch(`${planBaseUrl()}/billing/subscription`, {
       headers,
-      signal: boundedSignal(),
+      signal: boundedSignal(signal),
     });
     if (!response.ok) return undefined;
     const body = (await response.json()) as { plan_name?: unknown };
@@ -624,10 +637,11 @@ async function planNameOf(
 }
 
 /** One model row from GET /models; only the fields the provider uses. */
-/** The last cached meters, for the command that cannot hold a token. */
-export function readQuota(): PlanQuota | undefined {
+/** Read only metadata bound to the selected credential and workspace. */
+export function readQuota(access?: string, tenant?: PlanTenant): PlanQuota | undefined {
+  if (access === undefined) return undefined;
   try {
-    const parsed = JSON.parse(readFileSync(quotaCache(), "utf8")) as Partial<PlanQuota>;
+    const parsed = JSON.parse(readFileSync(quotaCache(access, tenant), "utf8")) as Partial<PlanQuota>;
     return typeof parsed.usedPercent === "number" && typeof parsed.fetchedAt === "number"
       ? { ...(parsed as PlanQuota) }
       : undefined;
@@ -642,17 +656,19 @@ function millis(epochSeconds: number): number {
 }
 
 /** The tenant the CLI would pick: its env override, else the first workspace. */
-async function discoverTenant(idToken: string, doFetch: typeof fetch): Promise<PlanTenant> {
+async function discoverTenant(idToken: string, doFetch: typeof fetch, signal?: AbortSignal): Promise<PlanTenant> {
+  signal?.throwIfAborted();
   const organizationId = process.env.VIBE_CLI_OIDC_ORGANIZATION_ID?.trim() ?? "";
   const workspaceId = process.env.VIBE_CLI_OIDC_WORKSPACE_ID?.trim() ?? "";
   const response = await doFetch(`${planBaseUrl()}/users/me/workspaces?limit=100&offset=0`, {
     headers: { authorization: `Bearer ${idToken}`, accept: "application/json" },
-    signal: boundedSignal(),
+    signal: boundedSignal(signal),
   });
   if (!response.ok) {
     throw new Error(`Vibe workspace discovery failed (HTTP ${response.status})`);
   }
   const payload = (await response.json()) as { workspaces?: Array<Record<string, unknown>> };
+  signal?.throwIfAborted();
   const workspaces = payload.workspaces ?? [];
   const chosen =
     (workspaceId && workspaces.find((w) => w.id === workspaceId)) ||
@@ -669,10 +685,11 @@ async function discoverTenant(idToken: string, doFetch: typeof fetch): Promise<P
  * token is used while it is still valid; if it is not, the refresh fails
  * safely and the account keeps a usable refresh token for one `/login`.
  */
-async function tenantBeforeRefresh(access: string, send: typeof fetch): Promise<PlanTenant> {
+async function tenantBeforeRefresh(access: string, send: typeof fetch, signal?: AbortSignal): Promise<PlanTenant> {
   try {
-    return await discoverTenant(access, send);
+    return await discoverTenant(access, send, signal);
   } catch (error) {
+    signal?.throwIfAborted();
     const detail = error instanceof Error ? error.message : "workspace lookup failed";
     throw new Error(
       `Vibe tenant is not cached (${detail}). Run /login mistral-vibe again; the refresh token was not used.`,
@@ -680,58 +697,39 @@ async function tenantBeforeRefresh(access: string, send: typeof fetch): Promise<
   }
 }
 
-/** Registrations read the last discovered tenant so headers exist before login. */
-let tenantMemory: { path: string; tenant: PlanTenant | undefined } | undefined;
+/** Request tenants come only from the selected credential, never a last-account memo. */
+const credentialTenants = new Map<string, PlanTenant>();
 
-/**
- * OMP hands the selected credential to `getApiKey` before it resolves headers.
- * Mirror a tenant stored on that credential into the process memo, so a
- * missing cache file cannot break requests for a credential that has one.
- */
-export function rememberTenant(tenant: PlanTenant | undefined): void {
+export function rememberCredentialTenant(access: string, tenant: PlanTenant | undefined): void {
+  const identity = cacheFile(undefined, "tenant", access);
   if (typeof tenant?.organizationId !== "string" || typeof tenant.workspaceId !== "string") {
+    credentialTenants.delete(identity);
     return;
   }
-  tenantMemory = {
-    path: tenantCache(),
-    tenant: { organizationId: tenant.organizationId, workspaceId: tenant.workspaceId },
-  };
+  credentialTenants.set(identity, { organizationId: tenant.organizationId, workspaceId: tenant.workspaceId });
 }
 
-export function readTenant(): PlanTenant | undefined {
-  const path = tenantCache();
-  if (tenantMemory?.path === path) return tenantMemory.tenant;
+export function tenantForAccess(access: string): PlanTenant | undefined {
+  return credentialTenants.get(cacheFile(undefined, "tenant", access));
+}
+
+function readTenant(access: string): PlanTenant | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<PlanTenant>;
-    const tenant =
-      typeof parsed.organizationId === "string" && typeof parsed.workspaceId === "string"
-        ? { organizationId: parsed.organizationId, workspaceId: parsed.workspaceId }
-        : undefined;
-    tenantMemory = { path, tenant };
-    return tenant;
+    const parsed = JSON.parse(readFileSync(tenantCache(access), "utf8")) as Partial<PlanTenant>;
+    return typeof parsed.organizationId === "string" && typeof parsed.workspaceId === "string"
+      ? { organizationId: parsed.organizationId, workspaceId: parsed.workspaceId }
+      : undefined;
   } catch {
-    tenantMemory = { path, tenant: undefined };
     return undefined;
   }
 }
 
-function writeTenant(tenant: PlanTenant): void {
-  tenantMemory = { path: tenantCache(), tenant };
+function writeTenant(tenant: PlanTenant, access: string): void {
   try {
-    mkdirSync(dirname(tenantCache()), { recursive: true });
-    writeFileSync(tenantCache(), JSON.stringify(tenant), { mode: 0o600 });
+    const path = tenantCache(access);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(tenant), { mode: 0o600 });
   } catch {
-    // The in-memory memo serves this process; a later start can recover the
-    // tenant at sign-in or during the pre-refresh lookup.
-  }
-}
-
-/** An API-key credential has no tenant; do not keep the previous account's. */
-function clearTenant(): void {
-  tenantMemory = { path: tenantCache(), tenant: undefined };
-  try {
-    rmSync(tenantCache(), { force: true });
-  } catch {
-    // The in-memory reset still stops the stale headers for this process.
+    // Credentials carry the tenant even when the metadata cache is unwritable.
   }
 }

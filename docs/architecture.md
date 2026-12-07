@@ -25,9 +25,9 @@ measurements recorded in [evidence.md](evidence.md).
 
 ```mermaid
 flowchart LR
-  subgraph HOST["OMP host (tested 19.4.4)"]
+  subgraph HOST["OMP host (pinned 19.4.8 surface)"]
     REG["provider registry"]
-    EVT["event bus"]
+    USAGE["native usage cache"]
     CRED["credential store"]
     TR["HTTP transport"]
     FOOT["status line"]
@@ -36,6 +36,8 @@ flowchart LR
     IDX["index.ts"]
     PROV["lib/provider.ts"]
     REQ["lib/request.ts"]
+    NATIVE["lib/native.ts"]
+    METER["lib/usage.ts"]
     PLAN["lib/plan.ts"]
     DEV["lib/device-auth.ts"]
     HTTP["lib/http.ts"]
@@ -49,13 +51,18 @@ flowchart LR
   API["api.mistral.ai"]
   AUTH["auth.mistral.ai"]
   IDX -->|registerProvider| REG
-  IDX -->|before_provider_request| EVT
+  REG -->|provider stream| NATIVE
   IDX -->|ui.setStatus| FOOT
   IDX --> PROV
   IDX --> PLAN
   IDX --> BRAND
   PROV --> PLAN
-  PROV -->|headers function| TR
+  NATIVE -->|delegate once| TR
+  NATIVE --> REQ
+  NATIVE --> PLAN
+  REG --> METER
+  METER --> PLAN
+  USAGE --> IDX
   PLAN --> DEV
   PLAN --> HTTP
   DEV --> HTTP
@@ -72,9 +79,11 @@ flowchart LR
 | Component | Role |
 |---|---|
 | OMP host | Registers the provider, projects each model through its internal allowlist, owns the credential store, the session store, the transport, and the chat stream watchdog. Resolves a provider header function on every request. |
-| `extensions/index.ts` | The extension entry. Registers the model provider and its one login entry, wires the request hook and the session lifecycle for the status meter, and serves `/mistral-vibe`. |
+| `extensions/index.ts` | Registers the provider stream, usage adapter, login entry, thin footer lifecycle, and `/mistral-vibe`; no global request hook or independent poll timer. |
 | `extensions/lib/provider.ts` | Static description of the client and the catalogue: the metadata block, the header function, the per-model compat flags, the reasoning clamp, and the login entry. |
 | `extensions/lib/request.ts` | The per-call rewrite that a static body block cannot express, including the turn classifier and the `reasoning_content` strip. |
+| `extensions/lib/native.ts` | Composes request payload callbacks, applies selected-credential tenant headers, shapes last, and delegates once to OMP's public OpenAI adapter. |
+| `extensions/lib/usage.ts` | Reads selected-credential quota with the host fetch/signal and returns scoped native usage reports without treating informational counters as enforcement. |
 | `extensions/lib/plan.ts` | The risk gate and the method menu, the three sign-in flows, refresh, tenant discovery and its cache, quota reads and their cache, and the token-endpoint retry policy. |
 | `extensions/lib/browser-signin.ts` | The official console PKCE flow: URL validation, polling, retry/backoff, and the API-key exchange. |
 | `extensions/lib/device-auth.ts` | OIDC discovery and the experimental device grant. Provider-agnostic apart from the token shape it returns. |
@@ -124,10 +133,9 @@ Sign-in happens once per credential, and OMP drives it:
    store a long-lived API key with no refresh; the device method stores the
    id token and refresh token.
 
-A refresh runs before the id token expires. The tenant is resolved first, from
-the credential, the cache, or the still-valid id token; only then is the
-single-use refresh token spent. A refresh response rotates both tokens, and the
-budget read that follows is advisory.
+A refresh resolves its selected tenant and convenience quota before spending the
+single-use token. The rotating POST runs once; no asynchronous validation follows
+rotation before return to OMP for persistence.
 
 A turn then follows this path:
 
@@ -135,61 +143,61 @@ A turn then follows this path:
 sequenceDiagram
   autonumber
   participant OMP as OMP host
-  participant PROV as provider.ts
+  participant NATIVE as native.ts
   participant PLAN as plan.ts
-  participant IDX as index.ts
   participant REQ as request.ts
+  participant ADAPTER as OMP OpenAI adapter
   participant API as api.mistral.ai
-  OMP->>PROV: headers()
-  PROV->>PLAN: readTenant()
-  PLAN-->>PROV: organization and workspace, or none
-  PROV-->>OMP: user-agent, x-affinity, x-external-*
-  OMP->>IDX: before_provider_request(payload)
-  IDX->>REQ: shapeRequestBody(payload, session id, level)
-  REQ->>PROV: thinkingFor(model, level)
-  PROV-->>REQ: accepted level, or undefined to omit
-  REQ-->>IDX: rewritten body
-  IDX-->>OMP: return value replaces the body
-  OMP->>API: POST /v1/chat/completions
-  API-->>OMP: SSE stream in three phases
+  OMP->>NATIVE: provider stream(prepared model, mapped options)
+  NATIVE->>PLAN: tenantForAccess(selected apiKey)
+  PLAN-->>NATIVE: exact selected tenant, or none
+  NATIVE->>ADAPTER: delegate once with scoped headers and onPayload
+  ADAPTER->>NATIVE: prepared payload
+  NATIVE->>NATIVE: compose caller onPayload
+  NATIVE->>REQ: shape last using payload effort
+  REQ-->>ADAPTER: rewritten billing body; native cache policy unchanged
+  ADAPTER->>API: POST /v1/chat/completions
+  API-->>OMP: native parsed stream
 ```
 
 Ordering that the design depends on:
 
-- The header function is resolved on every request, so a sign-in that discovers a
-  tenant updates the next turn without a restart. OMP resolves the credential
-  before the headers, so the tenant carried by the selected credential is
-  mirrored into an in-memory memo; a missing cache file does not break a
-  credential that already holds one.
-- A refresh resolves the tenant before the token POST. OMP persists the rotated
-  pair only after the refresh handler returns, and the old refresh token is
-  single-use. If neither the credential nor the cache holds a tenant, discovery
-  uses the still-valid id token; when that fails, the refresh fails without
-  spending the token, so one new sign-in remains enough.
-- `before_provider_request` runs for every model call, including tool round trips
-  and compaction, and the payload already carries the static body block. The
-  shaper therefore identifies its own requests by the `client_name` marker and
-  returns anything else untouched.
+- Provider headers carry only the Vibe user agent and process affinity.
+  The provider-scoped stream receives the exact selected request key, removes
+  stale tenant-header copies case-insensitively, and adds only that identity's
+  explicit tenant. Plain API keys carry neither tenant header.
+- A refresh resolves the selected tenant and convenience quota before the
+  rotating token POST. OMP persists only after the handler returns, so the
+  extension makes that POST once and performs no asynchronous validation after
+  rotation. Cancellation during final validation returns no credential or
+  metadata writes; a lost rotation response can still require sign-in.
+- Provider `stream` registration, not a global session request event, wraps the
+  prepared model and API-mapped options. The wrapper composes caller `onPayload`
+  and shapes its result last. Installed title/eval/compaction coverage still
+  needs coordinator proof; a source seam alone does not establish coverage.
 - Turn fields are read from the session id and the outgoing `messages` array. The
   user-message count gives the message id and the last role gives the call type.
   A turn-start event fires once per model call and cannot delimit a user turn, so
   the provider registers no turn or compaction event for this purpose.
-- The same hook deletes `reasoning_content` from every message, because the API
-  rejects that OpenAI field and carries replayed reasoning inside `content`.
-- The status meter is session state: `session_start` fetches the meters, paints
-  the status row, and arms a ten-minute interval; `turn_end` repaints the row
-  from the cached meters so the context figure follows the transcript;
-  `session_shutdown` clears the timer. A headless session skips the meter.
-- Quota reads are side effects of sign-in, refresh, the command, and the status
-  timer. A failed budget call never fails a login, a refresh, or a turn.
+- The shaper strips replayed `reasoning_content` and unsupported `thinking`.
+  It prefers the prepared payload's request-specific effort, never the session
+  picker. Native cache policy owns explicit keys and `cacheRetention: "none"`.
+- The thin custom footer reads selected-credential reports from OMP's usage
+  cache at startup, turn end, and commands. The independent ten-minute poller
+  is removed; the host owns freshness and request sharing.
+- Matching credential invalidation clears the row; revision checks reject
+  late repaint after invalidation or shutdown. Idle logout has no guaranteed
+  removal event; the next normal credential read clears a missing login.
 
 ## Module responsibilities
 
 | File | Responsibility |
 |---|---|
-| `extensions/index.ts` | Registers the provider and its login entry, wires the request hook and the three session handlers, paints the status row, and serves `/mistral-vibe` with its argument completions. |
+| `extensions/index.ts` | Registers the provider/login, wires the thin footer lifecycle and credential invalidation, and serves `/mistral-vibe`. |
 | `extensions/lib/provider.ts` | Owns every static description: the catalogue, the model projection, the metadata block, the header function, and the clamp that keeps `reasoning_effort` valid. |
 | `extensions/lib/request.ts` | Rewrites the per-call fields as the body leaves, strips `reasoning_content`, derives the turn from the transcript, and applies strict privacy mode. |
+| `extensions/lib/native.ts` | Owns provider-scoped delegation, exact selected-tenant headers, and final request shaping without replacing native transport or parsing. |
+| `extensions/lib/usage.ts` | Projects selected-credential quota into native usage; enforced seat limits require explicit `payg === false`. |
 | `extensions/lib/plan.ts` | Owns the credential lifecycle: the gate, the method choice, all three login flows, refresh, tenant choice and cache, quota cache, and the token retry policy. |
 | `extensions/lib/browser-signin.ts` | Owns console PKCE sign-in, URL validation, polling, and the API-key exchange. |
 | `extensions/lib/device-auth.ts` | Owns OIDC discovery and the experimental device grant, parameterised by environment and an injectable `fetch`. |
@@ -214,9 +222,9 @@ re-checked before release. Commands are in that page.
 |---|---|---|---|
 | ID token, refresh token, expiry, tenant, subject (device-grant fallback) | OMP credential store, keyed by the exact provider id | OMP's agent database under `~/.omp/agent` | Until logout, or a five-minute block after a failed refresh |
 | Vibe API key, no refresh token | The same credential store, marked as an API-key credential | OMP's agent database under `~/.omp/agent` | Until logout or a new sign-in |
-| Organization and workspace | Extension: tenant cache plus an in-memory memo | `~/.omp/mistral-vibe-tenant.json`, mode `0600` | Survives restarts; rewritten on sign-in, refresh, and discovery; read by the header function on every request |
-| Seat and API meters | Extension: quota cache | `~/.omp/mistral-vibe-quota.json`, mode `0600` | Overwritten on every successful budget read; used as a fallback by the command and the status row |
-| Status-bar entry | The session that owns it | Host UI state, key `mistral-vibe` | From `session_start` to `session_shutdown`, refreshed every ten minutes and repainted on `turn_end` |
+| Organization and workspace | Extension: selected-credential tenant binding and metadata cache | Identity-suffixed metadata under the active OMP agent directory, mode `0600` | Bound to profile, endpoint, and credential; request headers use the selected token's binding only |
+| Seat and API meters | Extension: quota metadata cache | Identity-suffixed metadata under the active OMP agent directory, mode `0600` | Also bound to organization/workspace; no selected credential means no meter; old unbound files are ignored |
+| Status-bar entry | Thin footer consuming host usage reports | Host UI state, key `mistral-vibe` | Startup/turn-end/command reads; no private poll timer; guarded against late repaint; idle logout clears on next read |
 | Display preferences | Extension: preference file | `~/.omp/mistral-vibe-ui.json`, mode `0600` | Until changed by `/mistral-vibe display` |
 | Turn identity | `request.ts`, derived per call | The outgoing `messages` array | None: recomputed every request, so it survives restarts by construction |
 | Affinity UUID | `provider.ts`, module scope | Process memory, static header value | Process lifetime |
@@ -235,16 +243,16 @@ browser-minted or static API key reads the meters without it.
 |---|---|---|
 | No child process, no Python, no keyring slot | The API accepts the minted Vibe API key and the Vibe client shape directly. The device grant remains as an explicit fallback. | The provider reproduces the client identity itself, and any surface the official CLI gains later has to be reimplemented here. |
 | One login entry, gate then method | OMP's list shows one row per OAuth id, and a row per method would put the risk gate behind the host's method screen. | The sheet asks the gate first, then the method list; `MISTRAL_VIBE_METHOD` selects a method for automation, and a host that refuses a prompt falls back to its default. |
-| Provider headers as a function | The host has no pre-header hook, but it resolves a header function per request. That is the supported way to follow a sign-in. | The function receives no session context, so affinity stays one value per process and the session travels in the request body instead. |
-| Static catalogue, no discovery | `fetchDynamicModels` fires for an extension provider in the tested builds, but a live row carries no price or reasoning ladder; swapping the table for the endpoint would misreport cost and drop effort choices. | Ids, context windows, prices, and ladders are maintained by hand; a new seat model needs a code change and a release. The static rows are the fallback if the hook is ever added. |
-| Per-call rewrite instead of a static body block | The static block is fixed at registration, while the turn fields, effort, and session id vary per call. | Every request passes through a hook, and the hook must recognise its own provider before touching anything. |
+| Provider-scoped stream | Prepared request options carry the selected key and native policy. | Provider headers keep identity/affinity only; wrapper supplies exact selected-tenant headers and delegates once to the public adapter. |
+| Catalogue with reviewed prices and output policy | OMP `19.4.8` dynamic rows carry cost, thinking, and output caps, but Vibe's declared model-catalog schema has no prices or output caps. | Live ids and capabilities still need reviewed enrichment. Host static-plus-dynamic registration is a union, not failure-only fallback; retired static ids survive successful live omission. See [models.md](models.md). |
+| Shape prepared payload last | Caller effort, callbacks, and native cache policy must remain authoritative. | Compose `onPayload`; no session-picker override, global request hook, or shaper-inserted cache key. |
 | Strip `reasoning_content` from the transcript | The API's assistant schema has no such field and answers `422` to a replayed one. | The shaper edits the caller's messages. Reasoning that the transcript carries as typed parts is untouched. |
 | Transcript-derived turn identity | A turn-start event fires per model call, so it cannot delimit a user turn. | No per-session counter is kept, and a host that trims the transcript yields a different message id. |
 | Per-request deadline on the extension's own calls | A login, refresh, or probe must fail on its own deadline instead of waiting on a dead socket. | The deadline covers the extension's HTTP calls only; the chat stream is bounded by the host. |
 | Optional redirect of the API base | One environment variable points every call at the capture proxy for evidence capture. | A proxied stream has produced one unexplained decode error in the host; production uses the direct base. |
 | List prices for the spend meter | The host prints `free` when every cost rate is zero. | Prices are maintained data that can drift from the vendor page; a missed update misreports cost, not billing. |
 | Undocumented compat key for thinking parts | The API streams typed parts and the host parses them only when the model declares the key. | The key can change without notice, and a missing flag loses reasoning text silently. |
-| Retry the token endpoint before throwing | The host blocks a credential for five minutes after any refresh throw. | A rotation lost in flight is still unrecoverable and needs one new sign-in. |
+| Do not replay rotating refresh POSTs | An ambiguous failure may follow a successful single-use rotation. | The extension attempts refresh once, with tenant/quota work before rotation; discovery and poll retries remain separate. |
 
 ## Failure handling
 
@@ -261,15 +269,15 @@ browser-minted or static API key reads the meters without it.
 | A message id repeats across user turns, or a tool round trip reports `main_call` | The classifier received a trimmed message list | Keep the classifier on the outgoing `messages` array; verify with a two-call capture. |
 | `Decompression error: BrotliDecompressionError` on a proxied turn, answer still arrives | Seen once behind the capture proxy with no compressed upstream body | Retry if output stops; keep the proxy off production traffic. |
 
-The token endpoint, OIDC discovery, the device grant, and the browser exchange
-retry: three attempts in total, 400 ms then 800 ms apart, a server
-`Retry-After` taking precedence up to a five-second cap, and no retry on a 4xx
-other than `429`. A 5xx on a device poll or an exchange therefore costs a retry,
-not a fresh sign-in. A chat
-request is never retried by the extension; the host owns the transport and its
-retry policy. Every outbound call the extension makes itself is bounded by
-`MISTRAL_VIBE_HTTP_TIMEOUT_MS`, default fifteen seconds. Tenant and quota reads
-fail soft and return `undefined`, because neither can repair a broken credential.
+Discovery, device authorization/polling, and sign-in exchange retain bounded
+transient retries. The extension's **rotating refresh POST runs once**, even
+on `429`, `5xx`, or a dropped response. It resolves tenant and convenience quota
+before rotation and performs no asynchronous validation afterward.
+The extension does not retry chat; the host owns that transport.
+Its own outbound calls use `MISTRAL_VIBE_HTTP_TIMEOUT_MS`, default fifteen
+seconds, and propagate cancellation through response parsing and before writes.
+Only identity-matching metadata can be reused; legacy unbound cache files are
+ignored, not migrated.
 
 ## Constraints
 
@@ -283,11 +291,11 @@ fail soft and return `undefined`, because neither can repair a broken credential
   unread, and no supported path migrates it; one sign-in follows a rename.
 - The host's model projection drops unknown keys silently, so a typo in a
   catalogue key produces a model with missing features rather than an error.
-- Model rows are projected at registration, so a catalogue edit needs a restart.
-  The header function is resolved per request, so a tenant discovered after start
-  is picked up at once.
-- The extension owns no transport, no session store, and no policy for the chat
-  stream. A feature that looks like a protocol capability belongs to the host.
+- Static catalogue edits require a restart. Authoritative live retirement,
+  unknown-price status, and cancellable credential/workspace-scoped discovery
+  remain upstream blockers; static membership is deliberate.
+- The extension wraps provider dispatch but owns no HTTP/SSE parser or session
+  store. It delegates once to OMP's public adapter and preserves native policy.
 - The extension cannot write host settings. Where a setting would help, the
   documentation names it and the command reports the effect.
 

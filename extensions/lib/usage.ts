@@ -1,0 +1,64 @@
+import type { UsageProvider, UsageReport } from "@oh-my-pi/pi-ai";
+import { createHash } from "node:crypto";
+import { PLAN_PROVIDER_ID, planBaseUrl, refreshQuota, tenantForAccess, type PlanTenant } from "./plan.js";
+
+/** Match a native cached report to the selected bearer without exposing the bearer. */
+export function usageCredentialKey(access: string, tenant: PlanTenant | undefined = tenantForAccess(access)): string {
+  return createHash("sha256").update(JSON.stringify([
+    process.env.PI_CODING_AGENT_DIR, planBaseUrl(), access, tenant?.organizationId, tenant?.workspaceId,
+  ])).digest("hex");
+}
+
+/** PAYG and API guard are information, never credential-exhaustion signals. */
+export const planUsageProvider: UsageProvider = {
+  id: PLAN_PROVIDER_ID,
+  cacheVersion: 1,
+  retainLastGoodOnFailure: false,
+  supports: ({ credential }) => Boolean(credential.type === "oauth" ? credential.accessToken : credential.apiKey),
+  async fetchUsage({ credential, baseUrl, signal }, ctx) {
+    const access = credential.type === "oauth" ? credential.accessToken : credential.apiKey;
+    if (!access || (baseUrl && baseUrl !== planBaseUrl())) return null;
+    const tenant = credential.type === "oauth" && credential.orgId && credential.projectId
+      ? { organizationId: credential.orgId, workspaceId: credential.projectId }
+      : undefined;
+    // An OAuth token without its selected workspace cannot safely read a seat meter.
+    if (credential.type === "oauth" && !tenant) return null;
+    const quota = await refreshQuota(access, tenant, ctx.fetch as typeof fetch, signal);
+    if (!quota) return null;
+    const scope = {
+      provider: PLAN_PROVIDER_ID,
+      ...(credential.type === "oauth" ? {
+        accountId: credential.accountId,
+        orgId: credential.orgId,
+        projectId: credential.projectId,
+      } : {}),
+    };
+    const reset = Date.parse(quota.resetAt);
+    const report: UsageReport = {
+      provider: PLAN_PROVIDER_ID,
+      fetchedAt: quota.fetchedAt,
+      limits: quota.payg === false ? [{
+        id: "vibe-seat",
+        label: "Vibe seat",
+        scope: { ...scope, windowId: "monthly" },
+        window: { id: "monthly", label: "Monthly", ...(Number.isFinite(reset) ? { resetsAt: reset } : {}) },
+        amount: { unit: "percent", used: quota.usedPercent, limit: 100, usedFraction: quota.usedPercent / 100 },
+        status: quota.usedPercent >= 100 ? "exhausted" : "ok",
+      }] : [],
+      notes: [
+        ...(quota.payg !== false ? [quota.payg ? "PAYG enabled: seat allowance is not an enforced spending cap." : "PAYG status unknown: seat allowance is informational."] : []),
+        "API guard is informational; it does not gate Vibe seat requests.",
+      ],
+      metadata: {
+        ...scope,
+        credentialKey: usageCredentialKey(access, tenant),
+        subscriptionPlan: quota.planName,
+        vibeQuota: quota,
+        apiUsedPercent: quota.apiUsedPercent,
+        apiBudget: quota.apiBudget,
+        payg: quota.payg,
+      },
+    };
+    return report;
+  },
+};

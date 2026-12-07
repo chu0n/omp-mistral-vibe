@@ -52,11 +52,11 @@ $<used>/$<budget> (<percent>% used) | Resets on <YYYY/MM/DD>
 - A cached reading older than 30 minutes adds `Measured <n> minutes ago; run /mistral-vibe quota to refresh.`
 - With no live read and no cache, the command prints `Vibe seat meters unknown: run /login (Mistral Vibe). They refresh at sign-in and after every turn.`
 
-A meter read never fails the command. If the budget endpoint is unreachable, returns non-2xx, or omits the seat percentage, the last cached line is used.
+A failed meter read may reuse only a cache matching the selected credential and workspace. Without a selected credential, no meter is shown.
 
 ## The status bar
 
-In an interactive session, the provider paints a row in OMP's status area and refreshes it at session start, after every turn, and every ten minutes. The timer belongs to the session and is cleared at shutdown.
+The provider paints a thin custom row at session start, after turns, and on commands, using only the selected credential's native usage report. OMP owns cache freshness and request sharing; no independent ten-minute network timer remains.
 
 | Form | Row |
 |---|---|
@@ -79,7 +79,7 @@ Preferences are saved in `~/.omp/mistral-vibe-ui.json` with mode `0600`. Change 
 | Context suffix | `/mistral-vibe display ctx on` or `display ctx off` | `MISTRAL_VIBE_CONTEXT` |
 | Bar width | Width of the terminal | `MISTRAL_VIBE_BAR` (`full` or `mini`) |
 
-`display off` hides the row; it does not delete the meters.
+`display off` hides the row; it does not disable OMP's native usage service or delete metadata. Matching credential invalidation and shutdown reject late repaint. Idle logout has no immediate removal event: the next normal read without a credential clears the row.
 
 ## Configuration
 
@@ -93,8 +93,8 @@ There is no required environment variable. Defaults target the public Mistral AP
 | `MISTRAL_VIBE_VERSION` | `3.2.1` | Version claimed in the request metadata and user agent. |
 | `MISTRAL_VIBE_PRIVACY` | unset | `strict` drops the four machine fields and keeps the billing block. |
 | `MISTRAL_VIBE_HTTP_TIMEOUT_MS` | `15000` | Deadline for one outbound request the provider makes itself. |
-| `MISTRAL_VIBE_TENANT` | `~/.omp/mistral-vibe-tenant.json` | Tenant cache path. |
-| `MISTRAL_VIBE_QUOTA` | `~/.omp/mistral-vibe-quota.json` | Meter cache path. |
+| `MISTRAL_VIBE_TENANT` | Active OMP agent directory | Tenant metadata filename prefix; an identity suffix isolates profile, endpoint, and credential. |
+| `MISTRAL_VIBE_QUOTA` | Active OMP agent directory | Meter metadata filename prefix; identity also includes organization/workspace. Old unbound caches are ignored, not migrated. |
 | `MISTRAL_VIBE_UI` | `~/.omp/mistral-vibe-ui.json` | Status-bar preference path. |
 | `MISTRAL_VIBE_STATUS` | unset | `text`, `bar`, or `off`; pins the form over the saved choice. |
 | `MISTRAL_VIBE_CONTEXT` | unset | `on` or `off`; pins the context suffix. |
