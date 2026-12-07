@@ -183,10 +183,12 @@ so three rules apply:
 - **Single-flight.** Concurrent requests in one process share one refresh
   promise.
 - **Cross-process lock.** The refresh runs under `credentials.lock`, waiting up
-  to five seconds and stealing a lock older than two minutes. The lock carries
-  an owner token, so a slow holder cannot delete a lock another process has
-  taken over. After the lock is taken, the file is re-read in case another
-  process already rotated or logged out.
+  to five seconds and stealing a lock older than two minutes. Complete owner
+  records use their timestamp; incomplete or malformed records use filesystem
+  mtime for the same grace, including the post-rename check. A young partial
+  write is not immediately stale. The owner token prevents a slow holder from
+  deleting a replacement lock. The file is re-read under the lock in case a
+  peer already rotated or logged out.
 - **Persist before use.** The rotated refresh token and the new id token are
   written before the caller receives the bearer. This happens before tenant
   discovery, so a discovery failure cannot lose a rotation that already
@@ -321,6 +323,12 @@ and URL images become OpenAI `image_url` parts. Reasoning is routed by the
 global `--thinking` mode: Chat uses `reasoning_content`, Responses uses a
 reasoning item plus summary deltas, Anthropic uses a `thinking` block.
 
+Responses tool names and arguments accumulate until terminal close. Chat has no
+name-complete marker, so the adapter cannot safely publish an added item on the
+first name fragment or first argument. It emits the added item with the complete
+name before argument delta/done and item-done events; interleaved calls retain
+their indexes and identities. Ordinary text still streams.
+
 The adapters are deliberately stateless. Responses `previous_response_id`,
 `conversation`, `background`, `item_reference`, file inputs, built-in tools, and
 structured `text.format` are rejected. Anthropic server tools and documents are
@@ -334,10 +342,10 @@ three. It is conservative context budgeting, deliberately marked
 `x-mistral-vibe-proxy-count: approximate`, and never affects the upstream
 request or billing.
 
-Chat and legacy completions keep the `[DONE]` sentinel. Responses streams end
-with `response.completed` or `response.failed`; Anthropic streams end with
-`message_stop` or an `error` event. The named-SSE writer emits both the `event:`
-name and the JSON `data:` line.
+Chat and legacy completions emit `[DONE]` only on success. Responses succeeds
+with `response.completed` and fails with `response.failed`; Anthropic succeeds
+with `message_stop` and fails with an `error` event. Failed streams never emit
+a later success terminator. Named SSE includes both `event:` and JSON `data:`.
 
 ## Response translation
 
@@ -352,14 +360,19 @@ translator accepts both a list and a string in `delta.content`.
 | Unknown type | dropped | dropped | dropped |
 
 The `closed` flag is not surfaced as a separate event; the text is emitted as it
-arrives. Tool-call deltas pass through unchanged. A chunk with no content and no
-finish reason produces no downstream frame.
+arrives. Chat tool-call deltas pass through; the Responses adapter separately
+holds function calls until their complete names are known at terminal close.
+A chunk with no content and no finish reason produces no downstream frame.
 
 `finish_reason: model_length` becomes `length`; other values pass through. Usage
 is normalized to `prompt_tokens`, `completion_tokens`, `total_tokens`, and the
 cached and reasoning detail objects. A usage-only upstream chunk yields a usage
 object; the server writes a `choices: []` chunk when the client asked for usage,
 and includes the object in a non-stream response.
+
+Anthropic usage separates uncached input as
+`max(0, prompt_tokens - cached_tokens)` and clamps negative input, output, and
+cached buckets to zero. Buffered and final streaming usage share this conversion.
 
 A non-stream request is served from the same translated deltas: content,
 reasoning, and tool calls merged by index, `content: null` when the answer is
@@ -400,9 +413,11 @@ A client disconnect aborts the upstream request. An idle watchdog, reset on
 every upstream chunk, aborts a silent stream; the client then receives one
 dialect-appropriate error event and the stream closes.
 
-Chat writes `[DONE]` exactly once, after the usage chunk when one is due. A Chat
-stream failure after headers still writes exactly one `[DONE]`. Responses and
-Anthropic do not use that sentinel; their terminal event is the close signal.
+Successful Chat and legacy streams write `[DONE]` exactly once, after usage
+when due. Failures close without that sentinel or any successful terminal event.
+A non-null upstream SSE error envelope fails every dialect even under HTTP
+`200`; later chunks are not translated. Already streamed text remains visible.
+Buffered requests instead return `502` without an assembled partial success.
 
 ### Guards
 
@@ -426,7 +441,7 @@ no implicit `.env`. The user-facing tables are in
 | Lock wait and staleness | 5 seconds, 2 minutes | `store.mjs` |
 | Default max output | 32,000 tokens | `catalog.mjs` |
 | Default body limit | 32 MiB | `config.mjs` |
-| Default idle and header timeouts | 120 seconds each | `config.mjs` |
+| Default idle and request timeouts | 120 seconds each; request deadline also covers capped non-OK error-body reads | `config.mjs` |
 | Default bind | `127.0.0.1:8790` | `config.mjs` |
 | Version | `0.1.0` in `config.mjs` and `proxy/package.json` | both |
 
@@ -519,9 +534,11 @@ Client errors use the OpenAI envelope and never include a credential. An
 upstream failure keeps its status and code where the code is meaningful: a `402`
 remains a `402` with the upstream code, and a `422` becomes a `400` whose
 `param` is the rejected field, because that field name is the fastest way to
-repair a schema drift. An upstream body is read up to 8 KiB, parsed for a code,
-message, and location, and not echoed; an HTML outage page is reduced to the
-status number in the message.
+repair a schema drift. An upstream body is read up to 8 KiB under the existing
+request deadline, parsed for a code, message, and location, and not echoed.
+Timeout, client disconnect, or the size limit cancels the read. Body timeout
+preserves the upstream HTTP classification, upstream-status header, and
+`Retry-After`; it does not retry the request. HTML outage text is not exposed.
 
 A failed refresh is split by cause: a 5xx, a 429, or a network failure produces
 `503` with `Retry-After: 30`, while any other 4xx means the grant is dead and

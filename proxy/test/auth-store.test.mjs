@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -94,7 +94,7 @@ test('the lock is exclusive, honours its timeout, and steals a stale lock', asyn
   released();
   assert.equal(await holding, 'held');
 
-  writeFileSync(lock, '999999 1');
+  writeFileSync(lock, '999999 1 stale-token');
   const stolen = await withLock(lock, async () => 'stolen', { timeoutMs: 200 });
   assert.equal(stolen, 'stolen');
 });
@@ -138,6 +138,36 @@ test('a lock holder does not remove a lock another owner took over', async (t) =
   release();
   await holding;
   assert.equal(readFileSync(lock, 'utf8').includes('other-token'), true);
+});
+
+for (const record of ['', '123', '123 1', '123 invalid token']) {
+  test(`a malformed lock ${JSON.stringify(record)} has an mtime grace period`, async (t) => {
+    const lock = lockPath(tempDir(t));
+    const created = 1_800_000_000_000;
+    let now = created;
+    t.mock.method(Date, 'now', () => now);
+    writeFileSync(lock, record);
+    utimesSync(lock, new Date(created), new Date(created));
+    for (const age of [0, 499, 500]) {
+      now = created + age;
+      let entered = false;
+      await assert.rejects(() => withLock(lock, async () => { entered = true; }, { timeoutMs: -1, staleMs: 500, pollMs: 0 }), { code: 'busy' });
+      assert.equal(entered, false);
+      assert.equal(readFileSync(lock, 'utf8'), record);
+    }
+    now = created + 501;
+    assert.equal(await withLock(lock, async () => 'reclaimed', { timeoutMs: 100, staleMs: 500, pollMs: 0 }), 'reclaimed');
+    assert.throws(() => statSync(lock), { code: 'ENOENT' });
+  });
+}
+
+test('a complete dead-owner lock keeps timestamp-based stale recovery', async (t) => {
+  const lock = lockPath(tempDir(t));
+  const now = Date.now();
+  writeFileSync(lock, `999999 ${now} dead-owner-token`);
+  await assert.rejects(() => withLock(lock, async () => 'never', { timeoutMs: -1 }), { code: 'busy' });
+  writeFileSync(lock, `999999 ${now - 120_001} dead-owner-token`);
+  assert.equal(await withLock(lock, async () => 'reclaimed', { pollMs: 0 }), 'reclaimed');
 });
 
 test('the device grant polls through authorization_pending and returns tokens', async () => {

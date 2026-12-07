@@ -113,7 +113,7 @@ The code expires in <n> minute(s).
 
 This path is kept for hosts where the console browser flow cannot run. Mistral does not document the device grant for third-party clients. The bearer is the OIDC id token; the API accepts it only when the request also names the organization and workspace, sent as `x-external-organization-id` and `x-external-workspace-id`. The proxy discovers them at login, caches the choice, and lets `--workspace` or `--organization` pin it.
 
-The id token lives about fifteen minutes. Refresh tokens are single-use and rotate on every successful refresh, so the proxy serialises refresh with a lock file and writes the rotated pair before the new bearer is used. A lock is claimed by renaming it, and a write retries a Windows sharing violation, so neither can spend a rotation twice or lose one. A transient token-endpoint failure answers `503` with `Retry-After: 30`, and a second process that is still waiting on the lock answers `503` with `credential_busy`; a dead grant answers `401` with the login remedy. The device poll, the sign-in exchange, and OIDC discovery each retry a `5xx`, a `429`, or a dropped socket three times.
+The id token lives about fifteen minutes. Refresh tokens are single-use and rotate on every successful refresh, so the proxy serialises refresh with a lock file and writes the rotated pair before the new bearer is used. A lock takeover uses rename and writes retry Windows sharing violations; these safeguards do not guarantee recovery after a lost rotation response or every cross-process race. A transient token-endpoint failure answers `503` with `Retry-After: 30`, and a second process that is still waiting on the lock answers `503` with `credential_busy`; a dead grant answers `401` with the login remedy. The device poll, the sign-in exchange, and OIDC discovery each retry a `5xx`, a `429`, or a dropped socket three times. Pending credential-race corrections need their own verification; the historical tests are not proof of those corrections.
 
 ### Static Vibe key
 
@@ -219,12 +219,14 @@ curl -s http://127.0.0.1:8790/v1/responses \
   -d '{"model":"mistral-large-4-0","input":"reply ok"}'
 ```
 
-The proxy supports function tools, streamed text, streamed function arguments,
-usage, and `reasoning.effort`. It keeps no response state: send the full input
-on every turn. `previous_response_id`, `conversation`, `background`,
+The proxy supports function tools, streamed text, usage, and `reasoning.effort`.
+For Responses tool calls, it accumulates the complete function name and arguments
+until terminal close, then emits the added item with its name before argument
+delta/done and item-done events. Chat provides no name-complete marker;
+ordinary text still streams. The proxy keeps no response state: send the full
+input on every turn. `previous_response_id`, `conversation`, `background`,
 `item_reference`, file inputs, built-in tools, and structured `text.format` are
-rejected with a clear error rather than silently losing context. `top_p` is
-dropped and reported as `null`.
+rejected rather than silently losing context. `top_p` is returned as `null`.
 
 ### Anthropic Messages
 
@@ -314,16 +316,22 @@ provider prefix is stripped before lookup, and these public aliases resolve:
 
 | Model | Context | Max out | Vision | `reasoning_effort` | in / cached / out |
 |---|---|---|---|---|---|
-| `mistral-large-4-0` | 1M | 32k | yes | low, medium, high | 0.70 / 0.07 / 2.10 |
-| `mistral-medium-latest` | 256k | 32k | yes | none, high | 1.50 / 0.15 / 7.50 |
-| `zai-glm-5-3` | 1M | 128k | no | low, high, max | 1.40 / 0.14 / 4.40 |
-| `zai-glm-5-3-flash` | 1M | 128k | yes | low, high, max | 0.15 / 0.03 / 0.50 |
-| `zai-glm-5-3-flash-vibe-free` | 256k | 32k | yes | low, high, max | 0 / 0 / 0 |
-| `deepseek-v4-1-flash-1017` | 1M | 128k | yes | none, low, high, max | 0.30 / 0.007 / 1.20 |
+| `mistral-large-4-0` | 1,048,576 | 32k | yes | low, medium, high | 0.70 / 0.07 / 2.10 |
+| `mistral-medium-latest` | 262,144 | 32k | yes | none, high | 1.50 / 0.15 / 7.50 |
+| `zai-glm-5-3` | 1,048,576 | 128k | no | low, high, max | 1.40 / 0.14 / 4.40 |
+| `zai-glm-5-3-flash` | 1,048,576 | 128k | yes | low, high, max | 0.15 / 0.03 / 0.50 |
+| `zai-glm-5-3-flash-vibe-free` | 262,144 | 32k | yes | low, high, max | 0 / 0 / 0 |
+| `deepseek-v4-1-flash-1017` | 1,048,576 | 128k | yes | none, low, high, max | 0.30 / 0.007 / 1.20 |
 
-The 32k cap is defensive: Large 4, Medium 3.5, and the free-tier id expose no
-published output cap. A client `max_tokens` or `max_completion_tokens` wins over
-the table.
+Context values follow a filtered local cached catalogue read, not a live
+backend-limit test. Cached metadata may be stale; explicit compaction thresholds
+and their generic default are documented in [docs/models.md](../docs/models.md).
+
+The 32k value is output policy: Large 4, Medium 3.5, and the free-tier id have
+no published output cap in the recorded sources. It is not a measured backend
+ceiling. A client `max_tokens` or `max_completion_tokens` wins over the table.
+Context windows are not compaction thresholds; see
+[docs/models.md](../docs/models.md#context-window-versus-compaction-threshold).
 
 ## Thinking
 
@@ -345,9 +353,12 @@ text.
 `finish_reason: model_length` becomes `length`. Usage is preserved when the Chat
 client asks with `stream_options.include_usage`, is always included in a
 non-stream response when the upstream sends it, and is never invented. Chat
-streams end with one `[DONE]`; a Chat failure sends one error frame and then
-`[DONE]`. Responses ends with `response.completed` or `response.failed`;
-Anthropic ends with `message_stop` or an `error` event.
+streams end with one `[DONE]` only on success. A Chat or legacy failure sends
+an error frame and closes without `[DONE]`. Responses fails without
+`response.completed`; Anthropic fails without `message_stop`. An upstream SSE
+error stops translation even when the HTTP status is `200`; no later success
+chunk repairs it. Previously streamed text remains visible, but buffered
+requests return `502`, not a successful partial answer.
 
 ## Commands
 
@@ -382,7 +393,7 @@ Anthropic ends with `message_stop` or an `error` event.
 | `--thinking reasoning_content\|content\|off` | `reasoning_content` | Where thinking text goes |
 | `--privacy full\|strict` | `full` | `strict` drops the machine fingerprint only |
 | `--idle-timeout-ms <ms>` | `120000` | Abort a silent upstream stream; `0` disables |
-| `--timeout-ms <ms>` | `120000` | Upstream connect and headers; `0` disables |
+| `--timeout-ms <ms>` | `120000` | Upstream connect, headers, and capped non-OK error-body read; `0` disables |
 | `--max-body-bytes <bytes>` | 32 MiB | Request body limit |
 | `--log-level error\|warn\|info\|debug` | `info` | Log threshold |
 | `--log-format text\|json` | `text` | Log format, written to stderr |
@@ -454,6 +465,8 @@ exposure model.
   schema.
 - A stream silent longer than `--idle-timeout-ms` is aborted, reported as an
   error frame, and closed.
+- A non-OK error-body read remains under `--timeout-ms`; expiry preserves the
+  upstream HTTP classification and `Retry-After`, rather than retrying the turn.
 - Node's `fetch` does not read `HTTPS_PROXY`; a client behind an inspecting
   proxy must point `--upstream` at a local relay.
 - `--shape minimal` is a debugging mode: it sends no Vibe client shape, so turns

@@ -527,7 +527,7 @@ test('a silent upstream stream is closed by the idle watchdog', async (t) => {
 
   assert.equal(text.includes('partial'), true);
   assert.equal(text.includes('upstream_idle_timeout'), true);
-  assert.equal(text.split('data: [DONE]').length - 1, 1);
+  assert.equal(text.split('data: [DONE]').length - 1, 0);
 });
 
 test('an upstream close without a completion marker is reported as truncated', async (t) => {
@@ -554,7 +554,7 @@ test('an upstream close without a completion marker is reported as truncated', a
   assert.equal(response.status, 200);
   assert.equal(text.includes('partial'), true);
   assert.equal(text.includes('upstream_truncated'), true);
-  assert.equal(text.split('data: [DONE]').length - 1, 1);
+  assert.equal(text.split('data: [DONE]').length - 1, 0);
 });
 
 test('a client disconnect aborts the upstream request', async (t) => {
@@ -815,6 +815,129 @@ test('the legacy completions stream emits text_completion chunks and one [DONE]'
     .map((payload) => JSON.parse(payload));
   assert.equal(chunks.some((chunk) => chunk.choices?.[0]?.text === 'Hello'), true);
   assert.equal(chunks.some((chunk) => chunk.usage?.total_tokens === 5), true);
+});
+
+for (const [dialect, path, input] of [
+  ['Chat', '/v1/chat/completions', chatBody()],
+  ['legacy completions', '/v1/completions', { model: 'mistral-large-4-0', prompt: 'hi' }],
+  ['Responses', '/v1/responses', { model: 'mistral-large-4-0', input: 'hi' }],
+  ['Anthropic', '/v1/messages', { model: 'mistral-large-4-0', max_tokens: 8, messages: [{ role: 'user', content: 'hi' }] }],
+]) {
+  for (const stream of [false, true]) {
+    test(`${dialect} ${stream ? 'stream' : 'buffer'} fails on an HTTP 200 SSE error`, async (t) => {
+      let partial = false;
+      const upstream = await startUpstream(t, (_request, res) => {
+        writeSse(res, [
+          ...(partial ? [sseFrame({ choices: [{ index: 0, delta: { content: 'partial' }, finish_reason: null }] })] : []),
+          sseFrame({ error: { message: 'synthetic failure', type: 'api_error' } }),
+          sseFrame({ choices: [{ index: 0, delta: { content: 'must not arrive' }, finish_reason: 'stop' }] }),
+          'data: [DONE]\n\n',
+        ]);
+      });
+      const proxy = await startProxy(t, { upstream: upstream.url });
+      for (partial of [false, true]) {
+        const response = await fetch(`${proxy.base}${path}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ...input, stream }),
+        });
+        assert.equal(response.status, stream ? 200 : 502);
+        if (!stream) {
+          const body = await response.json();
+          assert.equal(body.error.type, 'api_error');
+          if (dialect === 'Anthropic') assert.equal(body.type, 'error');
+          else assert.equal(body.error.code, 'upstream_stream_failed');
+          assert.equal(body.choices, undefined);
+          assert.equal(body.output, undefined);
+          continue;
+        }
+        const text = await response.text();
+        assert.equal(text.includes('[DONE]'), false);
+        assert.equal(text.includes('must not arrive'), false);
+        const events = namedEvents(text);
+        assert.equal(events.some((event) => event.choices?.some((choice) => choice.finish_reason)), false);
+        assert.equal(events.some((event) => ['response.completed', 'response.incomplete', 'message_stop', 'message_delta'].includes(event.type)), false);
+        if (dialect === 'Responses') {
+          assert.equal(events.at(-1).type, 'response.failed');
+          assert.equal(events.at(-1).response.status, 'failed');
+          assert.equal(events.filter((event) => event.type === 'response.output_text.delta').map((event) => event.delta).join(''), partial ? 'partial' : '');
+        } else if (dialect === 'Anthropic') {
+          assert.equal(events.at(-1).type, 'error');
+          assert.equal(events.filter((event) => event.delta?.type === 'text_delta').map((event) => event.delta.text).join(''), partial ? 'partial' : '');
+        } else {
+          assert.equal(events.at(-1).error.code, 'upstream_stream_failed');
+          assert.equal(events.map((event) => event.choices?.[0]?.delta?.content ?? event.choices?.[0]?.text ?? '').join(''), partial ? 'partial' : '');
+        }
+      }
+      assert.equal(upstream.requests.length, 2);
+    });
+  }
+}
+
+test('a stalled upstream error body times out without changing status or retry-after', { timeout: 3_000 }, async (t) => {
+  let closed;
+  const upstreamClosed = new Promise((resolve) => { closed = resolve; });
+  const upstream = await startUpstream(t, (_request, res) => {
+    res.on('close', closed);
+    res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '7' });
+    res.write(JSON.stringify({ error: { code: 'synthetic_rate_limit' } }));
+    // Headers and a parseable body arrive, but the body never ends.
+  });
+  const proxy = await startProxy(t, { upstream: upstream.url, timeoutMs: 100 });
+  const response = await fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody()),
+  });
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get('retry-after'), '7');
+  assert.equal(response.headers.get('x-mistral-vibe-proxy-upstream-status'), '429');
+  assert.equal((await response.json()).error.code, 'synthetic_rate_limit');
+  await upstreamClosed;
+  assert.equal(upstream.requests.length, 1);
+});
+
+test('a client disconnect cancels a stalled upstream error body', { timeout: 3_000 }, async (t) => {
+  let ready;
+  let closed;
+  const upstreamReady = new Promise((resolve) => { ready = resolve; });
+  const upstreamClosed = new Promise((resolve) => { closed = resolve; });
+  const upstream = await startUpstream(t, (_request, res) => {
+    res.on('close', closed);
+    res.writeHead(503, { 'content-type': 'application/json' });
+    res.flushHeaders();
+    ready();
+  });
+  const proxy = await startProxy(t, { upstream: upstream.url, timeoutMs: 0 });
+  const request = http.request(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+  });
+  request.on('error', () => {});
+  request.end(JSON.stringify(chatBody()));
+  await upstreamReady;
+  request.destroy();
+  await upstreamClosed;
+  assert.equal(upstream.requests.length, 1);
+});
+
+test('an error body over the cap is cancelled and keeps its HTTP classification', { timeout: 3_000 }, async (t) => {
+  let closed;
+  const upstreamClosed = new Promise((resolve) => { closed = resolve; });
+  const upstream = await startUpstream(t, (_request, res) => {
+    res.on('close', closed);
+    res.writeHead(503, { 'content-type': 'application/json' });
+    res.write('x'.repeat(16_384));
+  });
+  const proxy = await startProxy(t, { upstream: upstream.url });
+  const response = await fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody()),
+  });
+  assert.equal(response.status, 502);
+  assert.equal((await response.json()).error.code, 'upstream_error');
+  await upstreamClosed;
 });
 
 test('Anthropic clients get Anthropic model and count_tokens shapes', async (t) => {

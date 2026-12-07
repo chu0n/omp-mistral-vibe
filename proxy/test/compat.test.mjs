@@ -186,6 +186,69 @@ test('a streamed Responses function call reports arguments and one completed ite
   assert.equal(events.at(-1).data.response.output[0].type, 'function_call');
 });
 
+for (const [label, fragments] of [
+  ['name and arguments together', [{ name: 'get_weather', arguments: '{}' }]],
+  ['split name', [{ name: 'get_' }, { name: 'weather', arguments: '{}' }]],
+  ['arguments before name', [{ arguments: '{' }, { name: 'get_' }, { name: 'weather', arguments: '}' }]],
+  ['arguments between name fragments', [{ name: 'get_', arguments: '{' }, { arguments: '}' }, { name: 'weather' }]],
+  ['name only until terminal', [{ name: 'get_' }, { name: 'weather' }]],
+]) {
+  test(`Responses publishes a complete tool name with ${label}`, () => {
+    const writer = createResponsesStream({ id: 'resp_1', model: 'mistral-large-4-0', request: {} });
+    const events = writer.start();
+    for (const fn of fragments) {
+      const pushed = writer.push({ chunks: [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: fn }] } }] }] });
+      // Snapshot wire frames: later object mutation cannot repair an already sent name.
+      events.push(...JSON.parse(JSON.stringify(pushed)));
+      assert.equal(pushed.some((event) => event.data.item?.type === 'function_call'), false);
+    }
+    events.push(...JSON.parse(JSON.stringify(writer.close())));
+    const added = events.find((event) => event.type === 'response.output_item.added');
+    assert.equal(added.data.item.name, 'get_weather');
+    assert.equal(added.data.item.call_id, 'call_1');
+    assert.equal(added.data.item.arguments, '');
+    assert.equal(added.data.item.status, 'in_progress');
+    const argumentsText = events.filter((event) => event.type === 'response.function_call_arguments.delta').map((event) => event.data.delta).join('');
+    assert.equal(argumentsText, label === 'name only until terminal' ? '' : '{}');
+    const done = events.find((event) => event.type === 'response.output_item.done');
+    assert.equal(done.data.item.name, added.data.item.name);
+    assert.equal(done.data.item.arguments, argumentsText);
+    assert.ok(events.indexOf(added) < events.findIndex((event) => event.type === 'response.function_call_arguments.done'));
+    assert.equal(events.at(-1).data.response.output[0].name, 'get_weather');
+  });
+}
+
+test('Responses keeps interleaved tool identities, names, arguments and event ordering', () => {
+  const writer = createResponsesStream({ id: 'resp_1', model: 'mistral-large-4-0', request: {} });
+  const events = writer.start();
+  for (const calls of [
+    [{ index: 0, function: { arguments: '{"city":' } }, { index: 1, id: 'call_b', function: { name: 'get_' } }],
+    [{ index: 1, function: { arguments: '{}' } }, { index: 0, id: 'call_a', function: { name: 'get_' } }],
+    [{ index: 0, function: { name: 'weather', arguments: '"Paris"}' } }, { index: 1, function: { name: 'time' } }],
+  ]) {
+    events.push(...JSON.parse(JSON.stringify(writer.push({ chunks: [{ choices: [{ delta: { tool_calls: calls } }] }] }))));
+  }
+  events.push(...JSON.parse(JSON.stringify(writer.close())));
+  const blocks = new Map();
+  for (const { type, data } of events) {
+    if (type === 'response.output_item.added') {
+      blocks.set(data.output_index, { name: data.item.name, id: data.item.call_id, args: '' });
+    } else if (type === 'response.function_call_arguments.delta') {
+      assert.ok(blocks.has(data.output_index));
+      blocks.get(data.output_index).args += data.delta;
+    } else if (type === 'response.output_item.done') {
+      const block = blocks.get(data.output_index);
+      assert.equal(block.name, data.item.name);
+      assert.equal(block.args, data.item.arguments);
+    }
+  }
+  assert.deepEqual([...blocks.values()], [
+    { name: 'get_weather', id: 'call_a', args: '{"city":"Paris"}' },
+    { name: 'get_time', id: 'call_b', args: '{}' },
+  ]);
+  assert.deepEqual(events.map((event) => event.data.sequence_number), events.map((_, index) => index));
+});
+
 test('Anthropic messages, images, tool use and tool results become Chat messages', () => {
   const chat = anthropicToChat({
     model: 'mistral-large-4-0',
@@ -251,6 +314,27 @@ test('the Anthropic stream emits message, text and stop events', () => {
   const delta = events.find((event) => event.type === 'content_block_delta');
   assert.deepEqual(delta.data.delta, { type: 'text_delta', text: 'Hello' });
 });
+
+for (const [label, usage, input, cached, output] of [
+  ['cached input', { prompt_tokens: 100, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 40 } }, 60, 40, 5],
+  ['all cached', { prompt_tokens: 100, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 100 } }, 0, 100, 5],
+  ['cache exceeds total', { prompt_tokens: 10, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 40 } }, 0, 40, 5],
+  ['negative buckets', { prompt_tokens: -10, completion_tokens: -5, prompt_tokens_details: { cached_tokens: -4 } }, 0, 0, 0],
+  ['missing usage', undefined, 0, 0, 0],
+]) {
+  test(`Anthropic stream and buffer agree on ${label} token buckets`, () => {
+    const message = completionToMessage({ ...completion, usage }, { id: 'msg_1', model: 'mistral-large-4-0' });
+    const writer = createAnthropicStream({ id: 'msg_1', model: 'mistral-large-4-0' });
+    writer.start();
+    writer.push({ usage });
+    const finalUsage = writer.close().find((event) => event.type === 'message_delta').data.usage;
+    assert.deepEqual(finalUsage, message.usage);
+    assert.equal(finalUsage.input_tokens, input);
+    assert.equal(finalUsage.cache_read_input_tokens, cached);
+    assert.equal(finalUsage.cache_creation_input_tokens, 0);
+    assert.equal(finalUsage.output_tokens, output);
+  });
+}
 
 test('Anthropic streamed tool input is accumulated into one tool_use block', () => {
   const writer = createAnthropicStream({ id: 'msg_1', model: 'mistral-large-4-0' });

@@ -7,7 +7,7 @@
  * two proxies refreshing the same chain would invalidate each other.
  */
 
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -147,6 +147,19 @@ function readLockOwner(file) {
   }
 }
 
+function lockIsFresh(file, owner, staleMs) {
+  try {
+    const complete = Number.isInteger(owner?.pid) && owner.pid > 0
+      && Number.isFinite(owner.at) && owner.at > 0 && Boolean(owner.token);
+    // open('wx') creates the file before the owner can write its record.
+    const at = complete ? owner.at : statSync(file).mtimeMs;
+    return Date.now() - at <= staleMs;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 /**
  * Run `fn` while holding an exclusive lock file. A lock older than `staleMs`
  * is stolen: a crashed process must not block sign-in forever. The owner token
@@ -176,7 +189,7 @@ export async function withLock(file, fn, { timeoutMs = 20_000, staleMs = 120_000
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
       const owner = readLockOwner(file);
-      if (!owner || !Number.isFinite(owner.at) || Date.now() - owner.at > staleMs) {
+      if (!lockIsFresh(file, owner, staleMs)) {
         // Claim the stale lock by renaming it: only one process can move the
         // file, so two starters cannot both delete and then enter `fn`.
         const stale = `${file}.stale.${token}`;
@@ -189,7 +202,7 @@ export async function withLock(file, fn, { timeoutMs = 20_000, staleMs = 120_000
         }
         if (claimed) {
           const moved = readLockOwner(stale);
-          if (moved && Number.isFinite(moved.at) && Date.now() - moved.at <= staleMs) {
+          if (lockIsFresh(stale, moved, staleMs)) {
             // A fresh lock was created between our read and the rename: put it back.
             try {
               renameSync(stale, file);

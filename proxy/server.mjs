@@ -97,11 +97,14 @@ async function readBody(req, limit) {
   return Buffer.concat(chunks);
 }
 
-async function readCapped(response, limit) {
+async function readCapped(response, limit, signal) {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const chunks = [];
   let size = 0;
+  const onAbort = () => { reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', onAbort, { once: true });
+  if (signal.aborted) onAbort();
   try {
     for (;;) {
       const { value, done } = await reader.read();
@@ -116,6 +119,7 @@ async function readCapped(response, limit) {
   } catch {
     // A truncated error body is still better than none.
   } finally {
+    signal.removeEventListener('abort', onAbort);
     try {
       await reader.cancel();
     } catch {
@@ -350,6 +354,9 @@ async function consumeUpstream({ upstream, controller, config, logger, requestId
       logger?.debug?.('upstream.sse.unparsable', { req: requestId });
       return;
     }
+    if (parsed?.error != null) {
+      throw withCode(new Error('The upstream stream reported an error.'), 'upstream_stream_failed');
+    }
     if (Array.isArray(parsed?.choices) && parsed.choices.some((choice) => typeof choice?.finish_reason === 'string')) {
       terminal = true;
     }
@@ -520,7 +527,7 @@ async function openChat({ payload, req, res, ctx, corsHeaders, requestId, writeE
     }, corsHeaders);
     return null;
   } finally {
-    if (headersTimer) clearTimeout(headersTimer);
+    if (!upstream || upstream.ok) clearTimeout(headersTimer);
   }
 
   const upstreamStatus = String(upstream.status);
@@ -529,7 +536,16 @@ async function openChat({ payload, req, res, ctx, corsHeaders, requestId, writeE
   const baseHeaders = { ...corsHeaders, [UPSTREAM_STATUS_HEADER]: upstreamStatus };
 
   if (!upstream.ok) {
-    const text = await readCapped(upstream, 8_192);
+    let text;
+    try {
+      text = await readCapped(upstream, 8_192, controller.signal);
+    } finally {
+      clearTimeout(headersTimer);
+    }
+    if (controller.signal.reason?.code === 'client_closed' || res.destroyed) {
+      logger?.info?.('chat.client_closed', { req: requestId });
+      return null;
+    }
     const mapped = mapUpstreamError(upstream.status, text, { retryAfter: upstream.headers.get('retry-after') ?? undefined });
     const headers = { ...baseHeaders };
     if (mapped.retryAfter) headers['retry-after'] = mapped.retryAfter;
@@ -686,7 +702,7 @@ async function handleChat(req, res, ctx) {
     await writeFrame(res, formatSse(usageChunk({ id: prepared.responseId, model: prepared.model.id, created: prepared.created, usage })));
   }
 
-  await writeFrame(res, 'data: [DONE]\n\n');
+  if (!failure) await writeFrame(res, 'data: [DONE]\n\n');
   if (!res.writableEnded) res.end();
   logger?.info?.('chat.completed', { req: requestId, model: prepared.model.id, stream: true, upstream: prepared.upstreamStatus, usage: usage ? 'included' : 'none' });
 }
@@ -876,7 +892,7 @@ async function handleCompletions(req, res, ctx) {
     for (const frame of writer.finish()) await writeFrame(res, formatSse(frame));
     if (wantsUsage && usage) await writeFrame(res, formatSse(writer.usage(usage)));
   }
-  await writeFrame(res, 'data: [DONE]\n\n');
+  if (!failure) await writeFrame(res, 'data: [DONE]\n\n');
   if (!res.writableEnded) res.end();
   logger?.info?.('completions.completed', { req: requestId, model: prepared.model.id, stream: true, upstream: prepared.upstreamStatus });
 }

@@ -756,7 +756,7 @@ export function createResponsesStream({ id, model, createdAt, request }) {
   const ensureTool = (call) => {
     const key = Number.isInteger(call.index) ? call.index : 0;
     const existing = tools.get(key);
-    if (existing) return { tool: existing, created: false };
+    if (existing) return existing;
     const tool = {
       id: itemId('fc'),
       type: 'function_call',
@@ -768,7 +768,7 @@ export function createResponsesStream({ id, model, createdAt, request }) {
     };
     tools.set(key, tool);
     output.push(tool);
-    return { tool, created: true };
+    return tool;
   };
 
   return {
@@ -807,23 +807,13 @@ export function createResponsesStream({ id, model, createdAt, request }) {
           }
           if (Array.isArray(delta.tool_calls)) {
             for (const call of delta.tool_calls) {
-              const { tool, created } = ensureTool(call);
-              if (created) {
-                events.push(event('response.output_item.added', {
-                  output_index: tool.outputIndex,
-                  item: { ...tool, outputIndex: undefined },
-                }));
-              }
+              const tool = ensureTool(call);
+              if (typeof call.id === 'string' && call.id !== '') tool.call_id = call.id;
               const name = call.function?.name;
               if (typeof name === 'string' && name !== '') tool.name += name;
               const args = call.function?.arguments;
               if (typeof args === 'string' && args !== '') {
                 tool.arguments += args;
-                events.push(event('response.function_call_arguments.delta', {
-                  item_id: tool.id,
-                  output_index: tool.outputIndex,
-                  delta: args,
-                }));
               }
             }
           }
@@ -865,6 +855,18 @@ export function createResponsesStream({ id, model, createdAt, request }) {
         events.push(event('response.output_item.done', { output_index: index, item: message }));
       }
       for (const tool of [...tools.values()].sort((a, b) => a.outputIndex - b.outputIndex)) {
+        // Chat has no complete-name marker: publish only after all name deltas arrive.
+        events.push(event('response.output_item.added', {
+          output_index: tool.outputIndex,
+          item: { ...tool, arguments: '', outputIndex: undefined },
+        }));
+        if (tool.arguments !== '') {
+          events.push(event('response.function_call_arguments.delta', {
+            item_id: tool.id,
+            output_index: tool.outputIndex,
+            delta: tool.arguments,
+          }));
+        }
         tool.status = 'completed';
         events.push(event('response.function_call_arguments.done', {
           item_id: tool.id,
@@ -905,11 +907,11 @@ export function createResponsesStream({ id, model, createdAt, request }) {
 /* ------------------------------------------------------------------ */
 
 function anthropicUsage(usage) {
-  const input = Number.isFinite(usage?.prompt_tokens) ? usage.prompt_tokens : 0;
-  const output = Number.isFinite(usage?.completion_tokens) ? usage.completion_tokens : 0;
-  const cached = Number.isFinite(usage?.prompt_tokens_details?.cached_tokens) ? usage.prompt_tokens_details.cached_tokens : 0;
+  const input = Number.isFinite(usage?.prompt_tokens) ? Math.max(0, usage.prompt_tokens) : 0;
+  const output = Number.isFinite(usage?.completion_tokens) ? Math.max(0, usage.completion_tokens) : 0;
+  const cached = Number.isFinite(usage?.prompt_tokens_details?.cached_tokens) ? Math.max(0, usage.prompt_tokens_details.cached_tokens) : 0;
   return {
-    input_tokens: input,
+    input_tokens: Math.max(0, input - cached),
     output_tokens: output,
     cache_creation_input_tokens: 0,
     cache_read_input_tokens: cached,
