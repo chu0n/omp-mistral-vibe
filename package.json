@@ -22,7 +22,8 @@
     "provider"
   ],
   "files": [
-    "extensions"
+    "extensions",
+    "assets/mistral-logo.txt"
   ],
   "scripts": {
     "test": "bun test",
