@@ -3,7 +3,8 @@
 The plugin registers Mistral Vibe as an ordinary Oh My Pi (OMP) provider. This
 page records the host surface it depends on, what that surface accepts, and how to
 re-check it on a new host release. The reference build is OMP 19.4.4; the same
-extension surface was exercised on 19.4.1 and 19.4.2.
+extension surface was exercised on 19.4.1 and 19.4.2, and the recheck checks
+below were repeated on 19.4.8 without a live turn.
 
 OMP's runtime behaviour is the contract. The published type definitions are not:
 they describe surfaces the binary never shipped, and a key can be typed,
@@ -352,6 +353,7 @@ sends the text to the model instead:
 |---|---|---|---|
 | OMP | 19.4.4 | Tested reference | Workspace, login dialog, thinking parts, and the status surface were rechecked here |
 | OMP | 19.4.5 | Supported | Same extension surface as 19.4.4 (published 2026-12-05); the one addition, `UsageApi.setRefreshInterval`, is not exposed to extensions |
+| OMP | 19.4.8 | Tested, no live turn | Discovery hook, `model_length` stop, the two login rows, the status row and an invalid `models.yml` entry were rechecked; a live sign-in and turn were not repeated |
 | OMP | 19.4.1 to 19.4.2 | Supported | Same extension surface; 19.4.2 changed internals this provider does not import |
 | OMP | 18.14.0 or newer | Minimum claimed for typed thinking parts | The compat key exists from this release; the repository has not run it |
 | OMP | Older than 18.14.0 | Unsupported | Typed thinking parts cannot be parsed, so reasoning text is lost |
@@ -406,16 +408,16 @@ outcome comes before adjusting the provider.
    | `streamIdleTimeoutSeconds` | At least 1 | The watchdog setting still exists |
    | `thinkingLevelMap` | 0 | Type-definition only; a non-zero count changes the thinking story |
    | `before_provider_headers` | 0 | A non-zero count means a per-request header hook may exist |
-   | `discoverModels`, `fetchDynamicModels` | At least 1 each | Still present; still non-firing in the tested builds |
+   | `discoverModels`, `fetchDynamicModels` | At least 1 each | Both still present. `fetchDynamicModels` fires for an extension provider on 19.4.4 and 19.4.8; `discoverModels` is the built-in takeover hook and is not registered here |
 
    Do not search for the projection's internal identifier: it is a minified name
    and changes between builds. Test the projection behaviourally instead, through a
    picker level, a header on the wire, or a price label.
 
 3. **List the catalogue.** `omp models` and `omp models refresh` must show the six
-   ids under `mistral-vibe/*`. A discovery request in a capture log during refresh
-   means the hooks have started firing for extensions, and the static catalogue can
-   be replaced.
+   ids under `mistral-vibe/*`. This provider registers no discovery hook, so a
+   discovery request in a capture log would mean a hook was added, not that the
+   host started calling one.
 4. **Run one turn with reasoning.** `--print-thoughts` must print thinking text and
    the interface must show a thinking block; the captured stream behind it should
    still show the three content phases. A blank means the compat key is no longer
@@ -465,7 +467,7 @@ outcome comes before adjusting the provider.
 | Gap | Effect | Workaround |
 |---|---|---|
 | No session context in the header function | Tenant ids follow a sign-in, but affinity stays one UUID per process | The session travels as `prompt_cache_key` |
-| Discovery hooks do not fire for extensions | The catalogue is a static table | Update the table when the seat catalogue changes |
+| Static catalogue by choice | A live dynamic row carries no price or ladder; the table is maintained by hand | Update the table when the seat catalogue changes, or adopt the hook with a merge test |
 | Pricing label is catalogue-only | A zero-cost model renders as free | Give every paid id its list price |
 | Extensions cannot write settings | The stream watchdog cannot be tuned by the provider | Set `providers.streamIdleTimeoutSeconds` in the host settings |
 | No raw credential accessor on the command context | A command cannot read the credential directly | Use `getApiKeyForProvider` |

@@ -8,7 +8,7 @@ The provider registers one model provider, `mistral-vibe`, one login entry with 
 
 | Requirement | Detail | Check |
 |---|---|---|
-| OMP | The tested release is `19.4.4`; newer patch releases share the extension surface, listed in the [compatibility matrix](omp.md). Typed thinking parts require `18.14.0` or newer. | `omp --version` |
+| OMP | The tested release is `19.4.4`; newer patch releases share the extension surface, listed in the [compatibility matrix](omp.md). `19.4.8` was rechecked for discovery, the `model_length` stop, the login rows and the status row without a live turn. Typed thinking parts require `18.14.0` or newer. | `omp --version` |
 | The plugin | Installed from npm with `omp plugin install omp-mistral-vibe`, or linked from a working tree with `omp plugin link .` | `omp plugin list` |
 | A Mistral account with a Vibe plan, or a Vibe API key | The browser flow mints a key tied to the plan; a pasted key must expose a Vibe budget. | The plan or key is available |
 | Bun | Runs the test suite and the capture proxy. OMP loads the TypeScript extension itself. | `bun --version` |

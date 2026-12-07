@@ -357,10 +357,13 @@ that name is the fastest way to repair a drift.
 | A model disappears from `omp models` | The id is missing from the catalogue, the plugin is not linked, or no credential exists | Re-link, sign in, restart |
 | A client of the standalone proxy receives `model_not_found` | The requested id is not one of the six and matches no public alias | Use a seat id; the error lists the available ids |
 
-The catalogue is static. OMP does not call the discovery hooks for an extension
-provider, so the model rows are exactly the ids the provider declares: no
-dynamic catalogue can add, rename, or reprice a model at runtime. A catalogue
-edit therefore needs a restart, and a seat-side addition needs a code change.
+The catalogue is static by choice. OMP does call `fetchDynamicModels` for an
+extension-registered provider on the tested `19.4.4` and `19.4.8` builds, but
+this provider registers neither that hook nor `discoverModels`, so the model
+rows are exactly the ids the provider declares: no runtime fetch can add,
+rename, or reprice a model. A catalogue edit therefore needs a restart, and a
+seat-side addition needs a code change. A live roster would also carry no price
+or reasoning ladder; do not add the hook without a merge and a mapping test.
 
 OMP also hides OAuth providers until a credential exists for them. `No models
 matching "mistral-vibe"` before the first sign-in is expected; the same message

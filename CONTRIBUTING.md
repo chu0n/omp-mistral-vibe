@@ -133,8 +133,9 @@ change must preserve and the documents it must update.
 
 ### Adding or changing a model
 
-The catalogue is static in both packages because discovery hooks did not run for
-an extension provider in the tested OMP builds. Take the id, context window, and
+The catalogue is static in both packages. OMP can call `fetchDynamicModels` for
+an extension provider, but a live row carries no price or reasoning ladder, so
+this provider registers no hook. Take the id, context window, and
 vision flag from the seat's live `GET /v1/models` response. Take the reasoning
 ladder and output cap from the vendor model card. Take the price from the
 vendor price page or price list.

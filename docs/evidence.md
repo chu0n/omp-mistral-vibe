@@ -131,7 +131,7 @@ the six ids is unpublished, so "omit the field" is not a defined behavior there.
 | A replayed `reasoning_content` fails the turn with `422` | 2026-12 | vendor schema and a live `422` from a native provider | Documented and Measured |
 | `reasoning_effort` is the reasoning field the API accepts | 2026-12 | captures and live calls | Measured |
 | A provider header function is resolved on every request | 2026-12-04 | mock provider, two turns | Measured |
-| Discovery hooks documented for extensions never fired in the tested host builds | 2026-12 | `omp models`, `omp models refresh`, and a live turn | Verified in code |
+| A `fetchDynamicModels` hook fires for an extension provider; `discoverModels` remains the built-in takeover hook | 2026-12-08 | scratch provider with a marker hook, `omp models` on `19.4.4` and `19.4.8`; dynamic rows listed beside the static row | Measured |
 | The host adds `x-session-id` and the API ignores it | 2026-12 | capture, and a turn with the header removed | Measured |
 | Vibe 3.2.1 sends the same body shape and metadata version as 3.2.0 | 2026-12-05 | live `vibe -p` turn through the capture proxy, disposable `VIBE_HOME` | Measured |
 | The extension's live turn carried the full Vibe shape: `mistral-client-python/Mistral-Vibe/3.2.1`, one `x-affinity`, `client_name`, `call_source`, `session_id`, `message_id`, and `call_type` | 2026-12-05 | `omp -p` through the capture proxy, body and headers read back | Measured |
@@ -143,6 +143,34 @@ The header-function result is what allows a tenant discovered at sign-in to take
 effect on the next request without a restart. It does not extend to session
 context: the function receives none, which is why affinity stays one value per
 process and the session travels in the request body.
+
+## OMP 19.4.8 recheck
+
+The 19.4.6–19.4.8 leads were tested on 2026-12-08 in disposable profiles
+against OMP `19.4.8`, with older binaries for negative controls. No seat turn
+was made; every probe used a scratch extension and a local HTTP stub. The
+scratch files are not part of this repository, and the stub answered with
+synthetic rows and SSE frames.
+
+| Claim | Date | Method | Class |
+|---|---|---|---|
+| `fetchDynamicModels` fires for an extension-registered provider | 2026-12-08 | scratch provider loaded with `-e`; hook wrote a marker, `omp models` listed its dynamic row beside the static row; also on `19.4.4` | Measured |
+| The hook receives the resolved key, and `undefined` when an OAuth provider has no credential | 2026-12-08 | sentinel `apiKey` logged a 20-character value; OAuth-only registration with no credential logged a 0-length value and listed no rows | Measured |
+| A successful dynamic roster is cached and reused | 2026-12-08 | a second `omp models` run with the endpoint port dead listed the earlier rows and did not call the hook | Measured |
+| A failed dynamic fetch leaves the static rows and does not fail the command | 2026-12-08 | fresh provider id and a dead port: the hook logged `ECONNREFUSED`; `omp models` still printed the static row | Measured |
+| `finish_reason: "model_length"` ends a turn as a length stop on `19.4.8` | 2026-12-08 | local SSE stub, `omp -p --mode json`, `openai-completions`: `stopReason: "length"`; the same stub on `19.4.5` gave `stopReason: "error"` and `Provider finish_reason: model_length` | Measured |
+| The built-in `mistral` login row and this provider's `mistral-vibe` row are two entries with distinct ids | 2026-12-08 | RPC `get_login_providers` in a profile without the extension and with it; built-in auth KDL names provider `mistral`, the extension registers `mistral-vibe` | Measured and Verified in code |
+| One invalid `models.yml` model entry is skipped without discarding the provider's valid model, URL, key, or headers | 2026-12-08 | profile with a `contextWindow: 0` row and a valid row; `omp models` named the skipped entry, and a turn on the valid row reached the stub with the provider header | Measured |
+| The status row survives a model switch and repaints on demand | 2026-12-08 | RPC `set_model` twice around `/mistral-vibe status`; every `setStatus` for `mistral-vibe` carried text, never a clear | Measured |
+| The auth-broker CAS fix is broker-only and this machine has no broker | 2026-12-08 | `omp auth-broker status` reports none configured; the installed binary has `disable-if-matches`; the local SQLite refresh still compares and sets | Verified in code |
+| The keyring write-lock fix is present and the Windows vault does not prompt | 2026-12-08 | `rekey` stores the vault key before opening the write transaction (#21953); Windows Credential Manager is not an interactive keyring; no session start stalled in any run | Verified in code |
+| Mistral Large 4 accepts `low`, `medium`, and `high` only | 2026-12-08 | vendor reasoning page states `none`, `minimal`, `xhigh`, and `max` are not aliases for this id | Documented |
+
+The dynamic-fetch result is a host capability, not a catalogue change: this
+provider still registers a static table and no `fetchDynamicModels` hook. The
+hook is viable if the static table is ever replaced, but a dynamic row carries
+no price or reasoning ladder, so adoption would need a merge with the static
+rows and a mapping test of its own.
 
 ## Standalone proxy
 
@@ -178,6 +206,10 @@ session check, not part of the offline suite. `omp plugin doctor` is offline;
 its total includes every installed plugin. Both test commands run offline; the
 proxy's end-to-end cases start a local mock upstream.
 
+On 2026-12-08 the host checks in [OMP 19.4.8 recheck](#omp-1948-recheck) ran
+against OMP `19.4.8` with scratch extensions and a local stub. They need no
+credential and made no seat turn.
+
 ## Open questions
 
 | Question | Why it matters | What would settle it |
@@ -185,7 +217,8 @@ proxy's end-to-end cases start a local mock upstream.
 | Will the host pass request or session context to a header function? | would let affinity follow the session instead of the process | a host API change plus a mock-provider test |
 | Does the client shape keep reaching the seat after further vendor changes? | it is the reason the provider exists | repeat the dated control monthly and after any vendor notice |
 | What levels does DeepSeek document? | the offered ladder is an inference | a vendor page, or a per-level rejection test |
-| Do discovery hooks start firing for extension providers? | would replace the static catalogue with the live seat catalogue | a release test on a new host version |
+| Do dynamic model rows carry price, ladder, and output cap? | a live roster alone would render paid models as free | a live `GET /models` mapped into the catalogue |
+| Does the live API answer `400` for `minimal` and `xhigh` on Large 4? | the vendor page says they are not accepted, but no status code is recorded | one call per rejected value |
 | What is the effective stream watchdog when the host setting is `-1`? | a guide cannot name a fixed default without it | a stalled-stream test with timing |
 | Can the capture proxy's streamed response trigger a spurious decode error in the host? | seen once behind the proxy, not in production | a repeat with response encoding recorded |
 | What is the wire default for the five ids that publish no default? | `off` and an omitted field have unknown effects there | vendor documentation or a controlled comparison |

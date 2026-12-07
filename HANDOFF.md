@@ -5,11 +5,10 @@ workflow publishes future versions. Three live checks still have no recorded
 result; those are gaps in evidence, not in the code. This page is the maintainer
 handoff, not a user guide.
 
-A second, **unfinished** pass sits beside this one: an OMP `19.4.6`–`19.4.8`
-changelog triage in [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md).
-It is a set of leads, not results. Read it as work to redo, never as a
-conclusion, and do not copy its statements into a user-facing page before the
-tests it lists exist.
+The OMP `19.4.6`–`19.4.8` recheck is settled in
+[docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md): the host checks ran on
+`19.4.8` without a live seat turn. Read that page for what was tested and what
+still needs the account holder.
 
 ## Snapshot
 
@@ -25,8 +24,8 @@ tests it lists exist.
 | Provider id | `mistral-vibe` |
 | Login entry | `mistral-vibe` (one row; two prompts: the risk gate, then the method) |
 | Models | The rows in `extensions/lib/provider.ts`; the count is derived by `PLAN_MODEL_COUNT`, never written by hand |
-| Tested OMP | `19.4.4`; `19.4.1` and `19.4.2` share the extension surface |
-| Installed, untested | `19.4.8`. No check has been recorded against that build; see [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md) |
+| Tested OMP | `19.4.4` reference; `19.4.1` and `19.4.2` share the extension surface; the `19.4.8` recheck is recorded in [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md) |
+| Installed, tested | `19.4.8`: discovery hook, `model_length` stop, login rows, status row, invalid `models.yml` entry and the auth-broker surface were checked on 2026-12-08 without a live seat turn. A live sign-in and turn on that build are still unrecorded |
 | Test profile | `omp --profile omp-dev`, symlinked to this checkout; the default profile keeps the npm copy |
 | Extension version | `0.1.2`, published to npm |
 | Proxy version | `0.1.0`, `private: true`, source only |
@@ -225,7 +224,7 @@ profile. These are the counts to reproduce before a release.
 | Recommend browser sign-in, keep the manual key | Browser sign-in is the official console flow and mints the same long-lived API-key credential, so it removes the refresh path, the rotation loss, and the five-minute credential block without asking the user to create a key first. Manual paste remains for users who already own one. | The browser row is marked recommended; the API-key row stays supported, and both store an `api_key` credential. |
 | Put the risk gate in the extension | OMP's own login warning is catalogue-only and does not apply to a custom provider. | The extension sends the warning itself and requires a typed answer (`yes`/`1`, `2`, `3`); a refusal stores nothing and opens nothing. |
 | Preserve the captured client shape exactly | The seat-versus-API decision is measured on the request shape, not on the credential type or the editor. | The metadata, user agent, affinity, tenant headers, and compat flags are billing-critical and must not be simplified. |
-| Keep a static catalogue | OMP's discovery hooks did not run for an extension provider in the tested builds. | Six models are maintained by hand in two packages; a model change needs a code change, a test update, a docs update, and a release. |
+| Keep a static catalogue | `fetchDynamicModels` does fire for an extension provider, but a live row carries no price or reasoning ladder. | Six models are maintained by hand in two packages; a model change needs a code change, a test update, a docs update, and a release. |
 | Use a header function, not a static header object | OMP resolves a provider header function on every request, so a tenant discovered at sign-in applies to the next turn without a restart. | Affinity cannot follow the session; the session id travels in `prompt_cache_key` instead. |
 | Resolve the tenant before spending the refresh token | OMP persists the rotated pair only after the handler returns; the refresh token is single-use. | A discovery failure aborts before the token POST and leaves one sign-in as recovery. |
 | Keep the proxy as a separate package | The extension serves OMP; the proxy serves clients that cannot load an extension. | No shared import, no shared credential store, two catalogues, and one contract test. |
@@ -244,25 +243,34 @@ The entries below are the known unresolved issues. Each states what is known,
 what is not known, the practical effect, and the next action. Do not convert an
 open item into a guarantee in a user-facing page.
 
-### OMP 19.4.8 changelog triage (open, unverified)
+### OMP 19.4.8 changelog triage (settled 2026-12-08)
 
-`19.4.6` through `19.4.8` were read on 2026-12-07. The only upstream note that
-names Mistral is 19.4.7's PR #18486, which fixes `finish_reason: "model_length"`
-for the `openai-completions` adapter and re-states `mistral-large-4`'s ladder as
-`low`/`medium`/`high`. That ladder already matches our catalogue. Nothing was
-tested on the installed `19.4.8`: no turn, no live call, no host behavior
-observed.
+`19.4.6` through `19.4.8` were rechecked on the installed `19.4.8` in
+disposable profiles, with a scratch extension and a local stub. No seat turn was
+made and no credential was used.
 
-The same pass floated one real lead, that `fetchDynamicModels` could replace the
-hand-maintained catalogue. It is untested, and the older sentence "discovery
-hooks did not run for an extension provider" was never tried with that hook —
-only with `discoverModels`, which the host documents for taking over a *built-in*
-provider. Do not repeat that sentence as a finding.
+- `finish_reason: "model_length"` now ends a turn as a length stop on `19.4.8`;
+  the same stub on `19.4.5` ended as an error. The lead is reproduced.
+- `fetchDynamicModels` does fire for an extension-registered provider, on both
+  `19.4.4` and `19.4.8`, with the resolved key or `undefined` when
+  unauthenticated. A dynamic roster is cached, and a failed fetch leaves the
+  static rows in place. The hook is **not adopted**: a dynamic row carries no
+  price or reasoning ladder. The static catalogue stays.
+- The built-in `mistral` sign-in and this provider's `mistral-vibe` row are two
+  login entries with different ids and separate credentials.
+- An invalid `models.yml` entry is skipped alone; the provider's valid model,
+  URL, key and headers survive.
+- The `19.4.8` status-row fix is in the host's built-in usage segment, not in
+  this provider's `setStatus` row, which survived model switches unchanged.
+- The auth-broker compare-and-set fix is inactive here: no broker is
+  configured, and the local SQLite CAS still has the recorded risk.
+- The keyring write-lock fix is present; the Windows vault does not prompt.
 
-Practical effect: none yet. Everything in this area is unknown, not disproven.
-Full detail, the commands that produced it, the tests that would settle each
-item, and the two-profile setup for testing:
-[docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md).
+The old sentence "discovery hooks do not run for an extension provider" is
+wrong for `fetchDynamicModels` and has been removed from the guides. Results,
+commands and the remaining open questions are in
+[docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md), with dated rows in
+[docs/evidence.md](docs/evidence.md#omp-1948-recheck).
 
 ### Vendor policy versus measured `call_source`
 
@@ -452,13 +460,12 @@ The model rows are maintained by hand in `extensions/lib/provider.ts` and
 of the seat catalogue, and the parity test compares the two copies row by row.
 
 An older version of this page said discovery hooks do not run for an extension
-provider. That is not established. It was observed for `discoverModels`, which
-the host documents for taking over a *built-in* provider. `fetchDynamicModels`,
-the hook the host documents for extension-registered providers, was never
-tried; both strings are present in every OMP build checked here (`19.4.1`,
-`19.4.4`, `19.4.5`, `19.4.7`, `19.4.8`). See
-[docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md) before claiming either
-way.
+provider. That is wrong for `fetchDynamicModels`: a scratch extension showed the
+host calling it on `19.4.4` and `19.4.8`, with the resolved key or `undefined`
+when unauthenticated, and keeping the static rows when the fetch failed. The
+hook is not registered here. A live row carries no price or reasoning ladder, so
+adoption would need a merge with the static table and a mapping test. See
+[docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md).
 
 The consequence is release-coupled data. A new seat model, a removed model, a
 changed context window, a changed output cap, or a changed price needs a code
@@ -468,9 +475,9 @@ page. A model rename is also a session-compatibility event: old sessions
 reference the old id and fall back to the default model.
 
 Before every release, re-read `GET /v1/models` and the vendor model cards and
-price pages. If a discovery hook is proven to fire for an extension provider,
-replace the static table with the live catalogue, keep the static rows as the
-failure fallback, and keep a test on the mapping.
+price pages. If the hook is adopted, merge the live rows with the static prices
+and ladders, keep the static rows as the failure fallback, and keep a test on
+the mapping.
 
 ### DeepSeek reasoning levels
 
@@ -610,12 +617,11 @@ Each remaining step needs an account holder present.
    the CAS strings after a device-grant refresh; do not hand-edit the credential
    database. Acceptance: a recorded result, either "not reproduced" with the log
    evidence or "reproduced" with the workaround and the upstream issue reference.
-6. **Work through [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md) in the
-   `omp-dev` profile.** That page is unfinished on purpose. Acceptance: every
-   item F1–F9 marked reproduced or not reproduced with a dated entry in
-   [docs/evidence.md](docs/evidence.md), and a recorded decision on
-   `fetchDynamicModels` that rests on an observed hook call rather than on the
-   upstream docs.
+6. **Close the live gaps in [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md).**
+   The host checks are settled. Three live details still need the account holder:
+   the Large 4 `400` for `minimal`/`xhigh`, an account switch during a usage
+   refresh, and a real broker rotation race. They are listed under "What remains
+   open" with the call that would settle each.
 
 ## Risks
 

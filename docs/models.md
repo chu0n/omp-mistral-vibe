@@ -2,9 +2,11 @@
 
 The provider publishes the Vibe seat's models. The catalogue is static: every
 wire id, context window, output cap, price and reasoning ladder is maintained
-by hand, because the discovery hooks do not run for an extension provider in
-the tested OMP builds. The standalone proxy serves the same rows from its own
-copy of the table.
+by hand. OMP can call `fetchDynamicModels` for an extension-registered provider,
+but this one does not register the hook: a live row carries no price or
+reasoning ladder, so a dynamic roster alone would misreport cost and drop the
+effort choices. The standalone proxy serves the same rows from its own copy of
+the table.
 
 Prices are USD per million tokens and are Mistral's list prices for the same
 tokens on the API. The seat bills as a subscription, so these numbers are not an

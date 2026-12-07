@@ -574,7 +574,7 @@ moved, `api_budget` flat.
 | Treating the metadata block as telemetry | It is the billing shape, not analytics; removing it moves the turn to the API allowance | Keep every billing key; turn telemetry off where it actually lives, in the host or the CLI |
 | Replaying a host's `reasoning_content` | Mistral has no such field and answers `422` on replay | Strip it; replay reasoning as a `ThinkChunk` with its signature |
 | Hardcoding a session id, or never rotating it | The metadata stops tracking resumes; `message_id` never grows | Read the host session id and the outgoing transcript per call; count user messages and read the last role |
-| Relying on discovery hooks for the catalogue | Discovery may never run for a provider registered this way | Ship a static catalogue table; treat discovery as an optional refresh |
+| Assuming a discovery hook will supply the catalogue | `fetchDynamicModels` does fire for an extension provider, but a live row carries no price or reasoning ladder | Ship a static catalogue table; treat discovery as an optional refresh with a merge and a mapping test |
 | Treating cached input as free | Cached input bills at the cached rate, not at zero | Price `cacheRead` and let the host meter it |
 | Assuming a refresh always succeeds | A rotation whose response is lost invalidates the old token with no recovery | Retry only 5xx, 429, and network errors; fail 4xx fast, and tell the user to sign in again |
 | Copying the metadata but not the user agent | The seat decision covers the whole client shape | Reproduce every field; remove none without a meter check |
