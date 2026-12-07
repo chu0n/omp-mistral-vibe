@@ -5,14 +5,13 @@
 <h1 align="center">omp-mistral-vibe</h1>
 
 <p align="center">
-  <em>The Vibe seat's six models inside Oh My Pi. Native provider, no side process.</em>
+  <em>The Vibe seat's models inside Oh My Pi. Native provider, no side process.</em>
 </p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/omp-mistral-vibe"><img alt="npm" src="https://img.shields.io/npm/v/omp-mistral-vibe?style=flat-square&color=111111&label=npm"></a>
   <a href="https://github.com/chu0n/omp-mistral-vibe/actions/workflows/release.yml"><img alt="release" src="https://img.shields.io/github/actions/workflow/status/chu0n/omp-mistral-vibe/release.yml?style=flat-square&color=111111&label=release"></a>
-  <img alt="OMP" src="https://img.shields.io/badge/OMP-19.4.4-111111?style=flat-square">
-  <img alt="tests" src="https://img.shields.io/badge/tests-179%20passing-111111?style=flat-square">
+  <img alt="OMP" src="https://img.shields.io/badge/OMP-native-111111?style=flat-square">
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-111111?style=flat-square"></a>
 </p>
 
@@ -45,7 +44,7 @@ Then, inside a new OMP session:
 
 That is the whole setup: the browser approves Mistral's official sign-in, the console mints a long-lived Vibe API key, and every OMP turn afterwards reaches the plan's Vibe seat. Working on the source instead? `git clone https://github.com/chu0n/omp-mistral-vibe` and run `omp plugin link .` in the checkout.
 
-Needs OMP `19.4.4` (or `18.14.0` and newer for typed thinking parts), a Mistral account with an active Vibe plan or a Vibe API key, and nothing else. No runtime dependencies, no build step.
+Needs OMP, a Mistral account with an active Vibe plan or a Vibe API key, and nothing else. No runtime dependencies, no build step.
 
 ## Quick start
 
@@ -134,7 +133,7 @@ The request-shape approach is not new. Public projects including `dumbzombies/vi
 - API-key login validated against `GET /v1/models` and the budget endpoint; a key without a Vibe budget is refused.
 - Experimental device-grant login with tenant discovery, single-use refresh rotation, and tenant resolution before the token POST.
 - A seat meter in the status bar, refreshed at session start, after every turn, and every ten minutes, labelled with the plan name.
-- Six models with Mistral list prices, per-model context windows, and per-model reasoning levels.
+- Every catalogue model with Mistral list prices, per-model context windows, and per-model reasoning levels.
 - Reasoning clamping, so a level the picker offers is always one the model accepts.
 - Typed thinking parts rendered through OMP's `mistralReasoningContentParts` compat flag.
 - Optional strict privacy that drops the machine fingerprint and keeps the billing block.
@@ -224,7 +223,7 @@ The threat model, logging rules, proxy exposure model, and private reporting cha
 
 | Requirement | Detail |
 |---|---|
-| OMP `19.4.4` | Tested release. `19.4.1` and `19.4.2` share the extension surface. `18.14.0` or newer is required for typed thinking parts. |
+| OMP | Tested release: `19.4.4`. `19.4.1` and `19.4.2` share the extension surface, as does the newer `19.4.5`. `18.14.0` or newer is required for typed thinking parts. |
 | A Mistral account with an active Vibe plan, or a Vibe API key | A key is generated from Code › Vibe CLI; it must expose a Vibe budget. |
 | Bun | Runs the test suite and the capture proxy. OMP loads the TypeScript extension itself. |
 | Node.js `20.10` or newer | Only for the optional standalone proxy. |
@@ -258,7 +257,7 @@ cd proxy && node --test test/
 omp plugin doctor
 ```
 
-Current verified state: `bun test` passes 179 tests across 7 files, of which 64 are extension tests and 115 are proxy tests; the proxy suite also passes 115 tests when run alone; `omp plugin doctor` reports 5 ok, 0 warnings, 0 errors in the tested OMP `19.4.4` profile (the total includes every installed plugin).
+Current verified state: `bun test` and the proxy suite pass, and `omp plugin doctor` reports zero errors — compare the error count, not the total, which includes every installed plugin. The counts from the last checked run are in [docs/evidence.md](docs/evidence.md).
 
 ```text
 extensions/          provider registration, commands, request shaping, auth

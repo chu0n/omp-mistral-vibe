@@ -116,7 +116,7 @@ The OIDC overrides apply only to the experimental device grant; they move the de
 
 ## Models and thinking
 
-The provider publishes six models under the `mistral-vibe/` prefix. List them with:
+The provider publishes the seat's models under the `mistral-vibe/` prefix. List them with:
 
 ```sh
 omp models mistral-vibe

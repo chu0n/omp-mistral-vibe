@@ -181,7 +181,7 @@ only symptom is missing behaviour.
 
 | Key | Effect | Used here |
 |---|---|---|
-| `id` | Wire model id, sent as `model`, and the suffix of the addressable name | Six ids |
+| `id` | Wire model id, sent as `model`, and the suffix of the addressable name | Catalogue ids |
 | `name` | Display label | Catalogue names |
 | `input` | Accepted modalities; `["text", "image"]` marks vision | Per model |
 | `cost` | Four USD-per-million rates: `input`, `output`, `cacheRead`, `cacheWrite` | List prices; `cacheWrite` is `0` because there is no cache-write fee |
@@ -335,7 +335,8 @@ sends the text to the model instead:
 
 | Component | Version | Kind | Consequence |
 |---|---|---|---|
-| OMP | 19.4.4 | Tested reference | The current build; workspace, login dialog, thinking parts, and the status surface were rechecked here |
+| OMP | 19.4.4 | Tested reference | Workspace, login dialog, thinking parts, and the status surface were rechecked here |
+| OMP | 19.4.5 | Supported | Same extension surface as 19.4.4 (published 2026-12-05); the one addition, `UsageApi.setRefreshInterval`, is not exposed to extensions |
 | OMP | 19.4.1 to 19.4.2 | Supported | Same extension surface; 19.4.2 changed internals this provider does not import |
 | OMP | 18.14.0 or newer | Minimum claimed for typed thinking parts | The compat key exists from this release; the repository has not run it |
 | OMP | Older than 18.14.0 | Unsupported | Typed thinking parts cannot be parsed, so reasoning text is lost |

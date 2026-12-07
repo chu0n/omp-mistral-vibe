@@ -69,7 +69,7 @@ interactive gate; the startup banner repeats the warning instead.
 ## Install
 
 ```sh
-git clone <repository-url> omp-mistral-vibe
+git clone https://github.com/chu0n/omp-mistral-vibe
 cd omp-mistral-vibe/proxy
 node main.mjs --version
 ```
@@ -303,7 +303,7 @@ unlisted `Origin` is refused with `403` before that. An unknown route answers
 
 Every model route also answers without the `/v1` prefix. Nothing else exists:
 no embeddings, OCR, audio, files, batches, server-side Responses state, or
-account pool. Discovery exists only through the six-model `/v1/models` list.
+account pool. Discovery exists only through the `/v1/models` list.
 
 `GET /v1/models` returns ids, context windows, output caps, vision flags,
 `reasoning_effort` ladders, and list prices (USD per million tokens). A
@@ -359,7 +359,7 @@ Anthropic ends with `message_stop` or an `error` event.
 | `logout` | Remove the stored credential and tenant cache; a static API key remains active |
 | `status` | Credential state, lifetime where applicable, seat meters |
 | `doctor` | `GET /models` and `GET /billing/budget` with the credential |
-| `models` | Print the six model ids and their ladders |
+| `models` | Print the model ids and their ladders |
 
 ## Flags
 
@@ -473,11 +473,10 @@ cd proxy
 node --test test/
 ```
 
-The suite runs offline and needs no credential. Six files and 115 tests cover
-configuration, shaping, translation, credentials and storage, the three dialect
-adapters, and the HTTP surface. The end-to-end cases start a local mock upstream
-and drive the real server over HTTP. The repository's `bun test` discovers the
-same files.
+The suite runs offline and needs no credential. It covers configuration,
+shaping, translation, credentials and storage, the three dialect adapters, and
+the HTTP surface. The end-to-end cases start a local mock upstream and drive
+the real server over HTTP. The repository's `bun test` discovers the same files.
 
 ## License
 

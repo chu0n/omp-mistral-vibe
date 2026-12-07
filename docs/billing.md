@@ -12,7 +12,7 @@ still lands on the seat. It applies to the OMP extension and to the standalone
 proxy; where the two differ, the difference is named.
 
 The wire shape was captured from Vibe CLI 3.2.1 against `api.mistral.ai`. The
-live control is dated 2026-12-04. The current build is tested with OMP 19.4.4.
+live control is dated 2026-12-04. The build behind it is tested with OMP 19.4.4.
 This repository records no credential value, account id, or tenant id.
 
 ## Two allowances
@@ -511,7 +511,7 @@ turn telemetry off moves the turn to the API allowance.
 
 - [protocol.md](protocol.md) — the full metadata block, headers, per-call fields,
   and the stream.
-- [models.md](models.md) — the six models, their prices, and reasoning ladders.
+- [models.md](models.md) — the models, their prices, and reasoning ladders.
 - [diagnostics.md](diagnostics.md) — credential blocks, outages, stalls, and the
   capture procedure in full.
 - [proxy-internals.md](proxy-internals.md) — how the proxy stores and rotates its

@@ -24,9 +24,9 @@ every body from an allowlist rather than forwarding what a client sent.
 | `POST` chat, legacy completion, Responses, and Anthropic model routes | Embeddings, OCR, audio, files, batches |
 | Streaming and non-streaming for all four chat dialects | Server-side Responses state, exact tokenizer, built-in server tools |
 | Approximate Anthropic `count_tokens` and Anthropic model shapes | Billing or accounting from the estimate |
-| `GET /v1/models` and one model by id | Model discovery beyond the six ids |
+| `GET /v1/models` and one model by id | Model discovery beyond the static catalogue |
 | `GET /healthz`, `/v1/proxy/status`, `/v1/proxy/quota` | Management UI, usage history, multi-account pools |
-| Six seat models with ladders, prices, and aliases | Sharing a seat between people, resale, per-client quotas |
+| Seat models with ladders, prices, and aliases | Sharing a seat between people, resale, per-client quotas |
 | Browser-minted Vibe key, one static Vibe key, or the experimental OIDC device grant | Reading the CLI's credential store, keyring integration |
 | One credential, one local operator | A second upstream endpoint or credential store |
 
@@ -54,7 +54,7 @@ vision, ladder, output cap, and price. A model change touches both tables.
 | `compat.mjs` | Legacy, Responses, and Anthropic request conversion; response objects; named SSE writers | `completionRequestToChat`, `responsesToChat`, `anthropicToChat`, `createTextCompletionStream`, `createResponsesStream`, `createAnthropicStream` |
 | `auth.mjs` | Browser sign-in, OIDC discovery and fallback, refresh, tenant discovery, credential manager | `CredentialManager`, `browserSignIn`, `startDeviceLogin`, `AuthError` |
 | `store.mjs` | Data directory, atomic writes, lock file, worktree guard | `writeJsonAtomic`, `withLock`, `StoreError` |
-| `catalog.mjs` | Six models: ids, context, vision, ladders, maximum output, prices | `CATALOG`, `findModel`, `modelListPayload` |
+| `catalog.mjs` | The catalogue: ids, context, vision, ladders, maximum output, prices | `CATALOG`, `findModel`, `modelListPayload` |
 | `shape.mjs` | Allowlist, message whitelist, metadata block, turn identity, effort clamp | `shapeRequest`, `clampEffort`, `ShapeError` |
 | `translate.mjs` | SSE parser, typed-part translation, usage, non-stream assembly | `translateChunk`, `createSseParser` |
 | `log.mjs` | Structured logging and last-gate redaction | `createLogger`, `fingerprint` |
@@ -224,7 +224,7 @@ it has a durable copy of the replacement.
 
 ## Catalogue
 
-`catalog.mjs` holds the six ids, context windows, vision flags, effort ladders,
+`catalog.mjs` holds the model ids, context windows, vision flags, effort ladders,
 maximum output, and list prices. There is no discovery call. A model without a
 published output cap uses a defensive 32,000 tokens; the others use their cap.
 `GET /v1/models` exposes `context_length`, `max_context_length`,

@@ -45,7 +45,7 @@ evidence.
   a replacement for the shape.
 - Not a wrapper around the Vibe CLI. The device grant uses the same public OIDC
   client, so the CLI does not have to be installed.
-- Not a general Mistral client. The catalogue is the seat's six ids with the
+- Not a general Mistral client. The catalogue is the seat's ids with the
   seat's context windows, not the whole public model list.
 - Not a guarantee against vendor change. Seat billing is a measured property of
   the request shape at capture time. Mistral's notice makes third-party harness
@@ -595,7 +595,7 @@ shape to copy.
 | Dialects | OpenAI Chat Completions through OMP | Chat Completions, legacy completions, Responses, and Anthropic Messages |
 | Affinity | `x-affinity` per process; the session id travels in `prompt_cache_key` | `x-affinity` per conversation, from the session header, metadata, or a transcript hash |
 | Refresh ordering | Resolves the tenant before spending the single-use refresh token | Persists the rotated pair before tenant discovery |
-| Catalogue | Six models with prices and ladders | The same six, checked against the extension by a unit test |
+| Catalogue | The models, with prices and ladders | The same rows, checked against the extension by a unit test |
 | Process model | No child process, no local socket | One local Node process, loopback by default |
 
 The OMP extension is the better fit when the host can load it: no second

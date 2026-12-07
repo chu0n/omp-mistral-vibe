@@ -3,10 +3,10 @@
 ## What this project is
 
 `omp-mistral-vibe` registers a Mistral Vibe coding seat as a native Oh My Pi
-(OMP) provider under the id `mistral-vibe`. It publishes six models, sends the
-Vibe client identity on every turn, and stores its credential in OMP's own
-credential slot. The repository also contains `proxy/`, an optional standalone
-HTTP server for clients that cannot load an OMP extension, and
+(OMP) provider under the id `mistral-vibe`. It publishes the seat's models,
+sends the Vibe client identity on every turn, and stores its credential in
+OMP's own credential slot. The repository also contains `proxy/`, an optional
+standalone HTTP server for clients that cannot load an OMP extension, and
 `scripts/capture-proxy.ts`, the evidence tool used to inspect the wire.
 
 The project is unofficial and unaffiliated with Mistral AI or the OMP project.
@@ -53,7 +53,7 @@ a supported deployment.
 ## Development setup
 
 The repository is plain source. There is no build step and no runtime
-dependency. The supported toolchain is OMP `19.4.4`, Bun for the extension, its
+dependency. The supported toolchain is OMP, Bun for the extension, its
 tests, and the capture tool, and Node `20.10` or newer for the proxy.
 
 The authoritative setup instructions, environment matrix, platform notes,
@@ -105,10 +105,10 @@ below states the acceptance criteria.
 
 | Command | What it proves | Requirements |
 |---|---|---|
-| `bun test` | The Bun run: 178 tests across 7 files. It includes the extension suite and the proxy tests Bun discovers. | Bun; offline |
-| `npm run test:proxy` | The proxy suite on Node: 115 tests across 6 files. | Node `20.10` or newer; offline |
-| `omp plugin doctor` | The linked package parses and the host reports its health summary. The tested profile reports `5 ok, 0 warnings, 0 errors`, including a `plugin:omp-mistral-vibe` line; the total includes every installed plugin, so compare the error count. | OMP; offline |
-| `omp models mistral-vibe` | Six model rows with context, output cap, ladder, and vision flag. | A stored `mistral-vibe` credential |
+| `bun test` | The Bun run. It includes the extension suite and the proxy tests Bun discovers. | Bun; offline |
+| `npm run test:proxy` | The proxy suite on Node. | Node `20.10` or newer; offline |
+| `omp plugin doctor` | The linked package parses and the host reports its health summary. It reports no errors, including a `plugin:omp-mistral-vibe` line; the total includes every installed plugin, so compare the error count. | OMP; offline |
+| `omp models mistral-vibe` | Every catalogue model with context, output cap, ladder, and vision flag. | A stored `mistral-vibe` credential |
 | `/mistral-vibe doctor` | Live `GET /billing/budget` and `GET /models` probes, reported as status codes only. | A stored credential and network access |
 
 Two distinctions matter:

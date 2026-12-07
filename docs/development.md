@@ -22,7 +22,7 @@ unit test compares their catalogues.
 
 | Requirement | Detail |
 |---|---|
-| OMP | `19.4.4` is the tested release; `19.4.1` and `19.4.2` share the extension surface |
+| OMP | Tested release: `19.4.4`; `19.4.1` and `19.4.2` share the extension surface |
 | Bun | Runs the extension suite and the capture proxy; OMP loads the extension itself |
 | Node.js | `20.10` or newer for `proxy/`; the entry point refuses an older runtime |
 | Dependencies | None in either package; no build step |
@@ -111,10 +111,10 @@ directory described in [proxy/README.md](../proxy/README.md).
 
 | Check | Proves | Needs |
 |---|---|---|
-| `bun test` | The extension suite and every proxy test file: 178 tests across seven files (63 extension, 115 proxy) | Nothing; offline |
-| `cd proxy && node --test test/` | The proxy on the runtime it ships on: 115 tests in six files | Nothing; offline |
+| `bun test` | The extension suite and every proxy test file | Nothing; offline |
+| `cd proxy && node --test test/` | The proxy on the runtime it ships on | Nothing; offline |
 | `omp plugin doctor` | The linked package parses; manifest, version, and health | Nothing; offline |
-| `omp models mistral-vibe` | Six ids with context, cap, and ladder | A stored credential |
+| `omp models mistral-vibe` | Every catalogue id with context, cap, and ladder | A stored credential |
 | `/mistral-vibe doctor` | Live budget and model probes, status codes only | A signed-in credential |
 
 `bun test` discovers the proxy files, so a proxy edit fails at the root. The
@@ -145,8 +145,8 @@ to [evidence.md](evidence.md).
 
 Three edits: the extension `CATALOG`, `proxy/catalog.mjs`, and
 [models.md](models.md). Then amend the ledger row with its read date. Every
-record carries four rates and `cacheWrite` is zero for all six ids. A paid id
-must not end up with four zero rates, or OMP labels it free.
+record carries four rates and `cacheWrite` is zero for every catalogue id. A
+paid id must not end up with four zero rates, or OMP labels it free.
 
 ### Changing a reasoning ladder
 
@@ -319,7 +319,7 @@ client that talks to the proxy.
 
 | Route | Answer |
 |---|---|
-| `GET /v1/models` | A two-model catalogue: `mistral-large-4-0` and `zai-glm-5-3` |
+| `GET /v1/models` | A mock catalogue: `mistral-large-4-0` and `zai-glm-5-3` |
 | `GET /v1/models/<id>` | The first catalogue entry with that id |
 | Any path ending in `/chat/completions` | SSE. The first answer carries a `bash` tool call when the request has tools and no `tool` message yet; otherwise the text `captured-ok` |
 | Anything else | `404` with `{"detail":"not found"}` |

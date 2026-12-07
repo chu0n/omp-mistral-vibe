@@ -9,9 +9,10 @@ thinking text.
 
 This page orders the checks for those layers, lists the failures that recur, and
 describes how to capture evidence a maintainer can act on without seeing a
-credential. It documents the tested release: OMP 19.4.4, 178 passing checks under
-the Bun runner and 108 when the proxy suite runs alone, and `omp plugin doctor`
-reporting every check ok in the tested profile. Error messages are quoted from the code that emits
+credential. It documents the reference release, OMP 19.4.4, and the checks that
+prove it: `bun test`, the proxy suite under Node, and `omp plugin doctor`, which
+reports no errors. The counts from the last checked run are in
+[evidence.md](evidence.md). Error messages are quoted from the code that emits
 them.
 
 Three names recur. The provider is the OMP extension in `extensions/`, linked

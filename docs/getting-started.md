@@ -1,6 +1,6 @@
 # Getting started
 
-This guide installs the provider from a checkout, verifies that OMP loaded it, signs in with the official browser flow, a pasted Vibe API key, or the experimental device grant, runs a first turn, and confirms that the turn reached the Vibe seat. It ends with logout and uninstall.
+This guide installs the provider from npm or from a checkout, verifies that OMP loaded it, signs in with the official browser flow, a pasted Vibe API key, or the experimental device grant, runs a first turn, and confirms that the turn reached the Vibe seat. It ends with logout and uninstall.
 
 The provider registers one model provider, `mistral-vibe`, one login entry with three methods, and one command. It starts no child process, bundles no Python, and opens no local socket.
 
@@ -8,17 +8,23 @@ The provider registers one model provider, `mistral-vibe`, one login entry with 
 
 | Requirement | Detail | Check |
 |---|---|---|
-| OMP `19.4.4` | The tested release. `19.4.1` and `19.4.2` share the extension surface. Typed thinking parts require `18.14.0` or newer. | `omp --version` prints `omp/19.4.4` |
-| A local checkout | The plugin is linked from the working tree; it is not published to a registry. | `package.json` at the repository root |
+| OMP | The tested release is `19.4.4`; newer patch releases share the extension surface, listed in the [compatibility matrix](omp.md). Typed thinking parts require `18.14.0` or newer. | `omp --version` |
+| The plugin | Installed from npm with `omp plugin install omp-mistral-vibe`, or linked from a working tree with `omp plugin link .` | `omp plugin list` |
 | A Mistral account with a Vibe plan, or a Vibe API key | The browser flow mints a key tied to the plan; a pasted key must expose a Vibe budget. | The plan or key is available |
 | Bun | Runs the test suite and the capture proxy. OMP loads the TypeScript extension itself. | `bun --version` |
 | Network access to `https://api.mistral.ai`, the browser console origin (`https://console.mistral.ai` by default), and `https://auth.mistral.ai` | Chat, catalogue, meters, browser sign-in, and the optional device-grant fallback. | `doctor` answers after sign-in |
 
 There is no build step. `package.json` points OMP at `./extensions/index.ts`, and the imports resolve at load time.
 
-## Install from a checkout
+## Install
 
-Run the link from inside the checkout:
+From the registry:
+
+```sh
+omp plugin install omp-mistral-vibe
+```
+
+Working on the source instead, run the link from inside the checkout:
 
 ```sh
 cd <checkout>
@@ -36,7 +42,7 @@ omp plugin doctor
 
 | Check | Expected |
 |---|---|
-| `omp plugin list` | An entry named `omp-mistral-vibe@0.1.0` |
+| `omp plugin list` | An entry named `omp-mistral-vibe@<version>` |
 | `omp plugin doctor` | A `plugin:omp-mistral-vibe` line and a summary with zero errors |
 
 Start a new OMP session, or restart the running one, so the extension is loaded for `/login` and the model picker.
@@ -245,7 +251,7 @@ The status table shows both allowances:
 ```text
 Mistral Vibe · status
 ┌────────────┬─────────────────────────────────────────────────┐
-│ Provider   │ mistral-vibe · 6 models                         │
+│ Provider   │ mistral-vibe · <count> models                   │
 │ Endpoint   │ <base URL>                                      │
 │ Billing    │ Vibe plan · <percent>% used · <used> / <budget> │
 │ API budget │ <percent>% used · <budget> cap                  │

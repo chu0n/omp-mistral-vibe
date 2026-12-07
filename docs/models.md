@@ -1,10 +1,10 @@
 # Models, prices, and reasoning
 
-The provider publishes six models from the Vibe seat. The catalogue is static:
-every wire id, context window, output cap, price and reasoning ladder is
-maintained by hand, because the discovery hooks do not run for an extension
-provider in the tested OMP builds. The standalone proxy serves the same six
-models from its own copy of the table.
+The provider publishes the Vibe seat's models. The catalogue is static: every
+wire id, context window, output cap, price and reasoning ladder is maintained
+by hand, because the discovery hooks do not run for an extension provider in
+the tested OMP builds. The standalone proxy serves the same rows from its own
+copy of the table.
 
 Prices are USD per million tokens and are Mistral's list prices for the same
 tokens on the API. The seat bills as a subscription, so these numbers are not an
@@ -56,7 +56,7 @@ aliases — `mistral-large`, `mistral-large-4`, `mistral-large-latest`,
 | `CATALOG` | `extensions/lib/provider.ts` | one row per model: `id`, `name`, `contextWindow`, `vision`, `cost`, `reasoning`, optional `maxOutput` |
 | `MAX_TOKENS` | `extensions/lib/provider.ts` | the 32000 fallback for rows without `maxOutput` |
 | `modelConfig()` | `extensions/lib/provider.ts` | projects a row into the host's model shape: `vision` to `input`, `maxOutput ?? MAX_TOKENS` to `maxTokens`, cost, and the thinking ladder |
-| `CATALOG` | `proxy/catalog.mjs` | the same six rows for the standalone proxy, with prices in the proxy's own field names and the public aliases above |
+| `CATALOG` | `proxy/catalog.mjs` | the same rows for the standalone proxy, with prices in the proxy's own field names and the public aliases above |
 
 The two copies are maintained by hand. They are not independent in practice: the
 provider suite compares the proxy catalogue with the extension catalogue row by
@@ -408,7 +408,7 @@ uncertain:
 - The wire default for GLM 5.3, GLM 5.3 Flash, GLM 5.3 Flash (Vibe free), Medium
   3.5 and DeepSeek is not published, so the effect of omitting `reasoning_effort`
   is unknown for those ids.
-- The three ids without a published output cap carry a defensive 32000-token
+- The ids without a published output cap carry a defensive 32000-token
   value, not a measured ceiling.
 - `compat.mistralReasoningContentParts` is undocumented and could change without
   a release note; a missing flag shows up as absent thinking text, not as an

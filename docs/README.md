@@ -45,7 +45,7 @@ New to the project? Read the [project README](../README.md) first, then getting-
 | Page | Read it when |
 |---|---|
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | You are preparing a change: workflow, checks, evidence discipline, and change procedures. |
-| [development.md](development.md) | You need local setup, the two test suites, the repository layout, or the release checks. |
+| [development.md](development.md) | You need local setup, the test suites, the repository layout, or the release checks. |
 
 ## Which page for which task
 
@@ -69,7 +69,7 @@ New to the project? Read the [project README](../README.md) first, then getting-
 
 - Links are relative. Commands run from the repository root unless a heading says otherwise.
 - No document carries a credential value, tenant id, account email, or absolute local path. Placeholders are angle-bracketed: `<repository-url>`, `<id token>`, `<org id>`, `<session id>`.
-- A statement that can change with a release names the version it was checked against. The tested OMP release is `19.4.4`.
+- A statement that can change with a release names the version it was checked against. The tested releases are listed once, in the [compatibility matrix](omp.md#compatibility-matrix).
 - Each fact has one home. A page that needs a fact states it briefly and links to the owner rather than restating the detail.
 - Claims are sourced from the code, a live capture, or vendor documentation. An unsettled question is recorded in [evidence.md](evidence.md) rather than softened in a guide.
 
