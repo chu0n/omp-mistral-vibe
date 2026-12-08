@@ -511,6 +511,8 @@ recorded above.
 | Existing API-key credential | Modifier is skipped, so the free row remains unknown until an OAuth-shaped re-login | Host source and the stored credential type |
 | Live opt-in with bootstrap | `MISTRAL_VIBE_LIVE_MODELS=1` plus loopback failure returned the six reviewed rows; free row `free`; sentinel absent | Isolated profile; `MISTRAL_VIBE_BASE=http://127.0.0.1:1/v1` |
 | Offline suite after the projection | 324 Bun pass, 840 assertions; 173 proxy pass | `bun test`; `npm run test:proxy` |
+| Live paid seat turn | `native-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/deepseek-v4-1-flash-1017 --no-session` |
+| Live free seat turn | `free-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/zai-glm-5-3-flash-vibe-free --no-session` |
 
 The isolated test profile imported a synthetic OAuth credential through the
 supported `omp auth import` path; no real token, network call, or inference was
