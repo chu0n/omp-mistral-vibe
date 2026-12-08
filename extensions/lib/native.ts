@@ -8,6 +8,15 @@ import { shapeRequestBody } from "./request.js";
 export function createPlanStream(nativeStream: typeof streamOpenAICompletions): NonNullable<ProviderHooks["stream"]> {
   return (model, context, options) => {
     const tenant = options.apiKey ? tenantForAccess(options.apiKey) : undefined;
+    // The row's own ladder: discovery for another credential must not change
+    // an in-flight request's effort clamp.
+    const compat = (model as { compatConfig?: { reasoningDisableMode?: string } }).compatConfig;
+    const reasoning = model.thinking
+      ? [
+          ...(compat?.reasoningDisableMode === "none-effort" ? ["none"] : []),
+          ...model.thinking.efforts,
+        ]
+      : undefined;
     const headers = { ...model.headers, ...options.headers };
     for (const name of Object.keys(headers)) {
       if (["x-external-organization-id", "x-external-workspace-id"].includes(name.toLowerCase())) delete headers[name];
@@ -18,7 +27,12 @@ export function createPlanStream(nativeStream: typeof streamOpenAICompletions): 
       headers,
       onPayload: async (payload, requestModel, signal) => {
         const replaced = await options.onPayload?.(payload, requestModel, signal);
-        return shapeRequestBody(replaced === undefined ? payload : replaced, options.sessionId ?? planSessionId());
+        return shapeRequestBody(
+          replaced === undefined ? payload : replaced,
+          options.sessionId ?? planSessionId(),
+          undefined,
+          reasoning,
+        );
       },
     });
   };

@@ -1,9 +1,9 @@
 /**
  * The six seat models, mirrored from `extensions/lib/provider.ts`.
  *
- * There is no discovery: the ids, context windows, vision flags, reasoning
- * ladders and list prices are the values the extension ships, which were read
- * from the account's seat catalogue and the vendor model cards.
+ * These reviewed rows are enrichment and the failure policy, not live
+ * membership: the server's roster replaces them with the live catalogue when a
+ * fetch succeeds. Prices and output caps have no vendor-catalogue field.
  */
 
 export const CATALOG_CREATED = 1_700_000_000;
@@ -84,21 +84,29 @@ const MODEL_ALIASES = new Map([
   ['deepseek-v4.1-flash', 'deepseek-v4-1-flash-1017'],
 ]);
 
+/**
+ * The output cap a request may send. A reviewed row without a vendor ceiling
+ * keeps the CLI's defensive 32k policy; a live row with no reviewed price has
+ * no cap to assert, so the field is omitted rather than invented.
+ */
 export function effectiveMaxOutput(model) {
-  return model?.maxOutput ?? DEFAULT_MAX_OUTPUT;
+  if (!model) return undefined;
+  if (model.maxOutput !== undefined) return model.maxOutput;
+  return model.pricingStatus === 'unknown' ? undefined : DEFAULT_MAX_OUTPUT;
 }
 
-export function findModel(id) {
+export function findModel(id, models = CATALOG) {
   if (typeof id !== 'string') return undefined;
   let needle = id.trim().toLowerCase();
   if (needle === '') return undefined;
   const slash = needle.lastIndexOf('/');
   if (slash > 0 && slash < needle.length - 1) needle = needle.slice(slash + 1);
   needle = MODEL_ALIASES.get(needle) ?? needle;
-  return CATALOG.find((model) => model.id.toLowerCase() === needle);
+  return models.find((model) => model.id.toLowerCase() === needle);
 }
 
 export function modelEntry(model) {
+  const maxOutput = effectiveMaxOutput(model);
   return {
     id: model.id,
     object: 'model',
@@ -107,14 +115,15 @@ export function modelEntry(model) {
     type: 'chat',
     context_length: model.contextWindow,
     max_context_length: model.contextWindow,
-    max_output_tokens: effectiveMaxOutput(model),
+    ...(maxOutput !== undefined ? { max_output_tokens: maxOutput } : {}),
     capabilities: {
       completion_chat: true,
       function_calling: true,
       vision: model.vision,
     },
     reasoning_effort: [...model.reasoning],
-    pricing: { ...model.pricing, unit: 'usd_per_million_tokens' },
+    pricing: model.pricing ? { ...model.pricing, unit: 'usd_per_million_tokens' } : null,
+    pricing_status: model.pricingStatus,
   };
 }
 
@@ -122,14 +131,15 @@ export function modelPayload(model) {
   return modelEntry(model);
 }
 
-export function modelListPayload() {
-  return { object: 'list', data: CATALOG.map(modelEntry) };
+export function modelListPayload(models = CATALOG) {
+  return { object: 'list', data: models.map(modelEntry) };
 }
 
 const ANTHROPIC_CREATED_AT = new Date(CATALOG_CREATED * 1000).toISOString();
 
 /** An Anthropic ModelInfo object; capabilities are omitted as unknown. */
 export function anthropicModelPayload(model) {
+  const maxOutput = effectiveMaxOutput(model);
   return {
     type: 'model',
     id: model.id,
@@ -140,13 +150,13 @@ export function anthropicModelPayload(model) {
     lifecycle: 'active',
     line: null,
     max_input_tokens: model.contextWindow,
-    max_tokens: effectiveMaxOutput(model),
+    ...(maxOutput !== undefined ? { max_tokens: maxOutput } : {}),
     retires_at: null,
   };
 }
 
-export function anthropicModelListPayload() {
-  const data = CATALOG.map(anthropicModelPayload);
+export function anthropicModelListPayload(models = CATALOG) {
+  const data = models.map(anthropicModelPayload);
   return {
     data,
     has_more: false,

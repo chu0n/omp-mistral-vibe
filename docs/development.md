@@ -180,6 +180,23 @@ accepts it. A documented ladder is the source; an undocumented one stays open
 until a live call accepts every level. Extend the clamp tests and
 [models.md](models.md).
 
+### Verifying a catalogue change and the host patch
+
+`bun test` covers the parser boundaries, empty-versus-failure, cache
+corruption, and discovery scope. A host change needs a real run: build a host
+carrying
+[`host-patches/omp-19.4.8-dynamic-catalogue.patch`](../host-patches/omp-19.4.8-dynamic-catalogue.patch)
+(instructions in [omp.md](omp.md#reproducing-the-patched-host)) and drive
+`models -e <probe> mistral-vibe --json` from an isolated profile with a
+disposable `HOME`. Check, in order: a novel id with no reviewed row is present
+with `unknown` pricing and `null` limits; a malformed body falls back to the
+last good roster; `{models:[]}` lists nothing; a later failure keeps that empty
+last-good; a smaller roster retires the omitted ids; and a second credential
+never sees the first one's cached roster. The exact dated run is in
+[evidence.md](evidence.md#dynamic-catalogue-joined-acceptance-2026-12-08).
+Unpatched hosts must withhold the novel id instead. Do not commit a generated
+host build, native addon, or probe artifact.
+
 ### Adding a command verb
 
 The handler and the unknown-argument reply both live in `extensions/index.ts`.

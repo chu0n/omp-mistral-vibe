@@ -1,18 +1,30 @@
  
 import { afterEach, beforeEach, expect, test, mock } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   archOf,
   createPlanProvider,
-  PLAN_MODEL_COUNT,
   PLAN_PROVIDER_ID,
   terminalOf,
-  thinkingFor,
   vibeMetadata,
 } from "../extensions/lib/provider.js";
+import {
+  REVIEWED_CATALOG,
+  REVIEWED_MODEL_COUNT,
+  catalogueFromLive,
+  catalogueStatus,
+  fetchLiveCatalogue,
+  parseCataloguePayload,
+  resetCatalogueState,
+  reviewedCatalogue,
+  hostSupportsPerModelPricing,
+  hostSupportsScopedDiscoveryCache,
+  setHostPricingSupport,
+  thinkingFor,
+} from "../extensions/lib/catalog.js";
 import { browserSignIn, resolveConsoleOrigin } from "../extensions/lib/browser-signin.js";
 import { shapeRequestBody } from "../extensions/lib/request.js";
 import { expiryOf, oidcEndpoints, startDeviceLogin } from "../extensions/lib/device-auth.js";
@@ -22,6 +34,7 @@ import {
   LOGIN_TEXT,
   loginPlan,
   planBaseUrl,
+  rememberCredentialTenant,
   planHeaders,
   readQuota,
   refreshPlan,
@@ -79,6 +92,8 @@ beforeEach(() => {
   process.env.MISTRAL_VIBE_TENANT = join(cacheDir, "tenant.json");
   process.env.MISTRAL_VIBE_QUOTA = join(cacheDir, "quota.json");
   process.env.MISTRAL_VIBE_UI = join(cacheDir, "ui.json");
+  process.env.MISTRAL_VIBE_CATALOG = join(cacheDir, "catalog.json");
+  resetCatalogueState();
 });
 
 afterEach(() => {
@@ -1122,7 +1137,7 @@ test("the command reports the cached seat meters", async () => {
 
   expect(text).toStartWith(logoText());
   expect(text).toContain("Mistral Vibe · status");
-  expect(text).toContain("mistral-vibe · 6 models");
+  expect(text).toContain("mistral-vibe · 0 models · discovery not run");
   expect(text).toContain("Vibe plan · 9.05% used · $13.58 / $150.00");
   expect(text).toContain("100.00% used · $15.00 cap");
   expect(text).toContain("2027/01/01");
@@ -1710,11 +1725,14 @@ test("strict privacy drops the machine fingerprint only", () => {
 });
 
 test("pricing is the real list price, and only the free tier is zero", () => {
-  expect(PLAN_MODEL_COUNT).toBe(6);
+  expect(REVIEWED_MODEL_COUNT).toBe(6);
   const provider = createPlanProvider();
-  const byId = new Map(provider.models.map((model) => [model.id, model]));
+  const models = reviewedCatalogue().models;
+  const byId = new Map(models.map((model) => [model.id, model]));
   expect(provider.oauth.name).toBe("Mistral Vibe");
   expect(provider.oauth.getApiKey({ access: "key", refresh: "", expires: 1 })).toBe("key");
+  expect(provider.models).toEqual([]);
+  expect(typeof provider.fetchDynamicModels).toBe("function");
   expect(byId.get("mistral-large-4-0")?.cost).toEqual({
     input: 0.7,
     output: 2.1,
@@ -1733,7 +1751,7 @@ test("pricing is the real list price, and only the free tier is zero", () => {
     xhigh: "high",
     max: "high",
   });
-  for (const model of provider.models) {
+  for (const model of models) {
     if (model.id !== "zai-glm-5-3-flash-vibe-free") {
       expect(model.cost.input).toBeGreaterThan(0);
       expect(model.cost.output).toBeGreaterThan(0);
@@ -1747,8 +1765,8 @@ test("pricing is the real list price, and only the free tier is zero", () => {
   }
 });
 
-test("the proxy catalogue mirrors the extension catalogue", () => {
-  const models = createPlanProvider().models;
+test("the proxy catalogue mirrors the reviewed enrichment", () => {
+  const models = reviewedCatalogue().models;
   expect(PROXY_CATALOG).toHaveLength(models.length);
   for (const proxy of PROXY_CATALOG) {
     const extension = models.find((model) => model.id === proxy.id)!;
@@ -1767,6 +1785,459 @@ test("the proxy catalogue mirrors the extension catalogue", () => {
       cache_write: extension.cost.cacheWrite,
     });
   }
+});
+
+const liveEntry = (over: Record<string, unknown> = {}) => ({
+  id: "mistral-large-4-0",
+  label: "Mistral Large 4",
+  max_context_length: 1_048_576,
+  parameters: { reasoning: ["low", "medium", "high"] },
+  capabilities: { function_calling: true, vision: true },
+  ...over,
+});
+
+function catalogueResponse(payload: unknown, status = 200): typeof fetch {
+  return (async () =>
+    new Response(JSON.stringify(payload), {
+      status,
+      headers: { "content-type": "application/json" },
+    })) as unknown as typeof fetch;
+}
+
+test("a live catalogue payload is parsed at the boundary", () => {
+  expect(parseCataloguePayload({ models: [] })).toEqual([]);
+  expect(parseCataloguePayload({})).toBeNull();
+  expect(parseCataloguePayload({ models: {} })).toBeNull();
+  expect(parseCataloguePayload([])).toBeNull();
+  expect(parseCataloguePayload(null)).toBeNull();
+
+  const parsed = parseCataloguePayload({
+    models: [
+      liveEntry(),
+      liveEntry({ id: "no-tools", capabilities: { function_calling: false } }),
+      liveEntry({ id: "other-host", provider: "acme" }),
+      liveEntry({ id: "locked", requires: { kind: "higher_plan" } }),
+      liveEntry({ id: "next-model", label: "Next", max_context_length: null, parameters: {} }),
+    ],
+  });
+  expect(parsed?.map((entry) => entry.id)).toEqual(["mistral-large-4-0", "next-model"]);
+  expect(parsed?.[1]).toEqual({
+    id: "next-model",
+    name: "Next",
+    contextWindow: undefined,
+    vision: true,
+    reasoning: undefined,
+  });
+});
+
+test("a malformed live entry fails the roster, an ineligible one does not", () => {
+  expect(parseCataloguePayload({ models: [null] })).toBeNull();
+  expect(parseCataloguePayload({ models: [{ id: "bad id", label: "Bad" }] })).toBeNull();
+  expect(parseCataloguePayload({ models: [liveEntry({ label: "" })] })).toBeNull();
+  expect(parseCataloguePayload({ models: [liveEntry({ max_context_length: "huge" })] })).toBeNull();
+  expect(parseCataloguePayload({ models: [liveEntry({ capabilities: "yes" })] })).toBeNull();
+  expect(parseCataloguePayload({ models: [liveEntry({ capabilities: null })] })).toEqual([]);
+  expect(
+    parseCataloguePayload({
+      models: [liveEntry({ capabilities: { function_calling: false } })],
+    }),
+  ).toEqual([]);
+  expect(parseCataloguePayload({ models: [] })).toEqual([]);
+});
+
+test("a capable host keeps an unpriced id with an unknown window", () => {
+  setHostPricingSupport(true);
+  const snapshot = catalogueFromLive([{ id: "brand-new-model", name: "Brand New", vision: false }]);
+  expect(snapshot.withheld).toEqual([]);
+  expect(snapshot.models[0]).toMatchObject({
+    id: "brand-new-model",
+    contextWindow: null,
+    maxTokens: null,
+    pricingStatus: "unknown",
+  });
+  // A null window reaches request shaping without inventing a default.
+  expect(
+    shapeRequestBody(
+      { metadata: { client_name: "vibe_client" }, messages: [{ role: "user" }], model: "brand-new-model" },
+      "session",
+    ),
+  ).toBeDefined();
+  setHostPricingSupport(false);
+});
+
+test("live membership is the roster, not the reviewed table", () => {
+  const reviewed = catalogueFromLive([
+    { id: "mistral-large-4-0", name: "Large", contextWindow: 500_000, vision: false, reasoning: ["low", "max"] },
+    { id: "brand-new-model", name: "Brand New", contextWindow: 200_000, vision: true },
+    { id: "no-window", name: "No Window", vision: false },
+  ]);
+  expect(reviewed.ids).toEqual(["mistral-large-4-0"]);
+  expect(reviewed.withheld).toEqual(["brand-new-model", "no-window"]);
+
+  const large = reviewed.models[0]!;
+  expect(large.cost).toEqual({ input: 0.7, output: 2.1, cacheRead: 0.07, cacheWrite: 0 });
+  expect(large.contextWindow).toBe(500_000);
+  expect(large.input).toEqual(["text"]);
+  expect(large.thinking?.efforts).toEqual(["low", "max"]);
+  expect(thinkingFor("mistral-large-4-0", "medium")).toBe("medium");
+  expect(
+    shapeRequestBody(
+      { metadata: { client_name: "vibe_client" }, messages: [{ role: "user" }], model: "mistral-large-4-0" },
+      "session",
+      "medium",
+      ["low", "max"],
+    ),
+  ).toMatchObject({ reasoning_effort: "low" });
+
+  expect(catalogueFromLive([]).models).toEqual([]);
+});
+
+test("per-model pricing survives only on a host that preserves it", () => {
+  const free = reviewedCatalogue().models.find((model) => model.id === "zai-glm-5-3-flash-vibe-free");
+  expect(free?.pricingStatus).toBe("free");
+  expect(reviewedCatalogue().models.find((model) => model.id === "mistral-large-4-0")?.pricingStatus)
+    .toBeUndefined();
+
+  const live: Array<{ id: string; name: string; contextWindow: number; vision: boolean }> = [
+    { id: "brand-new-model", name: "Brand New", contextWindow: 200_000, vision: false },
+  ];
+  setHostPricingSupport(false);
+  expect(catalogueFromLive(live).withheld).toEqual(["brand-new-model"]);
+
+  setHostPricingSupport(true);
+  const unpriced = catalogueFromLive(live);
+  expect(unpriced.withheld).toEqual([]);
+  expect(unpriced.models[0]).toMatchObject({
+    id: "brand-new-model",
+    cost: { input: 0, output: 0 },
+    maxTokens: null,
+    pricingStatus: "unknown",
+    reasoning: false,
+  });
+  setHostPricingSupport(false);
+});
+
+test("concurrent discovery ladders stay with their own rows", async () => {
+  const pending: Array<(response: Response) => void> = [];
+  const fetchImpl = (() =>
+    new Promise<Response>((resolve) => {
+      pending.push(resolve);
+    })) as unknown as typeof fetch;
+  const response = (reasoning: string[]) =>
+    new Response(JSON.stringify({ models: [liveEntry({ parameters: { reasoning } })] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+
+  const a = fetchLiveCatalogue("key-ladder-a", {}, fetchImpl);
+  const b = fetchLiveCatalogue("key-ladder-b", {}, fetchImpl);
+  pending[1]!(response(["high"]));
+  await b;
+  pending[0]!(response(["low"]));
+  const first = await a;
+
+  expect(first[0]?.thinking?.efforts).toEqual(["low"]);
+  expect((await b)[0]?.thinking?.efforts).toEqual(["high"]);
+  // The reviewed fallback is untouched by either discovery.
+  expect(thinkingFor("mistral-large-4-0", "medium")).toBe("medium");
+  expect(
+    shapeRequestBody(
+      { metadata: { client_name: "vibe_client" }, messages: [{ role: "user" }], model: "mistral-large-4-0" },
+      "session",
+      "medium",
+      ["low"],
+    ),
+  ).toMatchObject({ reasoning_effort: "low" });
+});
+
+test("a body read aborted mid-stream publishes nothing", async () => {
+  resetCatalogueState();
+  const controller = new AbortController();
+  const stream = new ReadableStream({
+    start(streamController) {
+      streamController.enqueue(new TextEncoder().encode('{"models":['));
+    },
+    pull(streamController) {
+      controller.abort();
+      streamController.error(new DOMException("Aborted", "AbortError"));
+    },
+  });
+  await expect(
+    fetchLiveCatalogue("key-body-abort", {}, async () => new Response(stream), controller.signal),
+  ).rejects.toThrow();
+  expect(catalogueStatus().outcome).toBe("unavailable");
+});
+
+test("an oversized body is cut off before it is buffered whole", async () => {
+  resetCatalogueState();
+  const chunk = new Uint8Array(1_000_000).fill(0x20);
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(chunk);
+      controller.enqueue(chunk);
+      controller.enqueue(chunk);
+      controller.close();
+    },
+  });
+  const rows = await fetchLiveCatalogue("key-oversize", {}, async () => new Response(stream));
+  expect(rows.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(catalogueStatus().detail).toBe("oversized response");
+});
+
+test("a reply is cached under the scope captured before the request", async () => {
+  let release!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  const request = fetchLiveCatalogue("key-scope", {}, (() => pending) as unknown as typeof fetch);
+  rememberCredentialTenant("key-scope", { organizationId: "org-captured", workspaceId: "ws-captured" });
+  release(
+    new Response(JSON.stringify({ models: [liveEntry()] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }),
+  );
+  await request;
+
+  // A different workspace for the same access token gets no cached roster.
+  rememberCredentialTenant("key-scope", { organizationId: "org-other", workspaceId: "ws-other" });
+  const fallback = await fetchLiveCatalogue("key-scope", {}, catalogueResponse({ error: "down" }, 500));
+  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+});
+
+test("a cancelled discovery rejects without a fallback roster", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await expect(
+    fetchLiveCatalogue("key-a", {}, catalogueResponse({ models: [] }), controller.signal),
+  ).rejects.toThrow();
+});
+
+test("per-row pricing needs the explicit host capability, not the scope callback", () => {
+  setHostPricingSupport(false);
+  const plain = createPlanProvider();
+  const scope = plain.dynamicModelsCacheScope;
+  expect(typeof scope).toBe("function");
+  if (typeof scope !== "function") return;
+  expect(scope("key-a")).toMatch(/^[0-9a-f]{64}$/);
+  expect(scope("key-a")).not.toBe(scope("key-b"));
+  expect(scope(undefined)).toBeUndefined();
+
+  const unknown = [{ id: "brand-new-model", name: "Brand New", contextWindow: 200_000, vision: false }];
+  expect(catalogueFromLive(unknown).withheld).toEqual(["brand-new-model"]);
+
+  createPlanProvider(undefined, { perModelPricing: true });
+  expect(catalogueFromLive(unknown).withheld).toEqual([]);
+  expect(catalogueFromLive(unknown).models[0]?.pricingStatus).toBe("unknown");
+  setHostPricingSupport(false);
+});
+
+test("the provider hook forwards the host abort signal", async () => {
+  const provider = createPlanProvider();
+  const controller = new AbortController();
+  globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+    })) as unknown as typeof fetch;
+  const pending = provider.fetchDynamicModels!("key-a", {
+    apiKey: "key-a",
+    baseUrl: "https://api.mistral.ai/v1",
+    signal: controller.signal,
+  });
+  controller.abort();
+  await expect(pending).rejects.toThrow();
+});
+
+test("a late discovery cannot publish status over a newer one", async () => {
+  resetCatalogueState();
+  const pending: Array<(response: Response) => void> = [];
+  const fetchImpl = (() =>
+    new Promise<Response>((resolve) => {
+      pending.push(resolve);
+    })) as unknown as typeof fetch;
+  const live = () =>
+    new Response(JSON.stringify({ models: [liveEntry()] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+
+  const a = fetchLiveCatalogue("status-key-a", {}, fetchImpl);
+  const b = fetchLiveCatalogue("status-key-b", {}, fetchImpl);
+  pending[1]!(live());
+  await b;
+  expect(catalogueStatus().outcome).toBe("live");
+  expect(catalogueStatus().detail).toBeUndefined();
+  pending[0]!(new Response(JSON.stringify({ error: "down" }), { status: 500 }));
+  await a;
+  expect(catalogueStatus().outcome).toBe("live");
+  expect(catalogueStatus().detail).toBeUndefined();
+});
+
+test("a stored roster entry is revalidated at the boundary", async () => {
+  await fetchLiveCatalogue("key-tamper", {}, catalogueResponse({ models: [liveEntry()] }));
+  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json."))!;
+  const path = join(cacheDir, file);
+  const stored = JSON.parse(readFileSync(path, "utf8")) as { entries: Array<Record<string, unknown>> };
+  stored.entries[0]!.id = "bad id";
+  writeFileSync(path, JSON.stringify(stored));
+
+  const fallback = await fetchLiveCatalogue("key-tamper", {}, catalogueResponse({ error: "down" }, 500));
+  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+});
+
+test("a legitimately empty stored roster stays empty", async () => {
+  await fetchLiveCatalogue("key-empty-cache", {}, catalogueResponse({ models: [] }));
+  const fallback = await fetchLiveCatalogue("key-empty-cache", {}, catalogueResponse({ error: "down" }, 500));
+  expect(fallback).toEqual([]);
+  expect(catalogueStatus()).toMatchObject({ outcome: "fallback-live", detail: "HTTP 500" });
+});
+
+test("a partial host capability names the missing feature", async () => {
+  setHostPricingSupport(false);
+  createPlanProvider(undefined, { perModelPricing: true, scopedDiscoveryCache: false });
+  expect(hostSupportsPerModelPricing()).toBe(true);
+  expect(hostSupportsScopedDiscoveryCache()).toBe(false);
+
+  await fetchLiveCatalogue("key-partial", {}, catalogueResponse({ models: [liveEntry()] }));
+  const registered: Record<string, { handler: (args: string, ctx: unknown) => Promise<string> }> = {};
+  const plugin = await loadPlugin();
+  plugin({
+    registerProvider: () => {},
+    capabilities: {
+      modelCatalog: { perModelPricingStatus: true, unknownCaps: true, scopedDiscoveryCache: false },
+    },
+    on: () => {},
+    registerCommand: (name: string, def: { handler: (a: string, c: unknown) => Promise<string> }) => {
+      registered[name] = def;
+    },
+  } as never);
+  const status = await registered["mistral-vibe"].handler("status", {
+    hasUI: false,
+    ui: {},
+    models: { list: () => [{ provider: PLAN_PROVIDER_ID, id: "mistral-large-4-0" }] },
+  });
+  expect(status).toContain("host cache not credential-scoped");
+
+  createPlanProvider(undefined, { perModelPricing: true, scopedDiscoveryCache: true });
+  expect(hostSupportsScopedDiscoveryCache()).toBe(true);
+  setHostPricingSupport(false);
+});
+
+test("the cache scope follows endpoint and workspace", () => {
+  const base = process.env.MISTRAL_VIBE_BASE;
+  try {
+    process.env.MISTRAL_VIBE_BASE = "http://127.0.0.1:1/v1";
+    const first = createPlanProvider().dynamicModelsCacheScope as (key: string) => string;
+    const endpointA = first("scope-key");
+    process.env.MISTRAL_VIBE_BASE = "http://127.0.0.1:2/v1";
+    const endpointB = first("scope-key");
+    expect(endpointA).not.toBe(endpointB);
+
+    rememberCredentialTenant("scope-key", { organizationId: "org-a", workspaceId: "ws-a" });
+    const workspaceA = first("scope-key");
+    rememberCredentialTenant("scope-key", { organizationId: "org-b", workspaceId: "ws-b" });
+    expect(first("scope-key")).not.toBe(workspaceA);
+  } finally {
+    if (base === undefined) delete process.env.MISTRAL_VIBE_BASE;
+    else process.env.MISTRAL_VIBE_BASE = base;
+  }
+});
+
+test("a live fetch reports success, empty, and failure distinctly", async () => {
+  const url = "https://api.mistral.ai/v1/model-catalog?surface=vibe-code";
+  const seen: Array<{ url: string; authorization?: string }> = [];
+  const ok = (async (input: string | URL | Request, init?: RequestInit) => {
+    seen.push({ url: String(input), authorization: new Headers(init?.headers).get("authorization") ?? undefined });
+    return new Response(JSON.stringify({ models: [liveEntry()] }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const rows = await fetchLiveCatalogue("key-a", {}, ok);
+  expect(rows.map((row) => row.id)).toEqual(["mistral-large-4-0"]);
+  expect(seen[0]).toEqual({ url, authorization: "Bearer key-a" });
+  expect(catalogueStatus().outcome).toBe("live");
+
+  const empty = await fetchLiveCatalogue("key-a", {}, catalogueResponse({ models: [] }));
+  expect(empty).toEqual([]);
+  expect(catalogueStatus().outcome).toBe("empty");
+
+  const missing = await fetchLiveCatalogue(undefined, {}, catalogueResponse({ models: [] }));
+  expect(missing).toEqual([]);
+  expect(catalogueStatus().outcome).toBe("missing-credential");
+
+  const rejected = await fetchLiveCatalogue("key-a", {}, catalogueResponse({ detail: "no" }, 401));
+  expect(rejected).toEqual([]);
+  expect(catalogueStatus().outcome).toBe("auth-rejected");
+});
+
+test("a failed refresh keeps this credential's last live roster", async () => {
+  const live = catalogueResponse({ models: [liveEntry()] });
+  await fetchLiveCatalogue("key-a", {}, live);
+  expect(catalogueStatus().outcome).toBe("live");
+
+  const fallback = await fetchLiveCatalogue("key-a", {}, catalogueResponse({ error: "boom" }, 500));
+  expect(fallback.map((row) => row.id)).toEqual(["mistral-large-4-0"]);
+  expect(catalogueStatus()).toMatchObject({ outcome: "fallback-live", detail: "HTTP 500" });
+
+  // Another credential never inherits the first credential's roster.
+  const switched = await fetchLiveCatalogue("key-b", {}, catalogueResponse({ error: "boom" }, 500));
+  expect(switched.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+
+  const malformed = await fetchLiveCatalogue("key-b", {}, catalogueResponse({ nope: true }));
+  expect(malformed.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(catalogueStatus().detail).toBe("not a catalogue");
+});
+
+test("catalogue requests carry only the selected credential's tenant", async () => {
+  rememberCredentialTenant("key-tenant", { organizationId: "org-a", workspaceId: "ws-a" });
+  const seen: Array<Record<string, string>> = [];
+  const capture = (async (_input: string | URL | Request, init?: RequestInit) => {
+    seen.push(Object.fromEntries(new Headers(init?.headers)));
+    return new Response(JSON.stringify({ models: [] }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  await fetchLiveCatalogue("key-tenant", {}, capture);
+  await fetchLiveCatalogue("key-plain", {}, capture);
+  expect(seen[0]).toMatchObject({
+    authorization: "Bearer key-tenant",
+    "x-external-organization-id": "org-a",
+    "x-external-workspace-id": "ws-a",
+  });
+  expect(seen[1]).not.toHaveProperty("x-external-organization-id");
+  expect(seen[1]).not.toHaveProperty("x-external-workspace-id");
+});
+
+test("status reports active membership, not the enrichment length", async () => {
+  await fetchLiveCatalogue("key-a", {}, catalogueResponse({ models: [liveEntry()] }));
+  const registered: Record<string, { handler: (args: string, ctx: unknown) => Promise<string> }> = {};
+  const plugin = await loadPlugin();
+  plugin({
+    registerProvider: () => {},
+    on: () => {},
+    registerCommand: (name: string, def: { handler: (a: string, c: unknown) => Promise<string> }) => {
+      registered[name] = def;
+    },
+  } as never);
+
+  const live = await registered["mistral-vibe"].handler("status", {
+    hasUI: false,
+    ui: {},
+    models: { list: () => [{ provider: PLAN_PROVIDER_ID, id: "mistral-large-4-0" }] },
+  });
+  expect(live).toContain("1 models · live");
+
+  resetCatalogueState();
+  await fetchLiveCatalogue("key-uncached", {}, catalogueResponse({ error: "boom" }, 503));
+  const fallback = await registered["mistral-vibe"].handler("status", {
+    hasUI: false,
+    ui: {},
+    models: { list: () => REVIEWED_CATALOG.map((row) => ({ provider: PLAN_PROVIDER_ID, id: row.id })) },
+  });
+  expect(fallback).toContain("6 models · reviewed fallback");
+  expect(fallback).toContain("host cache not credential-scoped");
+  expect(fallback).toContain("HTTP 503");
+  expect(fallback).not.toContain("6 models · live");
 });
 
 test("the risk gate is its own prompt, then the method menu, browser first", async () => {

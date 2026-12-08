@@ -6,11 +6,16 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  PLAN_MODEL_COUNT,
   PLAN_PROVIDER_ID,
   createPlanProvider,
   planSessionId,
 } from "./lib/provider.js";
+import {
+  catalogueStatus,
+  hostSupportsPerModelPricing,
+  hostSupportsScopedDiscoveryCache,
+  type CatalogueStatus,
+} from "./lib/catalog.js";
 import {
   planBaseUrl,
   planHeaders,
@@ -52,7 +57,10 @@ interface CommandContext {
   modelRegistry?: {
     authStorage?: { usage: { reports: (options: { provider: string }) => Promise<UsageReport[] | null> } };
     getApiKeyForProvider?: (provider: string) => Promise<string | undefined>;
+    refreshRuntimeProviders?: (strategy: "online" | "offline" | "online-if-uncached") => Promise<void>;
+    getProviderDiscoveryState?: (provider: string) => { status?: string; stale?: boolean } | undefined;
   };
+  models?: { list?: () => Array<{ provider?: string; id?: string }> };
   sessionManager?: { getSessionId?: () => string };
   getContextUsage?: () => ContextUsageLike | undefined;
   model?: { contextWindow?: number };
@@ -67,10 +75,28 @@ interface StatusContext {
 
 /** One model provider and one login entry, no child process. */
 export default function (pi: ExtensionAPI): void {
-  pi.registerProvider(PLAN_PROVIDER_ID, createPlanProvider(streamOpenAICompletions));
+  const host = pi as unknown as {
+    capabilities?: {
+      modelCatalog?: {
+        perModelPricingStatus?: boolean;
+        unknownCaps?: boolean;
+        scopedDiscoveryCache?: boolean;
+      };
+    };
+  };
+  // Explicit host declaration only. The cache-scope callback is identity, not
+  // proof of pricing, null-cap, or cache-namespace support.
+  const catalog = host.capabilities?.modelCatalog;
+  const perModelPricing = catalog?.perModelPricingStatus === true && catalog?.unknownCaps === true;
+  const scopedDiscoveryCache = catalog?.scopedDiscoveryCache === true;
+  pi.registerProvider(
+    PLAN_PROVIDER_ID,
+    createPlanProvider(streamOpenAICompletions, { perModelPricing, scopedDiscoveryCache }),
+  );
 
   let displayCredentialId: number | undefined;
   let displayRevision = 0;
+  let discoveryRefresh: Promise<void> | undefined;
   let displayContext: StatusContext | undefined;
   const liveQuota = async (ctx: CommandContext) => {
     const revision = ++displayRevision;
@@ -90,7 +116,13 @@ export default function (pi: ExtensionAPI): void {
     if (quota) paintStatus(ctx, quota);
   };
   pi.on("session_start", async (_event, ctx) => {
-    if (ctx.hasUI) await paint(ctx as unknown as CommandContext);
+    const host = ctx as unknown as CommandContext;
+    // The host's discovery cache is keyed by provider only. Fetch online once
+    // per session so a different account never inherits the previous roster.
+    discoveryRefresh = Promise.resolve(host.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID))
+      .then((key) => (key ? host.modelRegistry?.refreshRuntimeProviders?.("online") : undefined))
+      .catch(() => {});
+    if (ctx.hasUI) await paint(host);
   });
   pi.on("turn_end", async (_event, ctx) => {
     if (ctx.hasUI) await paint(ctx as unknown as CommandContext);
@@ -144,8 +176,9 @@ export default function (pi: ExtensionAPI): void {
       const verb = args.trim();
       const reply = (text: string) => withLogo(text);
       if (verb === "" || verb === "status") {
+        await withDeadline(Promise.resolve(discoveryRefresh), 2_000, undefined);
         const quota = await liveQuota(ctx);
-        const text = reply(statusText(quota, sessionOf(ctx)));
+        const text = reply(statusText(quota, sessionOf(ctx), ctx));
         if (ctx.hasUI) {
           ctx.ui.notify?.(text);
           if (quota) paintStatus(ctx, quota);
@@ -507,7 +540,36 @@ function sessionOf(ctx: CommandContext): string {
   }
 }
 
-function statusText(quota: PlanQuota | undefined, session: string): string {
+/** Actual active membership and its source; never the enrichment length alone. */
+function membershipText(ctx: CommandContext): string {
+  const catalogue: CatalogueStatus = catalogueStatus();
+  const active = ctx.models?.list?.().filter((model) => model.provider === PLAN_PROVIDER_ID);
+  const count = active ? active.length : catalogue.ids.length;
+  const hostStatus = ctx.modelRegistry?.getProviderDiscoveryState?.(PLAN_PROVIDER_ID)?.status;
+  const source: Record<CatalogueStatus["outcome"], string> = {
+    live: "live",
+    empty: "live, empty",
+    "fallback-live": "cached live roster",
+    "fallback-reviewed": "reviewed fallback",
+    "auth-rejected": "catalogue auth rejected",
+    "missing-credential": "no credential",
+    unavailable: "discovery not run",
+  };
+  let label = source[catalogue.outcome];
+  if (catalogue.outcome === "unavailable" && hostStatus === "cached") label = "cached live roster";
+  if (catalogue.outcome === "unavailable" && hostStatus === "unavailable") label = "unavailable";
+  if (catalogue.outcome === "live" && hostStatus === "cached") label = "live, cached";
+  const notes = [
+    catalogue.withheld.length > 0 ? `${catalogue.withheld.length} live ids withheld` : "",
+    !hostSupportsPerModelPricing() ? "host lacks per-model pricing" : "",
+    !hostSupportsScopedDiscoveryCache() ? "host cache not credential-scoped" : "",
+    catalogue.detail ? catalogue.detail : "",
+  ].filter(Boolean);
+  const suffix = notes.length > 0 ? ` · ${notes.join(" · ")}` : "";
+  return `${count} models · ${label}${suffix}`;
+}
+
+function statusText(quota: PlanQuota | undefined, session: string, ctx: CommandContext): string {
   const privacy =
     privacyMode() === "strict" ? "strict (no machine fields)" : "CLI parity (os, arch, terminal)";
   const format = quota ? quotaFormatter(quota) : undefined;
@@ -521,7 +583,7 @@ function statusText(quota: PlanQuota | undefined, session: string): string {
       : `${quota.apiUsedPercent.toFixed(2)}% used${quota.apiBudget ? ` · ${format!.format(quota.apiBudget)} cap` : ""}`;
   const reset = quota?.resetAt ? quota.resetAt.slice(0, 10).replaceAll("-", "/") : "unknown";
   return table([
-    ["Provider", `${PLAN_PROVIDER_ID} · ${PLAN_MODEL_COUNT} models`],
+    ["Provider", `${PLAN_PROVIDER_ID} · ${membershipText(ctx)}`],
     ["Endpoint", planBaseUrl()],
     ["Subscription", planTag(quota) || "unknown"],
     ["Billing", billing],

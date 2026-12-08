@@ -269,11 +269,12 @@ export function shapeRequest({
   const { message_id, call_type } = turnFieldsFor(messages, sessionId);
   const dropped = Object.keys(request).filter((key) => !HANDLED_KEYS.has(key));
 
+  const maxOutput = resolveMaxTokens(request, model);
   const body = {
     model: model.id,
     messages,
     temperature: typeof request.temperature === 'number' && Number.isFinite(request.temperature) ? request.temperature : 1,
-    max_tokens: resolveMaxTokens(request, model),
+    ...(maxOutput !== undefined ? { max_tokens: maxOutput } : {}),
     stream: true,
     stream_options: { include_usage: true },
   };

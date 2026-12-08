@@ -12,6 +12,7 @@
 import process from 'node:process';
 import { CATALOG, MODEL_IDS } from './catalog.mjs';
 import { AuthError, CredentialManager } from './auth.mjs';
+import { createRoster } from './roster.mjs';
 import { ConfigError, VERSION, helpText, parseArgv, resolveConfig } from './config.mjs';
 import { createLogger } from './log.mjs';
 import { createProxyServer } from './server.mjs';
@@ -133,7 +134,17 @@ async function runServe(config) {
     }
   }
 
-  const server = createProxyServer({ config: effective, logger, credentials });
+  const roster = createRoster({
+    upstream: effective.upstream,
+    dataDir: effective.dataDir,
+    logger,
+    loadCredential: () => credentials.ensure(),
+  });
+  await roster.prime();
+  const catalog = roster.status();
+  console.log(`catalog ${catalog.outcome} | ${catalog.models} models${catalog.unpriced.length > 0 ? ` | ${catalog.unpriced.length} unpriced` : ''}${catalog.withheld.length > 0 ? ` | ${catalog.withheld.length} withheld` : ''}`);
+
+  const server = createProxyServer({ config: effective, logger, credentials, roster });
 
   server.on('error', (error) => {
     if (error?.code === 'EADDRINUSE') {
@@ -278,7 +289,8 @@ async function runModels(config) {
   for (const row of rows) {
     console.log(`${row.id.padEnd(width)}  ${String(row.context).padStart(8)}  vision=${row.vision}  reasoning=${row.reasoning}`);
   }
-  console.log(`\n${MODEL_IDS.length} models. Point a client at http://127.0.0.1:${config.port}/v1`);
+  console.log(`\n${MODEL_IDS.length} reviewed models (offline policy data, not live membership).`);
+  console.log(`The running proxy lists the live catalogue. Point a client at http://127.0.0.1:${config.port}/v1`);
 }
 
 async function main() {

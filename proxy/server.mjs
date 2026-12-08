@@ -10,7 +10,8 @@ import http from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { VERSION } from './config.mjs';
-import { MODEL_IDS, anthropicModelListPayload, anthropicModelPayload, findModel, modelListPayload, modelPayload } from './catalog.mjs';
+import { anthropicModelListPayload, anthropicModelPayload, modelListPayload, modelPayload } from './catalog.mjs';
+import { createReviewedRoster } from './roster.mjs';
 import { ShapeError, conversationKeyFor, shapeRequest, uuidFromHash } from './shape.mjs';
 import { createCompletionAccumulator, createSseParser, formatSse, translateChunk, usageChunk } from './translate.mjs';
 import { AuthError } from './auth.mjs';
@@ -438,17 +439,32 @@ async function readJsonBody(req, res, ctx, corsHeaders, writeError = sendError) 
  * Returns null when an error response has already been written.
  */
 async function openChat({ payload, req, res, ctx, corsHeaders, requestId, writeError = sendError }) {
-  const { config, logger, credentials, fetchImpl } = ctx;
+  const { config, logger, credentials, fetchImpl, roster } = ctx;
 
   if (typeof payload.model !== 'string' || payload.model.trim() === '') {
     writeError(res, 400, { message: 'model is required.', type: 'invalid_request_error', code: 'invalid_request', param: 'model' }, corsHeaders);
     return null;
   }
-  const model = findModel(payload.model);
+  let credential;
+  try {
+    credential = await credentials.ensure();
+  } catch (error) {
+    if (req.aborted || res.destroyed) {
+      logger?.info?.('chat.client_closed', { req: requestId });
+      return null;
+    }
+    if (sendCredentialFailure(res, error, corsHeaders, writeError)) return null;
+    throw error;
+  }
+  // Resolve the roster for the same credential this turn will use, never a
+  // second read that an account switch could redirect.
+  await roster.ensureFresh(credential).catch(() => {});
+  const model = roster.findModel(payload.model);
   if (!model) {
     const requested = payload.model.trim().slice(0, 64);
+    const available = roster.list().map((entry) => entry.id).join(', ');
     writeError(res, 404, {
-      message: `Model '${requested}' is not available. Available: ${MODEL_IDS.join(', ')}.`,
+      message: `Model '${requested}' is not available. Available: ${available}.`,
       type: 'invalid_request_error',
       code: 'model_not_found',
       param: 'model',
@@ -483,18 +499,6 @@ async function openChat({ payload, req, res, ctx, corsHeaders, requestId, writeE
     if (!res.writableEnded) controller.abort(withCode(new Error('The client closed the connection.'), 'client_closed'));
   };
   res.on('close', onClose);
-
-  let credential;
-  try {
-    credential = await credentials.ensure();
-  } catch (error) {
-    if (controller.signal.aborted || req.aborted || res.destroyed) {
-      logger?.info?.('chat.client_closed', { req: requestId });
-      return null;
-    }
-    if (sendCredentialFailure(res, error, corsHeaders, writeError)) return null;
-    throw error;
-  }
 
   if (controller.signal.aborted || req.aborted || res.destroyed) {
     logger?.info?.('chat.client_closed', { req: requestId });
@@ -898,10 +902,11 @@ async function handleCompletions(req, res, ctx) {
 }
 
 async function handleAnthropicCountTokens(req, res, ctx) {
-  const { corsHeaders } = ctx;
+  const { corsHeaders, roster } = ctx;
   const payload = await readJsonBody(req, res, ctx, corsHeaders, sendAnthropicError);
   if (!payload) return;
-  const model = findModel(payload.model);
+  await roster.ensureFresh().catch(() => {});
+  const model = roster.findModel(payload.model);
   if (!model) {
     sendAnthropicError(res, 404, {
       message: `Model '${String(payload.model ?? '').slice(0, 64)}' is not available.`,
@@ -1030,7 +1035,9 @@ async function handleRequest(req, res, ctx) {
         methodNotAllowed(res, ['GET', 'HEAD'], corsHeaders);
         return;
       }
-      sendJson(res, 200, anthropicRequest ? anthropicModelListPayload() : modelListPayload(), corsHeaders);
+      await ctx.roster.ensureFresh().catch(() => {});
+      const models = ctx.roster.list();
+      sendJson(res, 200, anthropicRequest ? anthropicModelListPayload(models) : modelListPayload(models), corsHeaders);
       return;
     }
 
@@ -1046,7 +1053,8 @@ async function handleRequest(req, res, ctx) {
         sendError(res, 400, { message: 'Malformed model id.', type: 'invalid_request_error', code: 'invalid_request', param: 'model' }, corsHeaders);
         return;
       }
-      const model = findModel(id);
+      await ctx.roster.ensureFresh().catch(() => {});
+      const model = ctx.roster.findModel(id);
       if (!model) {
         sendError(res, 404, { message: `Model '${id.slice(0, 64)}' is not available.`, type: 'invalid_request_error', code: 'model_not_found', param: 'model' }, corsHeaders);
         return;
@@ -1129,10 +1137,10 @@ async function handleRequest(req, res, ctx) {
   }
 }
 
-export function createProxyServer({ config, logger, credentials, fetchImpl = fetch }) {
+export function createProxyServer({ config, logger, credentials, fetchImpl = fetch, roster = createReviewedRoster() }) {
   const state = { boundPort: config.port };
   const server = http.createServer((req, res) => {
-    handleRequest(req, res, { config, logger, credentials, fetchImpl, state }).catch((error) => {
+    handleRequest(req, res, { config, logger, credentials, fetchImpl, roster, state }).catch((error) => {
       logger?.error?.('request.failed', { code: error?.code ?? 'internal_error' });
       if (!res.headersSent) {
         sendError(res, 500, { message: 'Internal proxy error.', type: 'api_error', code: 'internal_error' });

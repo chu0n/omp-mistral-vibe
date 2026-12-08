@@ -241,3 +241,30 @@ test('message objects are whitelisted to the fields the API accepts', () => {
   assert.deepEqual(Object.keys(roundTrip[1]).sort(), ['content', 'role', 'tool_calls']);
   assert.deepEqual(Object.keys(roundTrip[2]).sort(), ['content', 'role', 'tool_call_id']);
 });
+
+test('an unpriced live model sends no invented output cap', () => {
+  const unknown = {
+    id: 'new-model',
+    name: 'New Model',
+    contextWindow: 200_000,
+    vision: false,
+    maxOutput: undefined,
+    reasoning: [],
+    pricing: null,
+    pricingStatus: 'unknown',
+  };
+  assert.equal(effectiveMaxOutput(unknown), undefined);
+  const shaped = shapeRequest({
+    request: { messages: [{ role: 'user', content: 'hi' }] },
+    model: unknown,
+    sessionId: 'session',
+    shape: 'vibe',
+    version: '3.2.1',
+  });
+  assert.equal(Object.hasOwn(shaped.body, 'max_tokens'), false);
+  assert.equal(Object.hasOwn(shaped.body, 'reasoning_effort'), false);
+  const entry = modelEntry(unknown);
+  assert.equal(Object.hasOwn(entry, 'max_output_tokens'), false);
+  assert.equal(entry.pricing, null);
+  assert.equal(entry.pricing_status, 'unknown');
+});

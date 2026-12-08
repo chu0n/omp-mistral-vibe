@@ -6,6 +6,7 @@ import type { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-c
 import type { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import { createPlanStream } from "../extensions/lib/native.js";
 import { createPlanProvider, PLAN_PROVIDER_ID } from "../extensions/lib/provider.js";
+import { reviewedCatalogue } from "../extensions/lib/catalog.js";
 import { readQuota, rememberCredentialTenant, tenantForAccess } from "../extensions/lib/plan.js";
 import { shapeRequestBody } from "../extensions/lib/request.js";
 import { planUsageProvider, usageCredentialKey } from "../extensions/lib/usage.js";
@@ -46,7 +47,7 @@ test("request effort wins over session effort and shaping leaves native cache po
 
 test("only reviewed none-capable models opt into native none-effort disable mode", () => {
   const provider = createPlanProvider();
-  for (const model of provider.models) {
+  for (const model of reviewedCatalogue().models) {
     expect(model.compat?.supportsPromptCacheKey).toBe(true);
     expect(model.compat?.reasoningDisableMode).toBe(
       ["mistral-medium-latest", "deepseek-v4-1-flash-1017"].includes(model.id) ? "none-effort" : undefined,
@@ -54,7 +55,7 @@ test("only reviewed none-capable models opt into native none-effort disable mode
   }
   expect(shapeRequestBody({ ...body("none"), model: "mistral-medium-latest" }, "s"))
     .toHaveProperty("reasoning_effort", "none");
-  for (const model of provider.models) {
+  for (const model of reviewedCatalogue().models) {
     expect(model.contextWindow).toBe(
       ["mistral-medium-latest", "zai-glm-5-3-flash-vibe-free"].includes(model.id) ? 262_144 : 1_048_576,
     );
@@ -73,7 +74,7 @@ test("native wrapper delegates once, composes onPayload, and keeps each selected
   };
   const stream = createPlanStream(native);
   const model = {
-    ...provider.models[0], provider: PLAN_PROVIDER_ID, api: "openai-completions", baseUrl: "http://127.0.0.1/v1",
+    ...reviewedCatalogue().models[0]!, provider: PLAN_PROVIDER_ID, api: "openai-completions", baseUrl: "http://127.0.0.1/v1",
     headers: { ...provider.headers, "X-External-Organization-Id": "wrong", "x-external-workspace-id": "wrong" },
   } as Parameters<typeof native>[0];
   const context = { messages: [] };

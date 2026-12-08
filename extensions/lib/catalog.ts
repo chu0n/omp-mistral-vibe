@@ -1,0 +1,671 @@
+/**
+ * The live Vibe model catalogue, with the reviewed table as enrichment.
+ *
+ * Vibe's `/model-catalog?surface=vibe-code` response is the membership: an id
+ * it omits is gone, and a successful empty response means an empty picker.
+ * The reviewed rows here carry what the vendor schema does not — prices and
+ * output caps — and are the explicit fallback when no live roster exists yet.
+ *
+ * A live id with no reviewed price is withheld, never registered at zero. The
+ * host cannot label an extension row's price unknown (`pricingStatus` is
+ * catalogue-only), so zero rates would render as a free model.
+ */
+
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { boundedSignal } from "./http.js";
+import {
+  cachedTenantForAccess,
+  planBaseUrl,
+  planHeaders,
+  scopedCacheFile,
+} from "./plan.js";
+
+export interface ReviewedModel {
+  id: string;
+  name: string;
+  contextWindow: number;
+  vision: boolean;
+  cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  reasoning: string[];
+  maxOutput?: number;
+}
+
+export interface PlanModelConfig {
+  id: string;
+  name: string;
+  input: ("text" | "image")[];
+  cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  /** `null` means the live catalogue supplied no window. */
+  contextWindow: number | null;
+  /** `null` means unknown; the host must not substitute a default cap. */
+  maxTokens?: number | null;
+  /** Explicit price state for a row whose rates alone would lie. */
+  pricingStatus?: "free" | "included" | "variable" | "unknown";
+  reasoning: boolean;
+  /** OMP 19.4.1 reads this projection for the picker. */
+  thinking?: { mode: "effort"; efforts: string[]; effortMap: Record<string, string> };
+  compat?: {
+    extraBody?: Record<string, unknown>;
+    supportsStore?: boolean;
+    supportsReasoningEffort?: boolean;
+    thinkingFormat?: "openai";
+    supportsPromptCacheKey?: boolean;
+    reasoningDisableMode?: "none-effort";
+    maxTokensField?: "max_tokens";
+    mistralReasoningContentParts?: boolean;
+    reasoningEffortMap?: Record<string, string>;
+  };
+}
+
+/** One entry of the vendor's live catalogue, after boundary validation. */
+export interface LiveCatalogueEntry {
+  id: string;
+  name: string;
+  contextWindow?: number;
+  vision: boolean;
+  reasoning?: string[];
+}
+
+export interface CatalogueSnapshot {
+  models: PlanModelConfig[];
+  ids: string[];
+  /** Live ids not registered because their price is not reviewed. */
+  withheld: string[];
+}
+
+export type CatalogueOutcome =
+  | "live"
+  | "empty"
+  | "fallback-live"
+  | "fallback-reviewed"
+  | "auth-rejected"
+  | "missing-credential"
+  | "unavailable";
+
+export interface CatalogueStatus {
+  outcome: CatalogueOutcome;
+  at: number;
+  ids: string[];
+  withheld: string[];
+  detail?: string;
+  /** When a fallback roster was last fetched successfully. */
+  rosterAt?: number;
+}
+
+/**
+ * The reviewed rows: wire ids and display names, context windows and vision
+ * flags from the seat catalogue, reasoning levels from the vendor cards, and
+ * list prices from the vendor price list. Only the free tier is zero.
+ */
+export const REVIEWED_CATALOG: readonly ReviewedModel[] = [
+  {
+    id: "mistral-large-4-0",
+    name: "Mistral Large 4",
+    contextWindow: 1_048_576,
+    vision: true,
+    cost: { input: 0.7, output: 2.1, cacheRead: 0.07, cacheWrite: 0 },
+    reasoning: ["low", "medium", "high"],
+  },
+  {
+    id: "mistral-medium-latest",
+    name: "Mistral Medium 3.5 (deprecated)",
+    contextWindow: 262_144,
+    vision: true,
+    cost: { input: 1.5, output: 7.5, cacheRead: 0.15, cacheWrite: 0 },
+    reasoning: ["none", "high"],
+  },
+  {
+    id: "zai-glm-5-3",
+    name: "GLM 5.3 (Mistral Hosted)",
+    contextWindow: 1_048_576,
+    vision: false,
+    cost: { input: 1.4, output: 4.4, cacheRead: 0.14, cacheWrite: 0 },
+    reasoning: ["low", "high", "max"],
+    maxOutput: 128_000,
+  },
+  {
+    id: "zai-glm-5-3-flash",
+    name: "GLM 5.3 Flash",
+    contextWindow: 1_048_576,
+    vision: true,
+    cost: { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0 },
+    reasoning: ["low", "high", "max"],
+    maxOutput: 128_000,
+  },
+  {
+    id: "zai-glm-5-3-flash-vibe-free",
+    name: "GLM 5.3 Flash (Vibe free)",
+    contextWindow: 262_144,
+    vision: true,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    reasoning: ["low", "high", "max"],
+  },
+  {
+    id: "deepseek-v4-1-flash-1017",
+    name: "DeepSeek V4.1 Flash",
+    contextWindow: 1_048_576,
+    vision: true,
+    cost: { input: 0.3, output: 1.2, cacheRead: 0.007, cacheWrite: 0 },
+    reasoning: ["none", "low", "high", "max"],
+    maxOutput: 128_000,
+  },
+];
+
+/** Enrichment length, not live membership; status reads the host's list. */
+export const REVIEWED_MODEL_COUNT = REVIEWED_CATALOG.length;
+
+const REVIEWED = new Map(REVIEWED_CATALOG.map((entry) => [entry.id, entry]));
+
+/**
+ * Whether the host preserves a per-row `pricingStatus` and an explicit null
+ * output cap. Without it, an unpriced live id would render as free, so it is
+ * withheld with a diagnostic instead.
+ */
+let perModelPricing = false;
+let scopedDiscoveryCache = false;
+
+export function setHostPricingSupport(supported: boolean): void {
+  perModelPricing = supported;
+}
+
+export function hostSupportsPerModelPricing(): boolean {
+  return perModelPricing;
+}
+
+export function setHostScopedDiscoverySupport(supported: boolean): void {
+  scopedDiscoveryCache = supported;
+}
+
+export function hostSupportsScopedDiscoveryCache(): boolean {
+  return scopedDiscoveryCache;
+}
+
+/** The CLI's default output request; a reviewed policy, not a backend cap. */
+const DEFAULT_MAX_OUTPUT = 32_000;
+const MAX_RESPONSE_BYTES = 2_000_000;
+const MAX_ID_LENGTH = 128;
+const MAX_LABEL_LENGTH = 200;
+const MAX_CONTEXT = 100_000_000;
+const MAX_REASONING_VALUES = 32;
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*$/;
+
+/** OMP's ladder, lowest compute first; Mistral's `none` is the lowest. */
+const LEVEL_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+function clampEffort(reasoning: readonly string[], level: string): string | undefined {
+  if (level === "off") return reasoning.includes("none") ? "none" : undefined;
+  if (reasoning.includes(level)) return level;
+  const rankOf = (value: string) => LEVEL_ORDER.indexOf(value as (typeof LEVEL_ORDER)[number]);
+  const wanted = rankOf(level);
+  let best: string | undefined;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const candidate of reasoning) {
+    const distance = Math.abs(rankOf(candidate) - wanted);
+    const tie = distance === bestDistance && best !== undefined && rankOf(candidate) > rankOf(best);
+    if (distance < bestDistance || tie) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/** Clamp one level against an explicit ladder; no process-wide state. */
+export function effortForLadder(reasoning: readonly string[] | undefined, level: string): string | undefined {
+  return reasoning ? clampEffort(reasoning, level) : undefined;
+}
+
+/**
+ * The reviewed fallback clamp. A live request passes its own row's ladder to
+ * `shapeRequestBody`, so concurrent credentials never alter each other.
+ */
+export function thinkingFor(modelId: string, level: string): string | undefined {
+  return effortForLadder(REVIEWED.get(modelId)?.reasoning, level);
+}
+
+/** OMP resolves a level through this map before it reaches the wire. */
+function effortMapOf(reasoning: readonly string[]): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
+    const value = clampEffort(reasoning, level);
+    if (value) map[level] = value;
+  }
+  return map;
+}
+
+/** Project reviewed metadata plus live facts into the host's model shape. */
+export function modelConfig(
+  entry: ReviewedModel,
+  live?: LiveCatalogueEntry,
+  extraBody: Record<string, unknown> = {},
+): PlanModelConfig {
+  const reasoning = live?.reasoning ?? entry.reasoning;
+  const vision = live?.vision ?? entry.vision;
+  const { input, output, cacheRead, cacheWrite } = entry.cost;
+  const free = input === 0 && output === 0 && cacheRead === 0 && cacheWrite === 0;
+  return {
+    id: entry.id,
+    name: entry.name,
+    input: vision ? ["text", "image"] : ["text"],
+    cost: entry.cost,
+    contextWindow: live?.contextWindow ?? entry.contextWindow,
+    maxTokens: entry.maxOutput ?? DEFAULT_MAX_OUTPUT,
+    ...(free ? { pricingStatus: "free" as const } : {}),
+    reasoning: true,
+    // OMP 19.x reads this projection; `thinkingLevelMap` exists only in pi.
+    thinking: {
+      mode: "effort",
+      efforts: reasoning.filter((level) => level !== "none"),
+      effortMap: effortMapOf(reasoning),
+    },
+    compat: {
+      // The API rejects OpenAI's `store` field; OMP adds it for unknown hosts.
+      supportsStore: false,
+      // Mistral's Chat Completions field is OpenAI's reasoning_effort; a
+      // `thinking` field is rejected with 422 extra_forbidden.
+      thinkingFormat: "openai",
+      supportsReasoningEffort: true,
+      maxTokensField: "max_tokens",
+      supportsPromptCacheKey: true,
+      ...(reasoning.includes("none") ? { reasoningDisableMode: "none-effort" as const } : {}),
+      // Mistral streams thinking as typed content parts, not reasoning_content.
+      mistralReasoningContentParts: true,
+      // The CLI sets this whenever tools ride along; the API ignores it otherwise.
+      extraBody: { metadata: extraBody, parallel_tool_calls: true },
+    },
+  };
+}
+
+/** A validated numeric context window, or undefined when the catalogue is silent. */
+function contextWindowOf(value: unknown): number | undefined {
+  return Number.isInteger(value) && (value as number) > 0 && (value as number) <= MAX_CONTEXT
+    ? (value as number)
+    : undefined;
+}
+
+/** Validated wire reasoning values; empty or malformed becomes "client decides". */
+function reasoningOf(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const levels: string[] = [];
+  for (const raw of value.slice(0, MAX_REASONING_VALUES)) {
+    if (typeof raw !== "string") continue;
+    const level = raw.trim().toLowerCase();
+    if (level === "" || level.length > 32 || levels.includes(level)) continue;
+    if (!/^[a-z][a-z0-9_-]*$/.test(level)) continue;
+    levels.push(level);
+  }
+  return levels.length > 0 ? levels : undefined;
+}
+
+/** Apply Vibe's own runnability rules, then validate the fields OMP consumes. */
+type EntryClassification =
+  | { kind: "entry"; entry: LiveCatalogueEntry }
+  | { kind: "ineligible" }
+  | { kind: "malformed" };
+
+function classifyLiveEntry(raw: unknown): EntryClassification {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { kind: "malformed" };
+  const entry = raw as Record<string, unknown>;
+  const id = typeof entry.id === "string" ? entry.id.trim() : "";
+  const label = typeof entry.label === "string" ? entry.label.trim() : "";
+  if (id === "" || id.length > MAX_ID_LENGTH || !ID_PATTERN.test(id)) return { kind: "malformed" };
+  if (label === "" || label.length > MAX_LABEL_LENGTH) return { kind: "malformed" };
+  if (entry.capabilities !== undefined && entry.capabilities !== null) {
+    if (typeof entry.capabilities !== "object" || Array.isArray(entry.capabilities)) {
+      return { kind: "malformed" };
+    }
+  }
+  const contextWindow =
+    entry.max_context_length === undefined || entry.max_context_length === null
+      ? undefined
+      : contextWindowOf(entry.max_context_length);
+  if (entry.max_context_length !== undefined && entry.max_context_length !== null && contextWindow === undefined) {
+    return { kind: "malformed" };
+  }
+
+  const capabilities =
+    typeof entry.capabilities === "object" && entry.capabilities !== null
+      ? (entry.capabilities as Record<string, unknown>)
+      : {};
+  // Valid but not runnable here: no tool calls, another provider's model, or
+  // a plan lock this client cannot upsell.
+  if (capabilities.function_calling !== true) return { kind: "ineligible" };
+  if (entry.provider !== undefined && entry.provider !== null && entry.provider !== "mistral") {
+    return { kind: "ineligible" };
+  }
+  if (entry.requires !== undefined && entry.requires !== null) return { kind: "ineligible" };
+
+  const parameters =
+    typeof entry.parameters === "object" && entry.parameters !== null
+      ? (entry.parameters as Record<string, unknown>)
+      : {};
+  return {
+    kind: "entry",
+    entry: {
+      id,
+      name: label,
+      contextWindow,
+      vision: capabilities.vision === true,
+      reasoning: reasoningOf(parameters.reasoning),
+    },
+  };
+}
+
+/**
+ * Parse a `/model-catalog` body. `null` means the payload is not a catalogue
+ * (a failure); an empty array is a successful empty catalogue.
+ */
+export function parseCataloguePayload(payload: unknown): LiveCatalogueEntry[] | null {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return null;
+  const rawModels = (payload as Record<string, unknown>).models;
+  if (!Array.isArray(rawModels)) return null;
+  const entries: LiveCatalogueEntry[] = [];
+  for (const raw of rawModels) {
+    const result = classifyLiveEntry(raw);
+    // A malformed entry means the payload is not trustworthy. A valid but
+    // unrunnable entry is merely ineligible and leaves a successful roster.
+    if (result.kind === "malformed") return null;
+    if (result.kind === "entry") entries.push(result.entry);
+  }
+  return entries;
+}
+
+/** A live id with no reviewed price: vendor facts, explicit unknown pricing. */
+function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string, unknown>): PlanModelConfig {
+  const reasoning = entry.reasoning;
+  return {
+    id: entry.id,
+    name: entry.name,
+    input: entry.vision ? ["text", "image"] : ["text"],
+    // Zero rates plus explicit unknown is the only host representation of a
+    // missing rate card; a non-zero rate would still resolve to fixed.
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: entry.contextWindow ?? null,
+    maxTokens: null,
+    pricingStatus: "unknown",
+    reasoning: reasoning !== undefined,
+    ...(reasoning
+      ? {
+          thinking: {
+            mode: "effort" as const,
+            efforts: reasoning.filter((level) => level !== "none"),
+            effortMap: effortMapOf(reasoning),
+          },
+        }
+      : {}),
+    compat: {
+      supportsStore: false,
+      thinkingFormat: "openai",
+      supportsReasoningEffort: reasoning !== undefined,
+      maxTokensField: "max_tokens",
+      supportsPromptCacheKey: true,
+      ...(reasoning?.includes("none") ? { reasoningDisableMode: "none-effort" as const } : {}),
+      mistralReasoningContentParts: true,
+      extraBody: { metadata: extraBody, parallel_tool_calls: true },
+    },
+  };
+}
+
+/**
+ * Successful membership is the live roster. A reviewed id keeps its reviewed
+ * price and display name. An unreviewed id is registered with explicit
+ * unknown pricing only when the host preserves that state and the vendor
+ * supplied a context window; otherwise it is withheld with a diagnostic.
+ */
+export function catalogueFromLive(
+  entries: readonly LiveCatalogueEntry[],
+  extraBody: Record<string, unknown> = {},
+): CatalogueSnapshot {
+  const models: PlanModelConfig[] = [];
+  const withheld: string[] = [];
+  for (const entry of entries) {
+    const reviewed = REVIEWED.get(entry.id);
+    if (reviewed) {
+      models.push(modelConfig(reviewed, entry, extraBody));
+      continue;
+    }
+    if (!perModelPricing) {
+      withheld.push(entry.id);
+      continue;
+    }
+    models.push(unpricedModelConfig(entry, extraBody));
+  }
+  return { models, ids: models.map((model) => model.id), withheld };
+}
+
+/** Reviewed rows for the cold-start failure policy; never the union. */
+function reviewedSnapshot(extraBody: Record<string, unknown>): CatalogueSnapshot {
+  const models = REVIEWED_CATALOG.map((entry) => modelConfig(entry, undefined, extraBody));
+  return { models, ids: models.map((model) => model.id), withheld: [] };
+}
+
+/** The reviewed enrichment projected as host rows; the documented fallback. */
+export function reviewedCatalogue(extraBody: Record<string, unknown> = {}): CatalogueSnapshot {
+  return reviewedSnapshot(extraBody);
+}
+
+/** Stored rosters carry model facts only; the credential is a filename digest. */
+interface StoredRoster {
+  at: number;
+  entries: LiveCatalogueEntry[];
+  withheld: string[];
+}
+
+function readRoster(path: string): StoredRoster | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<StoredRoster>;
+    if (!Number.isFinite(parsed.at) || !Array.isArray(parsed.entries)) return undefined;
+    const entries: LiveCatalogueEntry[] = [];
+    for (const raw of parsed.entries) {
+      // Stored rows are already normalized: one invalid row means the snapshot
+      // is corrupt, not that it should silently shrink the roster.
+      if (typeof raw !== "object" || raw === null) return undefined;
+      const entry = raw as Partial<LiveCatalogueEntry>;
+      if (typeof entry.id !== "string" || typeof entry.name !== "string") return undefined;
+      if (entry.id.length > MAX_ID_LENGTH || !ID_PATTERN.test(entry.id)) return undefined;
+      if (entry.name === "" || entry.name.length > MAX_LABEL_LENGTH) return undefined;
+      if (
+        entry.contextWindow !== undefined &&
+        entry.contextWindow !== null &&
+        contextWindowOf(entry.contextWindow) === undefined
+      ) {
+        return undefined;
+      }
+      const contextWindow = entry.contextWindow === null ? undefined : contextWindowOf(entry.contextWindow);
+      const reasoning = reasoningOf(entry.reasoning);
+      entries.push({
+        id: entry.id,
+        name: entry.name,
+        contextWindow,
+        vision: entry.vision === true,
+        reasoning,
+      });
+    }
+    if (!Array.isArray(parsed.withheld)) return undefined;
+    if (!parsed.withheld.every((id): id is string => typeof id === "string")) return undefined;
+    return { at: parsed.at as number, entries, withheld: parsed.withheld };
+  } catch {
+    return undefined;
+  }
+}
+
+function writeRoster(path: string, entries: readonly LiveCatalogueEntry[], withheld: readonly string[]): void {
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    const stored: StoredRoster = { at: Date.now(), entries: [...entries], withheld: [...withheld] };
+    writeFileSync(path, JSON.stringify(stored), { mode: 0o600 });
+  } catch {
+    // A live roster is valid even when the convenience cache is unwritable.
+  }
+}
+
+let lastStatus: CatalogueStatus = { outcome: "unavailable", at: 0, ids: [], withheld: [] };
+/** Only the newest discovery attempt may publish status; older replies still return. */
+let statusGeneration = 0;
+
+/** The last discovery attempt, for `/mistral-vibe status`; no credentials. */
+export function catalogueStatus(): CatalogueStatus {
+  return lastStatus;
+}
+
+/** Tests and diagnostics only; never printed with a credential value. */
+export function resetCatalogueState(): void {
+  ++statusGeneration;
+  lastStatus = { outcome: "unavailable", at: 0, ids: [], withheld: [] };
+}
+
+function setStatus(
+  generation: number,
+  outcome: CatalogueOutcome,
+  snapshot: CatalogueSnapshot,
+  detail?: string,
+  rosterAt?: number,
+): void {
+  if (generation !== statusGeneration) return;
+  lastStatus = {
+    outcome,
+    at: Date.now(),
+    ids: snapshot.ids,
+    withheld: snapshot.withheld,
+    ...(detail ? { detail } : {}),
+    ...(rosterAt ? { rosterAt } : {}),
+  };
+}
+
+/** Read a response without letting it allocate past the cap first. */
+async function readBoundedText(response: Response, signal?: AbortSignal): Promise<string> {
+  const body = response.body;
+  if (!body) return "";
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error("oversized");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * Fetch the live catalogue. Network, HTTP, and parse failures fall back to the
+ * last roster stored for this exact profile, base URL, credential, and tenant;
+ * with none, the reviewed rows stand in. Authentication rejection returns an
+ * empty roster instead: a revoked credential must not keep showing models.
+ * A cancellation publishes nothing.
+ */
+export async function fetchLiveCatalogue(
+  apiKey: string | undefined,
+  extraBody: Record<string, unknown> = {},
+  doFetch: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<PlanModelConfig[]> {
+  const generation = ++statusGeneration;
+  if (typeof apiKey !== "string" || apiKey === "") {
+    setStatus(generation, "missing-credential", { models: [], ids: [], withheld: [] }, "no credential");
+    return [];
+  }
+  signal?.throwIfAborted();
+  // Capture identity and cache path before any await: a login or tenant change
+  // that lands mid-flight must not redirect this reply to another scope.
+  const baseUrl = planBaseUrl();
+  const tenant = cachedTenantForAccess(apiKey);
+  const cachePath = scopedCacheFile(
+    process.env.MISTRAL_VIBE_CATALOG,
+    "mistral-vibe-catalog",
+    apiKey,
+    tenant,
+  );
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${apiKey}`,
+    accept: "application/json",
+  };
+  if (tenant) Object.assign(headers, planHeaders(tenant));
+
+  let response: Response;
+  try {
+    response = await doFetch(`${baseUrl}/model-catalog?surface=vibe-code`, {
+      headers,
+      signal: boundedSignal(signal),
+    });
+  } catch {
+    signal?.throwIfAborted();
+    return failureRoster(cachePath, extraBody, "unreachable", signal, generation);
+  }
+  if (response.status === 401 || response.status === 403) {
+    await response.body?.cancel().catch(() => {});
+    signal?.throwIfAborted();
+    const empty: CatalogueSnapshot = { models: [], ids: [], withheld: [] };
+    setStatus(generation, "auth-rejected", empty, `HTTP ${response.status}`);
+    return [];
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    signal?.throwIfAborted();
+    return failureRoster(cachePath, extraBody, `HTTP ${response.status}`, signal, generation);
+  }
+
+  let text: string;
+  try {
+    text = await readBoundedText(response, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    return failureRoster(
+      cachePath,
+      extraBody,
+      error instanceof Error && error.message === "oversized" ? "oversized response" : "invalid body",
+      signal,
+      generation,
+    );
+  }
+  signal?.throwIfAborted();
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    return failureRoster(cachePath, extraBody, "invalid JSON", signal, generation);
+  }
+  const entries = parseCataloguePayload(payload);
+  if (entries === null) return failureRoster(cachePath, extraBody, "not a catalogue", signal, generation);
+
+  const snapshot = catalogueFromLive(entries, extraBody);
+  signal?.throwIfAborted();
+  writeRoster(cachePath, entries, snapshot.withheld);
+  signal?.throwIfAborted();
+  setStatus(generation, snapshot.models.length > 0 ? "live" : "empty", snapshot, undefined, Date.now());
+  return snapshot.models;
+}
+
+/** Last scoped live roster, else the reviewed rows; both are explicit states. */
+function failureRoster(
+  cachePath: string,
+  extraBody: Record<string, unknown>,
+  detail: string,
+  signal: AbortSignal | undefined,
+  generation: number,
+): PlanModelConfig[] {
+  signal?.throwIfAborted();
+  const stored = readRoster(cachePath);
+  if (stored) {
+    const snapshot = catalogueFromLive(stored.entries, extraBody);
+    const withheld = [...new Set([...snapshot.withheld, ...stored.withheld])];
+    signal?.throwIfAborted();
+    setStatus(generation, "fallback-live", { ...snapshot, withheld }, detail, stored.at);
+    return snapshot.models;
+  }
+  const snapshot = reviewedSnapshot(extraBody);
+  signal?.throwIfAborted();
+  setStatus(generation, "fallback-reviewed", snapshot, detail);
+  return snapshot.models;
+}

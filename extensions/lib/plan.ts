@@ -162,12 +162,27 @@ function scope(): string {
   return JSON.stringify([profileDir(), planBaseUrl()]);
 }
 
+/** A secret-free profile identity for host-side cache namespacing. */
+export function profileCacheScope(): string {
+  return createHash("sha256").update(profileDir()).digest("hex");
+}
+
 /** Only digests reach disk; neither credentials nor unbound legacy records are stored. */
 function cacheFile(env: string | undefined, name: string, access: string, tenant?: PlanTenant): string {
   const identity = createHash("sha256")
     .update(JSON.stringify([scope(), access, tenant?.organizationId, tenant?.workspaceId]))
     .digest("hex");
   return `${env?.trim() || join(profileDir(), name)}.${identity}.json`;
+}
+
+/** Credential- and workspace-scoped local state, for another module's cache. */
+export function scopedCacheFile(
+  env: string | undefined,
+  name: string,
+  access: string,
+  tenant?: PlanTenant,
+): string {
+  return cacheFile(env, name, access, tenant);
 }
 
 function tenantCache(access: string): string {
@@ -721,6 +736,11 @@ export function rememberCredentialTenant(access: string, tenant: PlanTenant | un
 
 export function tenantForAccess(access: string): PlanTenant | undefined {
   return credentialTenants.get(cacheFile(undefined, "tenant", access));
+}
+
+/** The selected credential's tenant, from this process's binding or its cache. */
+export function cachedTenantForAccess(access: string): PlanTenant | undefined {
+  return tenantForAccess(access) ?? readTenant(access);
 }
 
 function readTenant(access: string): PlanTenant | undefined {

@@ -11,7 +11,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { thinkingFor } from "./provider.js";
+import { effortForLadder, thinkingFor } from "./catalog.js";
 
 interface ChatMessage {
   role?: string;
@@ -50,6 +50,7 @@ export function shapeRequestBody(
   payload: unknown,
   sessionId: string,
   level?: string,
+  reasoning?: readonly string[],
 ): unknown {
   if (!payload || typeof payload !== "object") return payload;
   const body = payload as ChatPayload;
@@ -75,7 +76,9 @@ export function shapeRequestBody(
   // Mistral's Chat Completions field is OpenAI's reasoning_effort; a `thinking`
   // field is rejected with 422 extra_forbidden.
   delete shaped.thinking;
-  const effort = thinkingFor(body.model ?? "", body.reasoning_effort ?? level ?? "off");
+  const effort = reasoning
+    ? effortForLadder(reasoning, body.reasoning_effort ?? level ?? "off")
+    : thinkingFor(body.model ?? "", body.reasoning_effort ?? level ?? "off");
   if (effort === undefined) delete shaped.reasoning_effort;
   else shaped.reasoning_effort = effort;
   return shaped;
