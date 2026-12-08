@@ -142,7 +142,7 @@ async function runServe(config) {
   });
   await roster.prime();
   const catalog = roster.status();
-  console.log(`catalog ${catalog.outcome} | ${catalog.models} models${catalog.unpriced.length > 0 ? ` | ${catalog.unpriced.length} unpriced` : ''}${catalog.withheld.length > 0 ? ` | ${catalog.withheld.length} withheld` : ''}`);
+  console.log(`catalog ${catalog.outcome} | ${catalog.models} models${catalog.unpriced.length > 0 ? ` | ${catalog.unpriced.length} unpriced` : ''}`);
 
   const server = createProxyServer({ config: effective, logger, credentials, roster });
 
@@ -203,10 +203,9 @@ async function runLogin(config) {
     const minutes = Math.max(0, Math.round((result.expiresAt - Date.now()) / 60_000));
     console.log(`Signed in (account ${result.subjectPrefix}…); the id token expires in about ${minutes} minutes.`);
     console.log(`Tenant ${result.tenantPrefix ?? 'unknown'} | data ${config.dataDir}`);
-    const quota = await credentials.quota().catch(() => undefined);
-    const line = quota ? formatQuota(quota) : undefined;
+    const line = formatQuota(result.quota);
     if (line) console.log(`Seat ${line}`);
-    if (quota?.vibe_budget.payg_enabled === true) {
+    if (result.quota.vibe_budget.payg_enabled === true) {
       console.warn('warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed.');
     }
     return;

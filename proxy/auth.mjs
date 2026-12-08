@@ -21,6 +21,7 @@ const SIGNIN_TIMEOUT_MS = 30_000;
 const SIGNIN_POLL_MS = 3_000;
 const SIGNIN_MAX_FAILURES = 3;
 const SIGNIN_MAX_RETRY_MS = 30_000;
+const MAX_CONTROL_PLANE_BYTES = 2_000_000;
 
 /** The caller's signal plus a per-request deadline; a dead socket must not hang login. */
 function bounded(signal) {
@@ -52,6 +53,55 @@ export class AuthError extends Error {
     this.status = status;
     this.retryable = retryable;
   }
+}
+
+/**
+ * A control-plane answer is small. Read it under a byte cap before parsing so
+ * an oversized vendor or relay body cannot exhaust memory; the inference
+ * stream never passes through here.
+ */
+async function readBoundedJson(response, limit = MAX_CONTROL_PLANE_BYTES) {
+  const body = response.body;
+  if (!body) return undefined;
+  const reader = body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => {});
+        throw new AuthError('control_plane_too_large', 'The control-plane response exceeded the size limit.', { status: 502 });
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Retry-After is either seconds or an HTTP-date; a missing ms header must not win. */
+function retryAfterMs(headers, floorMs, nowMs) {
+  const milliseconds = headers.get('retry-after-ms');
+  if (milliseconds !== null && milliseconds.trim() !== '') {
+    const parsed = Number(milliseconds);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.min(Math.max(parsed, floorMs), SIGNIN_MAX_RETRY_MS);
+  }
+  const raw = headers.get('retry-after');
+  if (raw !== null && raw.trim() !== '') {
+    const text = raw.trim();
+    const seconds = Number(text);
+    const parsed = Number.isFinite(seconds) ? seconds * 1_000 : Date.parse(text) - nowMs;
+    if (Number.isFinite(parsed)) return Math.min(Math.max(parsed, floorMs), SIGNIN_MAX_RETRY_MS);
+  }
+  return floorMs;
 }
 
 export function settingsFor(config) {
@@ -90,7 +140,7 @@ export async function oidcEndpoints(issuer, fetchImpl = fetch, signal) {
     signal: bounded(signal),
   });
   if (!response.ok) throw new AuthError('oidc_discovery_failed', `OIDC discovery answered HTTP ${response.status}.`, { status: 502, retryable: true });
-  const payload = await response.json().catch(() => undefined);
+  const payload = await readBoundedJson(response);
   if (typeof payload?.device_authorization_endpoint !== 'string' || typeof payload?.token_endpoint !== 'string') {
     throw new AuthError('oidc_discovery_incomplete', 'OIDC discovery does not advertise a device grant.', { status: 502 });
   }
@@ -104,7 +154,7 @@ async function postForm(fetchImpl, url, fields, signal) {
     body: new URLSearchParams(fields).toString(),
     signal: bounded(signal),
   });
-  const payload = await response.json().catch(() => ({}));
+  const payload = (await readBoundedJson(response)) ?? {};
   return { response, payload };
 }
 
@@ -238,9 +288,10 @@ export async function browserSignIn({
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
       const response = await fetchImpl(url, { ...init, signal: combined });
-      const payload = await response.json().catch(() => undefined);
+      const payload = await readBoundedJson(response);
       return { response, payload };
     } catch (error) {
+      if (error instanceof AuthError) throw error;
       if (signal?.aborted) throw new AuthError('browser_login_cancelled', 'Sign-in was cancelled.');
       if (error?.name === 'TimeoutError') throw new AuthError('browser_login_timeout', 'The sign-in request timed out.');
       throw new AuthError('browser_login_unreachable', 'The sign-in service could not be reached.', { status: 503, retryable: true });
@@ -291,7 +342,7 @@ export async function browserSignIn({
       response = polled.response;
       payload = polled.payload;
     } catch (error) {
-      if (error instanceof AuthError && error.code === 'browser_login_cancelled') throw error;
+      if (error instanceof AuthError && (error.code === 'browser_login_cancelled' || error.code === 'control_plane_too_large')) throw error;
       failures += 1;
       if (failures >= SIGNIN_MAX_FAILURES) {
         throw new AuthError('browser_login_unavailable', 'The sign-in status stayed unavailable.');
@@ -305,14 +356,7 @@ export async function browserSignIn({
     if (response.status === 410) throw new AuthError('browser_login_expired', 'The sign-in expired; run `login` again.');
     if (response.status === 429) {
       failures = 0;
-      const headerMs = Number(response.headers.get('retry-after-ms'));
-      const headerSeconds = Number(response.headers.get('retry-after'));
-      const requestedMs = Number.isFinite(headerMs)
-        ? headerMs
-        : Number.isFinite(headerSeconds)
-          ? headerSeconds * 1_000
-          : pollIntervalMs;
-      const waitMs = Math.min(Math.max(requestedMs, pollIntervalMs), SIGNIN_MAX_RETRY_MS);
+      const waitMs = retryAfterMs(response.headers, pollIntervalMs, now());
       const remaining = expiresAt - now();
       if (remaining <= 0) break;
       await sleepFor(Math.min(waitMs, remaining));
@@ -374,6 +418,7 @@ export async function browserSignIn({
       exchanged = await request(exchangeUrl, exchangeInit);
       if (exchanged.response.status < 500 && exchanged.response.status !== 429) break;
     } catch (error) {
+      if (error instanceof AuthError && error.code === 'control_plane_too_large') throw error;
       if (signal?.aborted || attempt >= 2) throw error;
     }
     if (attempt >= 2) break;
@@ -392,8 +437,11 @@ export async function browserSignIn({
 }
 
 /**
- * Trade the refresh token for a fresh id token. 5xx, 429 and network errors are
- * retried three times; a 4xx fails at once because the grant is dead.
+ * Trade the refresh token for a fresh id token. The refresh grant is single-use
+ * and rotation is not transactional: a dropped reply or 5xx may already have
+ * spent it, so this makes exactly one attempt. A replay would trip reuse
+ * detection, so an ambiguous result is reported as unresolved and needs a new
+ * login. Discovery and device polling keep their own retries.
  */
 export async function refreshCredential(current, { fetchImpl = fetch, settings, now = Date.now, signal } = {}) {
   if (!current?.refreshToken) throw new AuthError('credential_expired', 'The stored credential has no refresh token. Run `mistral-vibe-proxy login` again.');
@@ -404,62 +452,67 @@ export async function refreshCredential(current, { fetchImpl = fetch, settings, 
     refresh_token: current.refreshToken,
   }).toString();
 
-  let lastError;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    let response;
-    try {
-      response = await fetchImpl(meta.tokenEndpoint, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-        body,
-        signal: bounded(signal),
-      });
-    } catch (error) {
-      lastError = new AuthError('refresh_unavailable', 'The token endpoint could not be reached.', { status: 503, retryable: true });
-      if (attempt < 2) await delay(400 * 2 ** attempt);
-      continue;
-    }
-
-    const payload = await response.json().catch(() => ({}));
-    if (response.status >= 500 || response.status === 429) {
-      lastError = new AuthError('refresh_unavailable', `The token endpoint answered HTTP ${response.status}.`, { status: 503, retryable: true });
-      if (attempt < 2) await delay(400 * 2 ** attempt);
-      continue;
-    }
-    if (!response.ok) throw new AuthError('refresh_rejected', `The token endpoint rejected the refresh (HTTP ${response.status}).`, { status: 401 });
-
-    const tokens = readTokenResponse(payload, settings, now);
-    if (!tokens) throw new AuthError('refresh_incomplete', 'The refresh response carried no id token.', { status: 401 });
-    return {
-      ...current,
-      idToken: tokens.idToken,
-      refreshToken: tokens.refreshToken ?? current.refreshToken,
-      expiresAt: tokens.expiresAt,
-      refreshGeneration: (Number(current.refreshGeneration) || 0) + 1,
-      updatedAt: new Date(now()).toISOString(),
-    };
+  let response;
+  try {
+    response = await fetchImpl(meta.tokenEndpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body,
+      signal: bounded(signal),
+    });
+  } catch {
+    throw new AuthError('refresh_unresolved', 'The token endpoint did not answer; the refresh grant may have been consumed. Run `mistral-vibe-proxy login` again.', { status: 401 });
   }
 
-  throw lastError ?? new AuthError('refresh_unavailable', 'The token endpoint could not be reached.', { status: 503, retryable: true });
+  const payload = (await readBoundedJson(response)) ?? {};
+  if (response.status >= 500 || response.status === 429) {
+    throw new AuthError('refresh_unresolved', `The token endpoint answered HTTP ${response.status}; the refresh grant may have been consumed. Run \`mistral-vibe-proxy login\` again.`, { status: 401 });
+  }
+  if (!response.ok) throw new AuthError('refresh_rejected', `The token endpoint rejected the refresh (HTTP ${response.status}).`, { status: 401 });
+
+  const tokens = readTokenResponse(payload, settings, now);
+  if (!tokens) throw new AuthError('refresh_incomplete', 'The refresh response carried no id token.', { status: 401 });
+  return {
+    ...current,
+    idToken: tokens.idToken,
+    refreshToken: tokens.refreshToken ?? current.refreshToken,
+    expiresAt: tokens.expiresAt,
+    refreshGeneration: (Number(current.refreshGeneration) || 0) + 1,
+    updatedAt: new Date(now()).toISOString(),
+  };
 }
 
-/** The tenant the CLI would pick: the env override, else the first workspace. */
+/**
+ * The tenant the CLI would pick: the env override, else the first workspace.
+ * Vibe pages 100 at a time up to ten pages and fails when a pinned workspace or
+ * organization is absent; it never silently bills a different workspace.
+ */
 export async function discoverTenant(idToken, { fetchImpl = fetch, baseUrl, workspaceId, organizationId, signal } = {}) {
-  const response = await fetchImpl(`${baseUrl}/users/me/workspaces?limit=100&offset=0`, {
-    headers: { authorization: `Bearer ${idToken}`, accept: 'application/json' },
-    signal: bounded(signal),
-  });
-  if (!response.ok) throw new AuthError('tenant_discovery_failed', `Workspace discovery answered HTTP ${response.status}.`, { status: 502, retryable: true });
-  const payload = await response.json().catch(() => undefined);
-  const workspaces = Array.isArray(payload?.workspaces) ? payload.workspaces : [];
-  const chosen =
-    (workspaceId && workspaces.find((workspace) => workspace?.id === workspaceId)) ||
-    (organizationId && workspaces.find((workspace) => workspace?.organization_id === organizationId)) ||
-    workspaces[0];
-  if (typeof chosen?.id !== 'string' || typeof chosen?.organization_id !== 'string') {
-    throw new AuthError('tenant_missing', 'This account has no workspace to bill.');
+  const headers = { authorization: `Bearer ${idToken}`, accept: 'application/json' };
+  let first;
+  for (let page = 0; page < 10; page += 1) {
+    const response = await fetchImpl(`${baseUrl}/users/me/workspaces?limit=100&offset=${page * 100}`, {
+      headers,
+      signal: bounded(signal),
+    });
+    if (!response.ok) throw new AuthError('tenant_discovery_failed', `Workspace discovery answered HTTP ${response.status}.`, { status: 502, retryable: true });
+    const payload = await readBoundedJson(response);
+    const listed = Array.isArray(payload?.workspaces) ? payload.workspaces : [];
+    const workspaces = listed.filter(
+      (workspace) => typeof workspace?.id === 'string' && typeof workspace?.organization_id === 'string',
+    );
+    first ??= workspaces[0];
+    const chosen =
+      (workspaceId && workspaces.find((workspace) => workspace.id === workspaceId)) ||
+      (!workspaceId && organizationId && workspaces.find((workspace) => workspace.organization_id === organizationId)) ||
+      (!workspaceId && !organizationId && workspaces[0]);
+    if (chosen) return { organizationId: chosen.organization_id, workspaceId: chosen.id };
+    if (listed.length < 100) break;
   }
-  return { organizationId: chosen.organization_id, workspaceId: chosen.id };
+  if (workspaceId) throw new AuthError('tenant_pinned_missing', 'The pinned Vibe workspace is not accessible.', { status: 403 });
+  if (organizationId) throw new AuthError('tenant_pinned_missing', 'No accessible Vibe workspace in the pinned organization.', { status: 403 });
+  if (first) return { organizationId: first.organization_id, workspaceId: first.id };
+  throw new AuthError('tenant_missing', 'This account has no workspace to bill.');
 }
 
 function tenantPrefix(tenant) {
@@ -610,8 +663,10 @@ export class CredentialManager {
       try {
         next = await refreshCredential(current, { fetchImpl: this.#fetch, settings, now: this.#now });
       } catch (error) {
+        // A discovery failure retries; a spent or ambiguous grant needs a login.
         if (error instanceof AuthError && error.retryable) throw error;
         this.#needsLogin = true;
+        if (error instanceof AuthError && error.code === 'refresh_unresolved') throw error;
         throw new AuthError('credential_expired', 'The credential could not be refreshed. Run `mistral-vibe-proxy login` again.', { status: 401 });
       }
 
@@ -672,6 +727,8 @@ export class CredentialManager {
       workspaceId: this.#config.workspaceId,
       organizationId: this.#config.organizationId,
     });
+    // Confirm the seat before storing anything: a keyless budget is not a login.
+    const quota = await this.#quotaFor(tokens.idToken, tenant);
     const stored = {
       kind: 'oidc',
       version: 1,
@@ -697,6 +754,7 @@ export class CredentialManager {
       expiresAt: tokens.expiresAt,
       tenant,
       tenantPrefix: tenantPrefix(tenant),
+      quota,
     };
   }
 
@@ -745,10 +803,17 @@ export class CredentialManager {
         ? new AuthError('quota_rejected', `The budget endpoint rejected the credential (HTTP ${response.status}).`, { status: 401 })
         : new AuthError('quota_unavailable', `The budget endpoint answered HTTP ${response.status}.`, { status: 503, retryable: response.status >= 500 || response.status === 429 });
     }
-    const payload = await response.json().catch(() => undefined);
+    const payload = await readBoundedJson(response);
     const seat = payload?.vibe_budget;
-    if (!seat || typeof seat.usage_percentage !== 'number') {
-      throw new AuthError('seat_missing', 'The budget endpoint returned no seat meter; this key would bill API credits.', { status: 403 });
+    // Vibe hides a budget with no positive allowance; a percentage alone is not
+    // a seat meter. Match that read rather than invent a zero-budget meter.
+    if (
+      !seat ||
+      typeof seat.usage_percentage !== 'number' ||
+      typeof seat.initial_budget !== 'number' ||
+      seat.initial_budget <= 0
+    ) {
+      throw new AuthError('seat_missing', 'The budget endpoint returned no positive seat allowance; this key would bill API credits.', { status: 403 });
     }
     const pickNumbers = (source, keys) => {
       const out = {};

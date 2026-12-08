@@ -22,6 +22,7 @@ const MAX_CONTEXT = 100_000_000;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*$/;
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_IDENTITY_STATES = 8;
 
 const REVIEWED = new Map(CATALOG.map((model) => [model.id, model]));
 
@@ -145,7 +146,6 @@ export function parseCatalogue(payload) {
 /** Live entries to proxy models; a reviewed id keeps reviewed policy. */
 export function modelsFromCatalogue(entries) {
   const models = [];
-  const withheld = [];
   for (const entry of entries) {
     const reviewed = REVIEWED.get(entry.id);
     if (reviewed) {
@@ -159,7 +159,7 @@ export function modelsFromCatalogue(entries) {
     }
     models.push(unpricedModel(entry));
   }
-  return { models, withheld };
+  return models;
 }
 
 export function reviewedModels() {
@@ -183,13 +183,11 @@ function identityOf(upstream, credential) {
  * never stored.
  */
 export function createRoster({ upstream, dataDir, logger, loadCredential, fetchImpl = fetch, ttlMs = DEFAULT_TTL_MS }) {
-  let models = reviewedModels();
-  let outcome = 'reviewed';
-  let fetchedAt = 0;
-  let attemptAt = 0;
-  let withheld = [];
-  let unpriced = [];
-  let detail;
+  // One state per credential identity. An overlapping request reads the roster
+  // its own credential produced, never whichever identity installed last.
+  const states = new Map();
+  let activeIdentity;
+  const inflight = new Map();
 
   function cachePath(credential) {
     return dataDir ? join(dataDir, `model-catalog.${identityOf(upstream, credential)}.json`) : undefined;
@@ -208,13 +206,10 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
         const entry = storedEntryOf(raw);
         if (entry) entries.push(entry);
       }
-      if (!Array.isArray(parsed.withheld) || !Array.isArray(parsed.unpriced)) return undefined;
-      const built = modelsFromCatalogue(entries);
       return {
         at: parsed.at,
-        models: built.models,
-        withheld: Array.isArray(parsed.withheld) ? parsed.withheld : built.withheld,
-        unpriced: Array.isArray(parsed.unpriced) ? parsed.unpriced : built.withheld,
+        models: modelsFromCatalogue(entries),
+        unpriced: Array.isArray(parsed.unpriced) ? parsed.unpriced : [],
       };
     } catch {
       return undefined;
@@ -232,57 +227,68 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
     }
   }
 
-  function writeCache(credential, entries) {
+  function writeCache(credential, entries, rows) {
     const path = cachePath(credential);
     if (!path) return;
     try {
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, JSON.stringify({ at: Date.now(), entries, withheld, unpriced }), { mode: 0o600 });
+      writeFileSync(path, JSON.stringify({ at: Date.now(), entries, unpriced: rows }), { mode: 0o600 });
     } catch {
       // A live roster is valid even when the convenience cache is unwritable.
     }
   }
 
-  function install(next, nextOutcome, at, extra = {}) {
-    models = next.models;
-    withheld = next.withheld ?? [];
-    unpriced = next.unpriced ?? [];
-    outcome = nextOutcome;
-    fetchedAt = at;
-    detail = extra.detail;
+  /** Seed an unseen identity from its own cache, or from the reviewed table. */
+  function stateFor(identity, credential) {
+    let state = states.get(identity);
+    if (state) return state;
+    const cached = readCache(credential);
+    state = cached
+      ? {
+          models: cached.models,
+          unpriced: cached.unpriced,
+          outcome: 'fallback-live',
+          fetchedAt: cached.at,
+          attemptAt: 0,
+          detail: 'credential switched',
+        }
+      : { models: reviewedModels(), unpriced: [], outcome: 'reviewed', fetchedAt: 0, attemptAt: 0, detail: undefined };
+    states.set(identity, state);
+    return state;
   }
 
-  let installedIdentity;
-  const inflight = new Map();
-
-  function display(next = { models: reviewedModels() }, nextOutcome = 'reviewed', at = 0, extra = {}) {
-    install(next, nextOutcome, at, extra);
+  function install(identity, next, nextOutcome, at, extra = {}) {
+    const state = states.get(identity);
+    state.models = next.models;
+    state.unpriced = next.unpriced ?? [];
+    state.outcome = nextOutcome;
+    state.fetchedAt = at;
+    state.detail = extra.detail;
   }
 
-  /** Adopt the credential's identity; a switch invalidates the old roster. */
   function adopt(credential) {
     const identity = identityOf(upstream, credential);
-    if (identity !== installedIdentity) {
-      installedIdentity = identity;
-      fetchedAt = 0;
-      attemptAt = 0;
-      const cached = readCache(credential);
-      if (cached) {
-        display(
-          { models: cached.models, withheld: cached.withheld, unpriced: cached.unpriced },
-          'fallback-live',
-          cached.at,
-          { detail: 'credential switched' },
-        );
-      } else {
-        display({ models: reviewedModels(), withheld: [], unpriced: [] }, 'reviewed', 0, { detail: 'credential switched' });
-      }
+    stateFor(identity, credential);
+    activeIdentity = identity;
+    // Rotating tokens mint a new identity per refresh; keep the map bounded
+    // without dropping a state whose fetch is still in flight.
+    for (const key of states.keys()) {
+      if (states.size <= MAX_IDENTITY_STATES) break;
+      if (key !== activeIdentity && !inflight.has(key)) states.delete(key);
     }
     return identity;
   }
 
-  function isCurrent(identity) {
-    return identity === installedIdentity;
+  function snapshot(identity = activeIdentity) {
+    const state = identity === undefined ? undefined : states.get(identity);
+    if (!state) return { models: reviewedModels(), unpriced: [], outcome: 'reviewed', fetchedAt: 0, detail: undefined };
+    return {
+      models: state.models,
+      unpriced: state.unpriced,
+      outcome: state.outcome,
+      fetchedAt: state.fetchedAt,
+      detail: state.detail,
+    };
   }
 
   function singleflight(identity, task) {
@@ -319,11 +325,12 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
   }
 
   async function refreshFor(credential, identity) {
+    const state = states.get(identity);
     if (!credential?.bearer) {
-      if (isCurrent(identity)) display({ models: reviewedModels(), withheld: [], unpriced: [] }, 'reviewed', Date.now(), { detail: 'no credential' });
+      install(identity, { models: reviewedModels() }, 'reviewed', Date.now(), { detail: 'no credential' });
       return;
     }
-    attemptAt = Date.now();
+    state.attemptAt = Date.now();
     let response;
     try {
       response = await fetchImpl(`${upstream}/model-catalog?surface=vibe-code`, {
@@ -340,93 +347,84 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch {
-      if (isCurrent(identity)) fallback(credential, 'unreachable');
+      fallback(credential, identity, 'unreachable');
       return;
     }
-    if (!isCurrent(identity)) return;
     if (response.status === 401 || response.status === 403) {
       await response.body?.cancel().catch(() => {});
       retireCache(credential);
-      if (isCurrent(identity)) display({ models: [], withheld: [], unpriced: [] }, 'auth-rejected', Date.now(), { detail: `HTTP ${response.status}` });
+      install(identity, { models: [] }, 'auth-rejected', Date.now(), { detail: `HTTP ${response.status}` });
       return;
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      if (isCurrent(identity)) fallback(credential, `HTTP ${response.status}`);
+      fallback(credential, identity, `HTTP ${response.status}`);
       return;
     }
     let payload;
     try {
       payload = JSON.parse(await readBoundedText(response));
     } catch (error) {
-      if (isCurrent(identity)) {
-        fallback(credential, error instanceof Error && error.message === 'oversized' ? 'oversized response' : 'invalid body');
-      }
+      fallback(credential, identity, error instanceof Error && error.message === 'oversized' ? 'oversized response' : 'invalid body');
       return;
     }
-    if (!isCurrent(identity)) return;
     const entries = parseCatalogue(payload);
     if (entries === null) {
-      if (isCurrent(identity)) fallback(credential, 'not a catalogue');
+      fallback(credential, identity, 'not a catalogue');
       return;
     }
 
-    const built = modelsFromCatalogue(entries);
-    if (!isCurrent(identity)) return;
-    display(
-      {
-        models: built.models,
-        withheld: built.withheld,
-        unpriced: built.models.filter((model) => model.pricingStatus === 'unknown').map((model) => model.id),
-      },
-      built.models.length > 0 ? 'live' : 'empty',
-      Date.now(),
-    );
-    writeCache(credential, entries);
-    logger?.info?.('catalog.refreshed', { outcome, models: models.length, unpriced: unpriced.length });
+    const rows = modelsFromCatalogue(entries);
+    install(identity, {
+      models: rows,
+      unpriced: rows.filter((model) => model.pricingStatus === 'unknown').map((model) => model.id),
+    }, rows.length > 0 ? 'live' : 'empty', Date.now());
+    writeCache(credential, entries, state.unpriced);
+    logger?.info?.('catalog.refreshed', { outcome: state.outcome, models: state.models.length, unpriced: state.unpriced.length });
   }
 
-  function fallback(credential, reason) {
+  function fallback(credential, identity, reason) {
     const cached = readCache(credential);
     if (cached) {
-      display(
-        { models: cached.models, withheld: cached.withheld, unpriced: cached.unpriced },
-        'fallback-live',
-        cached.at,
-        { detail: reason },
-      );
+      install(identity, { models: cached.models, unpriced: cached.unpriced }, 'fallback-live', cached.at, { detail: reason });
       return;
     }
-    display({ models: reviewedModels(), withheld: [], unpriced: [] }, 'reviewed', Date.now(), { detail: reason });
+    install(identity, { models: reviewedModels() }, 'reviewed', Date.now(), { detail: reason });
+  }
+
+  async function resolveCredential(explicitCredential) {
+    if (explicitCredential !== undefined) return explicitCredential;
+    try {
+      return await loadCredential();
+    } catch {
+      return undefined;
+    }
   }
 
   async function ensureFresh(explicitCredential) {
-    let credential = explicitCredential;
-    if (credential === undefined) {
-      try {
-        credential = await loadCredential();
-      } catch {
-        credential = undefined;
-      }
-    }
+    const credential = await resolveCredential(explicitCredential);
     // Identity is resolved on every call, before the TTL check: a warm roster
     // for A must never satisfy a request from B.
     const identity = adopt(credential);
-    if (outcome !== 'reviewed' && Date.now() - Math.max(fetchedAt, attemptAt) < ttlMs) return;
-    await singleflight(identity, () => refreshFor(credential, identity));
+    const state = states.get(identity);
+    if (state.outcome !== 'reviewed' && Date.now() - Math.max(state.fetchedAt, state.attemptAt) < ttlMs) {
+      return snapshot(identity);
+    }
+    // Snapshot inside the single-flight so a later prune cannot swap it out.
+    return singleflight(identity, async () => {
+      await refreshFor(credential, identity);
+      return snapshot(identity);
+    });
   }
 
   async function refresh(explicitCredential) {
-    let credential = explicitCredential;
-    if (credential === undefined) {
-      try {
-        credential = await loadCredential();
-      } catch {
-        credential = undefined;
-      }
-    }
+    const credential = await resolveCredential(explicitCredential);
     const identity = adopt(credential);
-    await singleflight(identity, () => refreshFor(credential, identity));
+    // Snapshot inside the single-flight so a later prune cannot swap it out.
+    return singleflight(identity, async () => {
+      await refreshFor(credential, identity);
+      return snapshot(identity);
+    });
   }
 
   return {
@@ -435,7 +433,8 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
     },
     ensureFresh,
     refresh,
-    findModel(id) {
+    /** `snapshot` is the roster `ensureFresh` returned for this request. */
+    findModel(id, snapshotArg) {
       if (typeof id !== 'string') return undefined;
       let needle = id.trim().toLowerCase();
       if (needle === '') return undefined;
@@ -443,13 +442,20 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
       if (slash > 0 && slash < needle.length - 1) needle = needle.slice(slash + 1);
       // An alias resolves only while its reviewed target is live.
       const target = MODULE_ALIASES.get(needle) ?? needle;
-      return models.find((model) => model.id.toLowerCase() === target);
+      return (snapshotArg ?? snapshot()).models.find((model) => model.id.toLowerCase() === target);
     },
-    list() {
-      return models;
+    list(snapshotArg) {
+      return (snapshotArg ?? snapshot()).models;
     },
     status() {
-      return { outcome, fetchedAt, models: models.length, withheld: [...withheld], unpriced: [...unpriced], detail };
+      const current = snapshot();
+      return {
+        outcome: current.outcome,
+        fetchedAt: current.fetchedAt,
+        models: current.models.length,
+        unpriced: [...current.unpriced],
+        detail: current.detail,
+      };
     },
   };
 }
@@ -487,7 +493,7 @@ export function createReviewedRoster() {
       return models;
     },
     status() {
-      return { outcome: 'reviewed', fetchedAt: 0, models: models.length, withheld: [], unpriced: [], detail: undefined };
+      return { outcome: 'reviewed', fetchedAt: 0, models: models.length, unpriced: [], detail: undefined };
     },
     async ensureFresh() {},
   };

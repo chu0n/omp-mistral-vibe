@@ -65,7 +65,7 @@ test('the proxy catalogue parser separates failure from an empty roster', () => 
 });
 
 test('reviewed pricing enriches live rows; an unpriced row is explicit', () => {
-  const { models, withheld } = modelsFromCatalogue([
+  const models = modelsFromCatalogue([
     {
       id: 'mistral-large-4-0',
       name: 'Large',
@@ -77,7 +77,6 @@ test('reviewed pricing enriches live rows; an unpriced row is explicit', () => {
     { id: 'no-window', name: 'No Window', vision: false },
   ]);
   assert.deepEqual(models.map((model) => model.id), ['mistral-large-4-0', 'new-model', 'no-window']);
-  assert.deepEqual(withheld, []);
   assert.equal(models[2].contextWindow, null);
   assert.equal(models[0].pricing.input, 0.7);
   assert.equal(models[0].contextWindow, 500_000);
@@ -86,7 +85,7 @@ test('reviewed pricing enriches live rows; an unpriced row is explicit', () => {
   assert.equal(models[1].pricing, null);
   assert.equal(models[1].pricingStatus, 'unknown');
   assert.equal(models[1].maxOutput, undefined);
-  assert.deepEqual(modelsFromCatalogue([]).models, []);
+  assert.deepEqual(modelsFromCatalogue([]), []);
 });
 
 test('the free reviewed tier is explicit free', () => {
@@ -320,8 +319,42 @@ test('a late first-credential reply cannot replace the active roster', async (t)
   await b;
   assert.deepEqual(roster.list().map((model) => model.id), ['b-model']);
   releases.get('a')();
-  await a;
+  const snapshotA = await a;
+  assert.deepEqual(snapshotA.models.map((model) => model.id), ['a-model']);
   assert.deepEqual(roster.list().map((model) => model.id), ['b-model']);
+});
+
+test('an overlapping request looks up its own identity roster snapshot', async (t) => {
+  const dir = workspace(t);
+  let releaseA;
+  const aStarted = Promise.withResolvers();
+  const roster = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: dir,
+    loadCredential: async () => undefined,
+    fetchImpl: async (_url, init) => {
+      const bearer = new Headers(init.headers).get('authorization');
+      if (bearer === 'Bearer key-a') {
+        aStarted.resolve();
+        return new Promise((resolve) => {
+          releaseA = resolve;
+        });
+      }
+      return json({ models: [live({ id: 'only-b', label: 'B', max_context_length: 200_000, parameters: {} })] });
+    },
+  });
+
+  const a = roster.ensureFresh(credential('key-a'));
+  await aStarted.promise;
+  await roster.ensureFresh(credential('key-b'));
+  assert.ok(roster.findModel('only-b'), 'B is the active roster');
+  releaseA(json({ models: [live({ id: 'only-a', label: 'A', max_context_length: 200_000, parameters: {} })] }));
+  const snapshotA = await a;
+
+  assert.ok(roster.findModel('only-a', snapshotA), 'A resolves against its own snapshot');
+  assert.equal(roster.findModel('only-b', snapshotA), undefined);
+  assert.ok(roster.findModel('only-b'), 'B remains active');
+  assert.equal(roster.findModel('only-a'), undefined);
 });
 
 test('an oversized catalogue body falls back without buffering it whole', async (t) => {

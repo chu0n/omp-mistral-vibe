@@ -458,11 +458,11 @@ async function openChat({ payload, req, res, ctx, corsHeaders, requestId, writeE
   }
   // Resolve the roster for the same credential this turn will use, never a
   // second read that an account switch could redirect.
-  await roster.ensureFresh(credential).catch(() => {});
-  const model = roster.findModel(payload.model);
+  const rosterSnapshot = await roster.ensureFresh(credential).catch(() => undefined);
+  const model = roster.findModel(payload.model, rosterSnapshot);
   if (!model) {
     const requested = payload.model.trim().slice(0, 64);
-    const available = roster.list().map((entry) => entry.id).join(', ');
+    const available = roster.list(rosterSnapshot).map((entry) => entry.id).join(', ');
     writeError(res, 404, {
       message: `Model '${requested}' is not available. Available: ${available}.`,
       type: 'invalid_request_error',
@@ -905,8 +905,8 @@ async function handleAnthropicCountTokens(req, res, ctx) {
   const { corsHeaders, roster } = ctx;
   const payload = await readJsonBody(req, res, ctx, corsHeaders, sendAnthropicError);
   if (!payload) return;
-  await roster.ensureFresh().catch(() => {});
-  const model = roster.findModel(payload.model);
+  const rosterSnapshot = await roster.ensureFresh().catch(() => undefined);
+  const model = roster.findModel(payload.model, rosterSnapshot);
   if (!model) {
     sendAnthropicError(res, 404, {
       message: `Model '${String(payload.model ?? '').slice(0, 64)}' is not available.`,
@@ -1035,8 +1035,8 @@ async function handleRequest(req, res, ctx) {
         methodNotAllowed(res, ['GET', 'HEAD'], corsHeaders);
         return;
       }
-      await ctx.roster.ensureFresh().catch(() => {});
-      const models = ctx.roster.list();
+      const rosterSnapshot = await ctx.roster.ensureFresh().catch(() => undefined);
+      const models = ctx.roster.list(rosterSnapshot);
       sendJson(res, 200, anthropicRequest ? anthropicModelListPayload(models) : modelListPayload(models), corsHeaders);
       return;
     }
@@ -1053,8 +1053,8 @@ async function handleRequest(req, res, ctx) {
         sendError(res, 400, { message: 'Malformed model id.', type: 'invalid_request_error', code: 'invalid_request', param: 'model' }, corsHeaders);
         return;
       }
-      await ctx.roster.ensureFresh().catch(() => {});
-      const model = ctx.roster.findModel(id);
+      const rosterSnapshot = await ctx.roster.ensureFresh().catch(() => undefined);
+      const model = ctx.roster.findModel(id, rosterSnapshot);
       if (!model) {
         sendError(res, 404, { message: `Model '${id.slice(0, 64)}' is not available.`, type: 'invalid_request_error', code: 'model_not_found', param: 'model' }, corsHeaders);
         return;

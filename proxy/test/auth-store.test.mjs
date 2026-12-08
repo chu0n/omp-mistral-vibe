@@ -15,7 +15,7 @@ import {
   withLock,
   writeJsonAtomic,
 } from '../store.mjs';
-import { AuthError, CredentialManager, browserSignIn, refreshCredential, startDeviceLogin } from '../auth.mjs';
+import { AuthError, CredentialManager, browserSignIn, discoverTenant, refreshCredential, startDeviceLogin } from '../auth.mjs';
 import { nullLogger } from '../log.mjs';
 
 const SETTINGS = {
@@ -267,21 +267,22 @@ test('refresh adopts the rotated id token and refresh token', async () => {
   assert.equal(next.subject, 'user-1');
 });
 
-test('refresh retries a 5xx and fails a 4xx at once', async () => {
+test('refresh never replays a rotating grant: 5xx is unresolved, 4xx is rejected', async () => {
   const credential = { refreshToken: 'refresh-old', idToken: idToken({ sub: 'user-1', exp: 1_000 }), expiresAt: 1_000_000 };
 
-  let attempts = 0;
-  const flaky = async (url) => {
+  let ambiguousAttempts = 0;
+  const ambiguous = async (url) => {
     if (url.endsWith('/.well-known/openid-configuration')) {
       return json({ device_authorization_endpoint: 'https://issuer.test/device', token_endpoint: 'https://issuer.test/token' });
     }
-    attempts += 1;
-    if (attempts === 1) return json({ error: 'server_error' }, 503);
-    return json({ id_token: idToken({ sub: 'user-1', exp: 2_000 }), expires_in: 900 });
+    ambiguousAttempts += 1;
+    return json({ error: 'server_error' }, 503);
   };
-  const recovered = await refreshCredential(credential, { fetchImpl: flaky, settings: SETTINGS, now: () => 1_000_000 });
-  assert.equal(attempts, 2);
-  assert.equal(recovered.expiresAt, 2_000_000);
+  await assert.rejects(
+    () => refreshCredential(credential, { fetchImpl: ambiguous, settings: SETTINGS, now: () => 1_000_000 }),
+    (error) => error instanceof AuthError && error.code === 'refresh_unresolved' && /login/.test(error.message),
+  );
+  assert.equal(ambiguousAttempts, 1);
 
   let rejectedAttempts = 0;
   const rejected = async (url) => {
@@ -296,6 +297,41 @@ test('refresh retries a 5xx and fails a 4xx at once', async () => {
     (error) => error instanceof AuthError && error.code === 'refresh_rejected',
   );
   assert.equal(rejectedAttempts, 1);
+});
+
+test('a dropped refresh reply after the server consumed the grant is not replayed', async (t) => {
+  const dir = tempDir(t);
+  writeJsonAtomic(credentialPath(dir), {
+    kind: 'oidc',
+    idToken: idToken({ sub: 'user-1', exp: 1_000 }),
+    refreshToken: 'refresh-single-use',
+    expiresAt: 1_000_000,
+    refreshGeneration: 1,
+    subject: 'user-1',
+    tenant: { organizationId: 'org-1', workspaceId: 'ws-1' },
+  });
+
+  let posts = 0;
+  const bodies = [];
+  const fetchImpl = async (url, init) => {
+    if (url.endsWith('/.well-known/openid-configuration')) {
+      return json({ device_authorization_endpoint: 'https://issuer.test/device', token_endpoint: 'https://issuer.test/token' });
+    }
+    posts += 1;
+    bodies.push(init.body);
+    if (posts === 1) throw new TypeError('the server consumed the grant and the reply was lost');
+    return json({ error: 'invalid_grant' }, 400);
+  };
+
+  const manager = new CredentialManager({ config: managerConfig(dir), fetchImpl, logger: nullLogger(), now: () => 1_100_000 });
+  await assert.rejects(
+    () => manager.ensure(),
+    (error) => error instanceof AuthError && error.code === 'refresh_unresolved' && error.status === 401,
+  );
+  assert.equal(posts, 1);
+  assert.equal(bodies.length, 1);
+  assert.equal(readJson(credentialPath(dir)).refreshToken, 'refresh-single-use');
+  assert.equal((await manager.status()).needsLogin, true);
 });
 
 function managerConfig(dir, overrides = {}) {
@@ -559,6 +595,14 @@ test('quota failures keep rejected, unavailable and missing-seat apart', async (
     () => manager(200, { api_budget: { usage_percentage: 0 } }).quota(),
     (error) => error.code === 'seat_missing' && error.status === 403,
   );
+  await assert.rejects(
+    () => manager(200, { vibe_budget: { usage_percentage: 1, initial_budget: 0 } }).quota(),
+    (error) => error.code === 'seat_missing',
+  );
+  await assert.rejects(
+    () => manager(200, { vibe_budget: { usage_percentage: 1 } }).quota(),
+    (error) => error.code === 'seat_missing',
+  );
 });
 
 test('concurrent requests refresh once and persist the rotation', async (t) => {
@@ -658,4 +702,175 @@ test('a dead refresh token needs a new login and is not retried forever', async 
   );
   const status = await manager.status();
   assert.equal(status.needsLogin, true);
+});
+
+test('browser sign-in reads Retry-After seconds and dates, and falls back for junk', async () => {
+  const now = Date.parse('2026-01-01T00:00:00Z');
+  const waitFor = async (headers) => {
+    const waits = [];
+    let polls = 0;
+    const fetchImpl = async (url) => {
+      if (url === 'https://console.mistral.ai/api/vibe/sign-in') {
+        return json({
+          process_id: 'proc-1',
+          sign_in_url: 'https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1',
+          poll_url: 'https://console.mistral.ai/api/vibe/sign-in/proc-1',
+          expires_at: new Date(now + 600_000).toISOString(),
+        });
+      }
+      if (url.endsWith('/proc-1')) {
+        polls += 1;
+        if (polls === 1) return new Response('{}', { status: 429, headers: { 'content-type': 'application/json', ...headers } });
+        return json({ status: 'completed', exchange_token: 'xt-1' });
+      }
+      if (url.endsWith('/exchange')) return json({ api_key: 'key-1' });
+      throw new Error(`unexpected request: ${url}`);
+    };
+    await browserSignIn({ fetchImpl, onAuth: () => {}, now: () => now, sleep: async (milliseconds) => { waits.push(milliseconds); } });
+    return waits;
+  };
+
+  assert.deepEqual(await waitFor({ 'retry-after': '20' }), [20_000]);
+  assert.deepEqual(await waitFor({ 'retry-after': new Date(now + 25_000).toUTCString() }), [25_000]);
+  assert.deepEqual(await waitFor({}), [3_000]);
+  assert.deepEqual(await waitFor({ 'retry-after': 'soon' }), [3_000]);
+  assert.deepEqual(await waitFor({ 'retry-after-ms': '7000', 'retry-after': '20' }), [7_000]);
+});
+
+test('workspace discovery pages to a pinned workspace instead of falling through', async () => {
+  const offsets = [];
+  const firstPage = Array.from({ length: 100 }, (_, index) => ({ id: `ws-${index}`, organization_id: 'org-1' }));
+  const fetchImpl = async (url) => {
+    const offset = Number(new URL(url).searchParams.get('offset'));
+    offsets.push(offset);
+    return json({ workspaces: offset === 0 ? firstPage : [{ id: 'pinned-ws', organization_id: 'org-2' }] });
+  };
+
+  const tenant = await discoverTenant('synthetic', { baseUrl: 'https://api.test/v1', workspaceId: 'pinned-ws', fetchImpl });
+  assert.deepEqual(tenant, { organizationId: 'org-2', workspaceId: 'pinned-ws' });
+  assert.deepEqual(offsets, [0, 100]);
+});
+
+test('an inaccessible workspace pin fails instead of billing another workspace', async () => {
+  await assert.rejects(
+    () => discoverTenant('synthetic', {
+      baseUrl: 'https://api.test/v1',
+      workspaceId: 'pinned-missing',
+      fetchImpl: async () => json({ workspaces: [{ id: 'other-workspace', organization_id: 'other-org' }] }),
+    }),
+    (error) => error instanceof AuthError && error.code === 'tenant_pinned_missing' && /workspace/.test(error.message),
+  );
+  await assert.rejects(
+    () => discoverTenant('synthetic', {
+      baseUrl: 'https://api.test/v1',
+      organizationId: 'org-missing',
+      fetchImpl: async () => json({ workspaces: [{ id: 'other-workspace', organization_id: 'other-org' }] }),
+    }),
+    (error) => error instanceof AuthError && error.code === 'tenant_pinned_missing' && /organization/.test(error.message),
+  );
+});
+
+function browserLoginFetch(budget) {
+  return async (url, init) => {
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+    if (url === 'https://console.mistral.ai/api/vibe/sign-in') {
+      return json({
+        process_id: 'proc-1',
+        sign_in_url: 'https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1',
+        poll_url: 'https://console.mistral.ai/api/vibe/sign-in/proc-1',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    if (url.endsWith('/proc-1')) return json({ status: 'completed', exchange_token: 'xt-1' });
+    if (url.endsWith('/exchange')) {
+      assert.equal(typeof body.code_verifier, 'string');
+      return json({ api_key: 'minted-vibe-key' });
+    }
+    if (url.includes('/billing/budget')) return json(budget);
+    throw new Error(`unexpected request: ${url}`);
+  };
+}
+
+for (const [label, budget] of [
+  ['no allowance', { vibe_budget: { usage_percentage: 1 } }],
+  ['zero allowance', { vibe_budget: { usage_percentage: 1, initial_budget: 0 } }],
+]) {
+  test(`browser login refuses a ${label} before storing anything`, async (t) => {
+    const dir = tempDir(t);
+    const manager = new CredentialManager({
+      config: managerConfig(dir),
+      fetchImpl: browserLoginFetch(budget),
+      logger: nullLogger(),
+      onAuth: () => {},
+    });
+    await assert.rejects(
+      () => manager.loginBrowser(),
+      (error) => error instanceof AuthError && error.code === 'seat_missing',
+    );
+    assert.equal(readJson(credentialPath(dir)), undefined);
+  });
+}
+
+function deviceLoginFetch(budget) {
+  let tokenCalls = 0;
+  return async (url) => {
+    if (url.endsWith('/.well-known/openid-configuration')) {
+      return json({ device_authorization_endpoint: 'https://issuer.test/device', token_endpoint: 'https://issuer.test/token' });
+    }
+    if (url === 'https://issuer.test/device') {
+      return json({ device_code: 'device-1', user_code: 'ABCD-EFGH', verification_uri: 'https://issuer.test/verify', expires_in: 60, interval: 1 });
+    }
+    if (url === 'https://issuer.test/token') {
+      tokenCalls += 1;
+      if (tokenCalls === 1) return json({ error: 'authorization_pending' });
+      return json({ id_token: idToken({ sub: 'user-1', exp: 2_000 }), refresh_token: 'refresh-1', expires_in: 900 });
+    }
+    if (url.includes('/users/me/workspaces')) return json({ workspaces: [{ id: 'ws-1', organization_id: 'org-1' }] });
+    if (url.includes('/billing/budget')) return json(budget);
+    throw new Error(`unexpected request: ${url}`);
+  };
+}
+
+for (const [label, budget] of [
+  ['no allowance', { vibe_budget: { usage_percentage: 1 } }],
+  ['zero allowance', { vibe_budget: { usage_percentage: 1, initial_budget: 0 } }],
+]) {
+  test(`device login refuses a ${label} before storing anything`, async (t) => {
+    const dir = tempDir(t);
+    const manager = new CredentialManager({
+      config: managerConfig(dir),
+      fetchImpl: deviceLoginFetch(budget),
+      logger: nullLogger(),
+      now: () => 1_100_000,
+    });
+    await assert.rejects(
+      () => manager.loginDeviceCode(),
+      (error) => error instanceof AuthError && error.code === 'seat_missing',
+    );
+    assert.equal(readJson(credentialPath(dir)), undefined);
+    assert.equal(readJson(tenantPath(dir)), undefined);
+  });
+}
+
+test('an oversized control-plane body rejects before parsing', async () => {
+  const oversized = JSON.stringify({
+    padding: 'x'.repeat(2_100_000),
+    process_id: 'proc-1',
+    sign_in_url: 'https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1',
+    poll_url: 'https://console.mistral.ai/api/vibe/sign-in/proc-1',
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+  });
+  let exchangeCalls = 0;
+  await assert.rejects(
+    () => browserSignIn({
+      fetchImpl: async (url) => {
+        if (url === 'https://console.mistral.ai/api/vibe/sign-in') return new Response(oversized);
+        exchangeCalls += 1;
+        throw new Error(`unexpected request: ${url}`);
+      },
+      onAuth: () => {},
+    }),
+    (error) => error instanceof AuthError && error.code === 'control_plane_too_large',
+  );
+  assert.equal(exchangeCalls, 0);
 });
