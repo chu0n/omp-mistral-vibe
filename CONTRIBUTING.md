@@ -1,465 +1,502 @@
 # Contributing
 
-## What this project is
+## Scope and invariants
 
 `omp-mistral-vibe` registers a Mistral Vibe coding seat as a native Oh My Pi
-(OMP) provider under the id `mistral-vibe`. It publishes the seat's models,
-sends the Vibe client identity on every turn, and stores its credential in
-OMP's own credential slot. The repository also contains `proxy/`, an optional
-standalone HTTP server for clients that cannot load an OMP extension, and
-`scripts/capture-proxy.ts`, the evidence tool used to inspect the wire.
+(OMP) provider under the id `mistral-vibe`. It publishes the seat's live models,
+sends the Vibe client identity on every turn, and stores its credential in OMP's
+credential slot. `proxy/` is an optional standalone HTTP server for clients that
+cannot load an extension; `scripts/capture-proxy.ts` is the evidence instrument.
 
-The project is unofficial and unaffiliated with Mistral AI or the OMP project.
-It uses the public OAuth client and public API surface that the Mistral Vibe CLI
-uses, with the account holder's own subscription. It does not bypass billing,
-share credentials between people, or grant access to another account.
+The project is unofficial and unaffiliated with Mistral AI or the OMP project. It
+uses the public OAuth client and the public API surface the Vibe CLI uses, with the
+account holder's own subscription. It does not bypass billing, share credentials
+between people, or grant access to another account. The technique has prior art
+(`vibe2api`, `mistral-gateway`, `mistral2api`, `miserable-proxy`,
+`smol-omp-vibe-acp`); do not describe the project as the first implementation.
 
-The technique has prior art. Public projects including
-`dumbzombies/vibe2api`, `Classic298/mistral-gateway`,
-`Beiyu114514/mistral2api`, `teppyboy/miserable-proxy`, and
-`int3rrobang/smol-omp-vibe-acp` converged on the same broad approach: reuse a
-Vibe credential, reproduce the client identity, and expose an
-OpenAI-compatible surface. This repository's specific contribution is the OMP
-integration, the tenant-before-refresh ordering, and the dated control recorded
-in [docs/evidence.md](docs/evidence.md). Do not describe the project as the
-first implementation of the pattern.
+Read [docs/protocol.md](docs/protocol.md) and
+[docs/evidence.md](docs/evidence.md) before changing authentication, request
+shaping, or a documented claim.
 
-Read [docs/billing.md](docs/billing.md) before changing anything that touches
-authentication or request shaping. Read [docs/evidence.md](docs/evidence.md)
-before adding a claim to a document.
+**The rule that outranks the others: never move traffic off the Vibe seat.** The
+API decides the billing bucket from the request shape — the bearer, the two tenant
+headers, the Vibe user agent, a stable affinity value, and metadata with
+`client_name: "vibe_client"` and `call_source: "vibe_code"`. A request that
+authenticates but lacks the shape bills the API allowance. This is measured
+behavior, not a vendor guarantee.
 
-## The rule that outranks the others
+Billing-critical files: `vibeMetadata()` and the provider header function in
+`extensions/lib/provider.ts`, `shapeRequestBody()` in `extensions/lib/request.ts`,
+the wrapper in `extensions/lib/native.ts`, and `proxy/shape.mjs`. Do not tidy them,
+add fields the Vibe CLI does not send, or remove a compat flag because it looks
+redundant. `--shape minimal` in the proxy is a debug mode, not a supported
+deployment.
 
-Never move traffic off the Vibe seat. The API decides the billing bucket from
-the request shape: the bearer, the two tenant headers, the Vibe user agent, a
-stable affinity value, and metadata with `client_name: "vibe_client"` and
-`call_source: "vibe_code"`. A request that authenticates but lacks the client
-shape bills the API allowance. A request that carries the shape bills the Vibe
-seat. This is a measured behavior, not a vendor guarantee; the policy risk is
-recorded in [docs/billing.md](docs/billing.md).
+## Setup
 
-The billing-critical code is:
+The repository is plain source: no build step, no runtime dependency. The
+toolchain is OMP, Bun for the extension and capture tool, and Node `20.10` or
+newer for the proxy.
 
-- `vibeMetadata()` and the provider header function in
-  `extensions/lib/provider.ts`
-- `shapeRequestBody()` in `extensions/lib/request.ts`
-- `proxy/shape.mjs`
+1. Clone the repository and work from the checkout root.
+2. Link the extension: `omp plugin link .`, then `omp plugin list`.
+3. Keep the default profile on the published package and test unreleased work in
+   its own profile:
 
-Do not tidy these files, add fields the Vibe CLI does not send, or remove a
-compat flag because it looks redundant. The flags keep OMP's additions inside
-the schema the API accepts. `--shape minimal` in the proxy is a debug mode, not
-a supported deployment.
+   ```sh
+   omp plugin install omp-mistral-vibe     # default profile: npm copy
+   omp --profile omp-dev plugin link .     # test profile: this checkout
+   omp --profile omp-dev plugin doctor
+   omp --profile omp-dev
+   ```
 
-## Development setup
+   `omp-dev` keeps its own credentials, sessions, and settings under
+   `~/.omp/profiles/omp-dev`; its plugin entry is a symlink to the checkout, so
+   uncommitted edits load on the next session. It needs its own
+   `/login mistral-vibe`. Remove it with
+   `omp --profile omp-dev plugin uninstall omp-mistral-vibe`, or delete the profile
+   directory. Both profiles report the same version string, so name the profile,
+   not the version, when recording a result.
+4. Sign in through `/login` or `omp login mistral-vibe`. The sheet asks for the
+   risk first, then the method. All three methods store the one credential; see
+   [docs/user-guide.md](docs/user-guide.md#alternate-sign-in).
+5. Run from source: `omp -p 'hi' --model mistral-vibe/mistral-large-4-0`. Model
+   references are `mistral-vibe/<wire id>`; the provider id is `mistral-vibe` and
+   so is the login entry; the command is `/mistral-vibe`. OMP hides an OAuth
+   provider until a credential exists.
+6. Optional: `cd proxy && node main.mjs login && node main.mjs serve`.
+7. Optional evidence capture: see [Capture workflow](#capture-workflow).
 
-The repository is plain source. There is no build step and no runtime
-dependency. The supported toolchain is OMP, Bun for the extension, its
-tests, and the capture tool, and Node `20.10` or newer for the proxy.
+`MISTRAL_VIBE_BASE` moves the API base and is read when the provider registers, so
+a change needs a restart. A new sign-in needs no restart, because the tenant is
+resolved per request. The proxy does not read OMP's credential store and loads no
+`.env` file implicitly.
 
-The authoritative setup instructions, environment matrix, platform notes,
-capture-proxy invocation, and release checklist are in
-[docs/development.md](docs/development.md). Use that page rather than repeating
-its commands in a new guide.
-
-A working checkout normally follows this sequence:
-
-1. Run `omp plugin link .` from the repository root.
-2. Start a new OMP session so the extension is loaded.
-3. Sign in through `/login`, or through `omp login mistral-vibe` from a
-   terminal; the sheet asks for the account risk first, then the method.
-4. Select a model as `mistral-vibe/<wire id>`.
-
-The provider id is `mistral-vibe`, and it is also the one login entry.
-`MISTRAL_VIBE_METHOD` selects a method for automation. OMP keys
-credentials by the exact provider id, so changing the id is a sign-in event, not
-a display change. Model references are `mistral-vibe/<wire id>`; the command
-remains `/mistral-vibe`.
-
-`MISTRAL_VIBE_BASE` moves the API base for the extension and is read when the
-provider registers. Changing it requires a restart. A new sign-in does not
-require a restart, because the provider's headers are a function resolved on
-every request. The proxy is a separate package under `proxy/`; it does not read
-OMP's credential store and does not load a `.env` file implicitly.
+Platform note: commands are identical on Windows, macOS, and Linux. The reported
+machine differs because the metadata reproduces the CLI's spelling: `win32`
+reports as `windows`, `x64` as `amd64`, and the terminal name comes from the
+environment. POSIX `0600` is advisory on Windows.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `extensions/index.ts` | Extension entry point: provider registration, the `/mistral-vibe` command, request hook, session timer, and status painting. |
-| `extensions/lib/` | Provider catalogue and headers (`provider.ts`), per-call shaping (`request.ts`), risk gate and login methods (`plan.ts`), console browser sign-in (`browser-signin.ts`), OIDC device-grant fallback (`device-auth.ts`), outbound deadline (`http.ts`), and the wordmark (`branding.ts`). |
-| `proxy/` | The standalone `mistral-vibe-proxy` package: HTTP server, four dialect adapters, shaping, credential store, configuration, logging, and its own tests. |
-| `tests/` | The Bun suite, including the provider contract and the proxy tests Bun discovers. |
-| `proxy/test/` | The proxy suite on its shipped Node runtime. |
-| `scripts/` | `capture-proxy.ts`, the evidence instrument. It is never loaded by OMP or by the proxy. |
-| `docs/` | The flat documentation set. Start at [docs/README.md](docs/README.md). |
-| `assets/` | The Mistral wordmark printed by the command. |
-| Root files | `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `HANDOFF.md`, `LICENSE`, `package.json`, `.env.example`, `.gitattributes`, `.gitignore`. |
+| `extensions/index.ts` | Provider stream/usage registration, login entry, footer lifecycle, `/mistral-vibe`; no global request hook or independent timer |
+| `extensions/lib/provider.ts` | Provider record, model projection, client identity block, header function, discovery callback, login entry |
+| `extensions/lib/catalog.ts` | Live membership: fetch, boundary validation, reviewed enrichment, unknown-price rows, identity-scoped cache, failure policy |
+| `extensions/lib/request.ts` | Per-call payload rewrite, turn classifier, `reasoning_content` removal, strict privacy |
+| `extensions/lib/native.ts` | Provider-scoped wrapper: selected tenant headers, composed payload callback, single delegation to the guarded OpenAI adapter |
+| `extensions/lib/usage.ts` | Credential-scoped native usage projection; informational API/PAYG counters |
+| `extensions/lib/plan.ts`, `browser-signin.ts`, `device-auth.ts`, `http.ts`, `branding.ts` | Sign-in flows, refresh, tenant discovery, quota cache, deadline, wordmark |
+| `proxy/` | Standalone server, four dialect adapters, credential store, its tests |
+| `scripts/capture-proxy.ts` | Evidence tool: mock or forward the wire |
+| `tests/` | Bun suite, including the provider contract and proxy files Bun discovers |
+| `docs/` | Flat documentation set; start at [README.md](README.md) |
 
 ## Checks
 
-Run the checks that match the change. The first three are offline and are the
-minimum before a commit that touches code, tests, configuration, or docs. The
-authoritative command reference, including the capture-proxy workflow and the
-live-check procedure, is [docs/development.md](docs/development.md); the table
-below states the acceptance criteria.
-
-| Command | What it proves | Requirements |
+| Command | What it proves | Needs |
 |---|---|---|
-| `bun test` | The Bun run. It includes the extension suite and the proxy tests Bun discovers. | Bun; offline |
-| `npm run test:proxy` | The proxy suite on Node. | Node `20.10` or newer; offline |
-| `omp plugin doctor` | The linked package parses and the host reports its health summary. It reports no errors, including a `plugin:omp-mistral-vibe` line; the total includes every installed plugin, so compare the error count. | OMP; offline |
-| `omp models mistral-vibe` | Every catalogue model with context, output cap, ladder, and vision flag. | A stored `mistral-vibe` credential |
-| `/mistral-vibe doctor` | Live `GET /billing/budget` and `GET /models` probes, reported as status codes only. | A stored credential and network access |
+| `bun test` | The extension suite and every proxy test file | Nothing; offline |
+| `npm run test:proxy` | The proxy on the runtime it ships on | Node `20.10` or newer; offline |
+| `omp plugin doctor` | The linked package parses; manifest, version, health | Nothing; offline |
+| `omp models mistral-vibe` | The credential's live roster with reviewed context, cap, and ladder | A stored credential |
+| `/mistral-vibe doctor` | Live budget and model probes, status codes only | A signed-in credential |
 
-Two distinctions matter:
+`bun test` discovers the proxy files, so a proxy edit fails at the root. The Node
+run is still required: it proves the package works on the runtime it ships on.
+`omp plugin doctor` reports the linked package as healthy with no errors; the
+number of checks depends on what else is installed, so compare the error count.
+`omp plugin doctor` is the host's health check; `/mistral-vibe doctor` is this
+provider's live connectivity command. Neither substitutes for the other.
 
-- `omp plugin doctor` is the host's plugin health check. `/mistral-vibe doctor`
-  is this provider's live connectivity command. They are different checks and
-  neither substitutes for the other.
-- `bun test` discovers the proxy suite, but that is not a substitute for
-  `npm run test:proxy`. The Node run proves the proxy works on the runtime it
-  ships on. Run both.
+Run `omp models mistral-vibe` after sign-in, and the live probe after any change
+to credentials, base URL, or shaping. Live checks are not part of the automated
+suite; record what you ran and observed in the change description.
 
-Live checks are not part of the automated suite. Record what you ran and what
-you observed in the change description. For a credential or shaping change,
-record the seat and API meter readings before and after one short turn, with
-account identifiers removed.
+## Model, price, and ladder changes
 
-## Change procedures
+Membership is live: the extension registers `models: []` with `fetchDynamicModels`
+and applies the seat's successful roster. **Do not add a static host model list or
+edit a `CATALOG` in `provider.ts`; that recipe is obsolete.** Reviewed data is
+enrichment and cold-start fallback, in `REVIEWED_CATALOG` in
+`extensions/lib/catalog.ts`, mirrored in `proxy/catalog.mjs`.
 
-The edit sequence and test commands for each change type are in
-[docs/development.md](docs/development.md). This section states the invariants a
-change must preserve and the documents it must update.
+To add or change a reviewed row:
 
-### Adding or changing a model
+1. Read the vendor page. The price list gives input, cached input, and output; the
+   model card gives any output cap and confirms the context window. The seat
+   catalogue as the CLI caches it confirms the id, window, vision flag, and ladder,
+   and records no output cap. Keep the URL and read date for
+   [docs/evidence.md](docs/evidence.md).
+2. Edit the `REVIEWED_CATALOG` row: `cost.input`, `cost.cacheRead`, `cost.output`
+   in USD per million, `contextWindow` in tokens. Add `maxOutput` only when the
+   vendor publishes a cap; delete it when a cap is withdrawn. Leave `cacheWrite` at
+   0 — Mistral publishes no cache-write fee.
+3. Mirror the row into `proxy/catalog.mjs`. `tests/unit.test.ts` compares the two
+   tables row by row (id, name, context, vision, ladder, effective cap, all four
+   rates) and fails until they agree.
+4. Extend the tests: the four rates of Large 4, the output rate of Medium 3.5, the
+   `maxTokens` of GLM 5.3, the zero input of the free tier, and that every other
+   reviewed id is priced above zero.
+5. Update [docs/models.md](docs/models.md) and the dated row in
+   [docs/evidence.md](docs/evidence.md).
+6. Run `bun test`, then `npm run test:proxy`, then check what the host displays.
+   Restart OMP after editing the table; reviewed rows are projected from discovery.
 
-The catalogue is static in both packages. OMP can call `fetchDynamicModels` for
-an extension provider, but a live row carries no price or reasoning ladder, so
-this provider registers no hook. Take the id, context window, and
-vision flag from the seat's live `GET /v1/models` response. Take the reasoning
-ladder and output cap from the vendor model card. Take the price from the
-vendor price page or price list.
+A live id needs no code change to be usable: it is included with zero rates, the
+vendor context or a 262,144 fallback, the vendor ladder, and a 16,384 local
+budget, and sends no wire cap. Adding a reviewed row is how an id gains a price, a
+display name, and an exact output policy. Stock OMP renders the zero card as
+unknown pricing, never `free`, so do not "fix" the label with a fake price.
 
-Make the change in all of these places:
+Reasoning ladders: read the accepted values from the model card, do not copy a
+neighbour's ladder, and omit `none` unless the vendor accepts it. `thinking.efforts`
+lists picker levels; `effortMap` is generated by the clamp. `thinkingFor()` is the
+reviewed fallback; `effortForLadder()` clamps against the active row's live ladder.
+Extend the clamp tests (exact pass-through, adjacent boundary, `off`, unknown
+model) and [docs/models.md](docs/models.md#reasoning-ladders). An undocumented
+ladder is an inference; record it as one, and remove a level if a live call rejects
+it.
 
-1. The `CATALOG` array in `extensions/lib/provider.ts`.
-2. The mirror in `proxy/catalog.mjs`.
-3. The provider tests and the proxy catalogue test.
-4. [docs/models.md](docs/models.md).
-5. The dated entry in [docs/evidence.md](docs/evidence.md).
+Verifying a catalogue change: `bun test` covers parser boundaries,
+empty-versus-failure, cache corruption, and discovery identity. A live check uses a
+disposable profile after a credential exists. Check, in order: a novel id with no
+reviewed row is listed with zero rates; one malformed entry is skipped while a
+non-catalogue body falls back to the last good roster; `{models:[]}` lists nothing;
+a later failure keeps that empty last-good; a smaller roster retires omitted ids;
+and a second credential never sees the first one's cached roster. Remember the
+stock host cache: plain `omp models` may show the previous credential's roster for
+roughly two hours, while `session_start` forces an online refresh.
 
-Set `maxOutput` only where the vendor publishes a cap. Rows without one fall
-back to `MAX_TOKENS` (32000). Keep `cacheWrite: 0`; Mistral publishes no
-cache-write fee. A paid id must have at least one non-zero rate, or OMP renders
-it as free. `PLAN_MODEL_COUNT` derives from the array; do not hard-code a count
-in status text or tests. Restart OMP after a catalogue edit because model rows
-are projected at registration.
+## Request shaping
 
-### Changing a price
-
-Change the extension row, the proxy row, [docs/models.md](docs/models.md), and
-the evidence entry. Every record carries four USD-per-million rates: `input`,
-`output`, `cacheRead`, and `cacheWrite`. The last one is zero on every current
-row. A paid model with four zero rates is a defect: OMP labels it free and the
-spend display stops being meaningful. State the read date in the evidence entry
-so a later maintainer knows whether the price is current.
-
-### Changing a reasoning ladder
-
-Change the `reasoning` array in the extension and the mirror in the proxy. The
-model projection maps the picker levels into `thinking.effortMap` and omits
-`none` from `thinking.efforts`, because OMP sends an explicit `off` for that
-case. `thinkingFor()` rounds any wider OMP level down to the highest accepted
-value at or below it, never to `none`, so the picker can offer a level the model
-does not accept without producing a rejected request.
-
-A documented vendor ladder is the source. An undocumented ladder is an
-inference: record it as such, and remove a level if a live call rejects it.
-Extend the clamp tests and [docs/models.md](docs/models.md) in the same change.
-Do not add a level because it seems plausible.
-
-### Changing request shaping
-
-This is the highest-risk change in the repository. The extension edits the
-payload OMP is about to send; the proxy rebuilds a body from an allowlist. They
-must agree on every billing field even though they implement the rewrite
-differently.
+| File | Role |
+|---|---|
+| `shapeRequestBody()` in `extensions/lib/request.ts` | Per-call metadata, temperature, `thinking`/`reasoning_content` removal, effort clamp |
+| `vibeMetadata()` in `extensions/lib/provider.ts` and the selected-key wrapper in `extensions/lib/native.ts` | Identity block, header function, selected tenant, plan-metadata snapshot |
+| `proxy/shape.mjs` | Allowlist rebuild for the four client dialects |
 
 Keep these invariants:
 
-- `metadata.client_name` is `vibe_client`; the extension uses it to recognise
-  its own requests and leave other providers alone.
-- `metadata.call_source` is `vibe_code`.
-- The user agent is `mistral-client-python/Mistral-Vibe/<version>`.
-- `x-affinity` is present and stable for the process.
-- Both `x-external-organization-id` and `x-external-workspace-id` are present
-  when the credential needs them.
-- `compat.supportsStore` is `false`; `compat.thinkingFormat` is `openai`;
-  `compat.maxTokensField` is `max_tokens`; `compat.mistralReasoningContentParts`
-  is `true`.
-- `thinking` is deleted from the body and `reasoning_content` is deleted from
-  every message.
-- Every outbound call made by the extension goes through `boundedSignal()`.
+- `metadata.client_name` is `vibe_client`; the extension uses it to recognise its
+  own requests and leave other providers alone.
+- `metadata.call_source` is `vibe_code`. The wrapper snapshots that block before
+  caller hooks and re-stamps it if a replacement payload omits it.
+- The user agent is `mistral-client-python/Mistral-Vibe/<version>`; `x-affinity` is
+  the host session id; tenant headers come only from the selected credential.
+- `compat.supportsStore` is `false`; `thinkingFormat` is `openai`;
+  `maxTokensField` is `max_tokens`; `mistralReasoningContentParts` is `true`.
+- `thinking` is deleted from the body and `reasoning_content` from every message.
+- No implicit `max_tokens`, `prompt_cache_key`, or `stream_options` is sent. An
+  explicit caller cap, a published cap, and hook replacements survive.
+- Every outbound call the extension makes goes through `boundedSignal()`.
 
 Prove the change with one short live turn and a budget read before and after:
-`vibe_budget.usage_percentage` moves and `api_budget.usage_percentage` does not.
-If the API meter moves, stop and restore the shape rather than retrying the
-turn. Update [docs/protocol.md](docs/protocol.md) and
-[docs/billing.md](docs/billing.md) in the same commit.
+`vibe_budget.usage_percentage` moves and `api_budget.usage_percentage` does not. If
+the API meter moves, stop and restore the shape rather than retrying the turn.
+Update [docs/protocol.md](docs/protocol.md) and [docs/models.md](docs/models.md) in
+the same change.
 
-### Changing login or credential handling
+The proxy rebuilds from an allowlist; the extension composes caller `onPayload` and
+shapes the prepared result last through provider `stream`, not a session request
+hook. Preserve request-specific effort, explicit native cache keys, and retention
+none. Chat HTTP/SSE behavior stays delegated once to the public native adapter.
 
-The relevant code is `extensions/lib/plan.ts`, `extensions/lib/browser-signin.ts`,
-`extensions/lib/device-auth.ts`, `extensions/lib/provider.ts`,
-`extensions/index.ts`, and the proxy's `auth.mjs`, `store.mjs`, and
-`main.mjs`.
+## Login and credentials
 
-All three sign-in methods must pass the account-risk gate before any browser,
-device code, or network action. Browser sign-in requires a `vibe_budget` from
-`GET /billing/budget` after minting. Manual sign-in first validates the key
-against `GET /models` and then requires the same budget. A key that
-authenticates without a Vibe budget is refused and not stored. Both return a
-string, which OMP stores as an `api_key` credential with no refresh token. The
-device grant must discover the tenant before storing its OAuth credential.
+Relevant code: `extensions/lib/plan.ts`, `browser-signin.ts`, `device-auth.ts`,
+`provider.ts`, `index.ts`, and the proxy's `auth.mjs`, `store.mjs`, `main.mjs`.
 
-The refresh ordering is deliberate. The extension resolves the tenant before
-spending the refresh token, because OMP persists the rotated pair only after
-the handler returns and the token is single-use. The proxy persists the rotated
-pair before its tenant lookup, for the same reason from the opposite direction.
-Do not reverse either order.
+All three methods must pass the account-risk gate before any browser, device code,
+or network action. Browser sign-in requires a `vibe_budget` after minting. Manual
+sign-in first validates against `GET /models`, then requires the same budget. A key
+that authenticates without a Vibe budget is refused and not stored; both key paths
+return a string, which OMP stores as an `api_key` credential with no refresh token.
+The device grant discovers the tenant before storing its OAuth credential.
 
-Retry only the failures that mean "try again": 5xx, 429, and network errors on
-the token endpoint, with the documented delay and `Retry-After` cap. Never retry
-a 4xx other than 429. Do not print, log, or return a credential value. The TUI
-prompt uses `secret: true`; the terminal login path is host-controlled and may
-echo standard input, so do not add a key to a command line or a log.
+The refresh ordering is deliberate. The extension resolves the tenant and
+convenience quota before spending the refresh token, because OMP persists the
+rotated pair only after the handler returns and the token is single-use. The proxy
+persists the rotated pair before its tenant lookup, for the same reason from the
+opposite direction. Do not reverse either order. Do not add an asynchronous
+validation after rotation.
 
-Update [SECURITY.md](SECURITY.md), [docs/omp.md](docs/omp.md), and
-[docs/diagnostics.md](docs/diagnostics.md) in the same change.
+**Retry rules are per phase.** The extension's rotating refresh POST runs once: no
+replay after `429`, `5xx`, cancellation, or an ambiguous network failure, because
+the server may already have consumed the grant. Discovery, device polling, and the
+sign-in exchange keep bounded transient retries; they are not the rotating POST.
+Never retry a `4xx` other than `429`. The proxy follows the same invariant: one
+rotating POST, an unresolved result that asks for a new login, and separate
+discovery/device-poll/exchange retries. Do not copy the discovery rule onto the
+rotating grant.
 
-### Changing the proxy protocol layer
+Do not print, log, or return a credential value. The TUI prompt uses `secret:
+true`; the terminal login path is host-controlled and may echo standard input, so
+do not add a key to a command line or a log. Update
+[SECURITY.md](SECURITY.md), [docs/omp.md](docs/omp.md), and
+[docs/user-guide.md](docs/user-guide.md) in the same change.
 
-The proxy supports OpenAI Chat Completions, legacy OpenAI completions, OpenAI
-Responses, and Anthropic Messages. It converts each dialect into one upstream
-body. Do not add a client dialect by forwarding the client body: rebuild it from
-an allowlist, preserve tools and usage, and reject unsupported semantics with a
-clear error instead of silently dropping them.
+## Proxy changes
 
-Preserve the proxy guards:
+The proxy supports OpenAI Chat Completions, legacy completions, OpenAI Responses,
+and Anthropic Messages, and converts each into one upstream body. Do not add a
+dialect by forwarding the client body: rebuild from an allowlist, preserve tools
+and usage, and reject unsupported semantics with a clear error.
 
-- Loopback bind by default.
-- A non-loopback bind requires `--token` unless `--allow-anonymous` is set.
-- `Origin` must match `--allow-origin`; there is no wildcard CORS.
-- The `Host` header is checked on a loopback bind; use `--public-host` for a
-  known external name.
-- Bodies are capped and parsed before shaping.
-- A static key comes only from `VIBE_API_KEY`, `--api-key`, `--api-key-file`,
-  or the configured key-file variable. Ambient `MISTRAL_API_KEY` is ignored.
-- The static key is validated against `vibe_budget` before the port opens.
-- The credential store is written atomically with mode `0600`, and a data
-  directory inside a git worktree is refused.
+Preserve the guards: loopback bind by default; a non-loopback bind requires
+`--token` unless `--allow-anonymous`; `Origin` must match `--allow-origin`; the
+`Host` header is checked on a loopback bind; bodies are capped and parsed before
+shaping; a static key comes only from `VIBE_API_KEY`, `--api-key`, or
+`--api-key-file`; the key is validated against `vibe_budget` before the port opens;
+the credential store is written atomically with mode `0600`; a data directory
+inside a git worktree is refused.
 
-Add or extend tests for every dialect you touch, update
-[docs/proxy-internals.md](docs/proxy-internals.md) and
-[proxy/README.md](proxy/README.md), and do not introduce a dependency. The proxy
-runs on Node built-ins and `fetch` only.
+Add a request and response fixture in `proxy/test/compat.test.mjs` and one
+end-to-end case in `proxy/test/server.test.mjs` for a dialect change. Update
+[proxy/README.md](proxy/README.md) and the wire rules in
+[docs/protocol.md](docs/protocol.md). No dependency.
 
-### Changing a command or status output
+## Commands and status output
 
-The handler and the unknown-argument reply both live in `extensions/index.ts`.
-Keep them in step, update [docs/user-guide.md](docs/user-guide.md), and test the
-registered handler directly. The status timer belongs to the session: start it
-from `session_start`, clear it from `session_shutdown`, and do not perform
-network work from `turn_end`. The wordmark is printed above `status`, `quota`,
-and `doctor`; control verbs stay plain. No command prints a token or a full
-tenant id.
+The handler and the unknown-argument reply both live in `extensions/index.ts`. Keep
+them in step, extend `getArgumentCompletions`, document a verb in
+[docs/user-guide.md](docs/user-guide.md), and test the registered handler directly.
+No command prints a token or a full tenant id. The wordmark is printed above
+`status`, `quota`, and `doctor`; control verbs stay plain.
 
-### Changing documentation
+## Capture workflow
 
-Documentation changes follow the same rule as code changes: the evidence comes
-first. Add or amend the entry in [docs/evidence.md](docs/evidence.md), then
-update the page that owns the fact. Do not harden an Open claim into a
-user-facing guarantee.
+`scripts/capture-proxy.ts` sits between a client and Mistral, records what crossed
+the wire, and can answer every request itself. It is a diagnostic instrument: the
+provider does not import it, and no turn needs it.
 
-The documentation set is flat under `docs/`. Do not add subdirectories. Link
-only to pages in this set, and use relative links. The old nested pages were
-removed after their replacements landed; `docs/README.md` is the canonical
-index.
+| Mode | Selected by | Answers requests | Reaches Mistral | Use |
+|---|---|---|---|---|
+| Mock | `CAPTURE_UPSTREAM` unset | Itself | No | Inspect what a client sends without spending allowance |
+| Forward | `CAPTURE_UPSTREAM=<origin>` | Relays | Yes, with the caller's credential | See a real turn and its timing |
 
-## Evidence discipline
+Requirements: Bun (the script calls `Bun.serve`), a free port (`CAPTURE_PORT`,
+default `8899`), and a log path (`CAPTURE_LOG`, default `./capture.log`, truncated
+at startup). The server binds `127.0.0.1` only and has no authentication: any local
+process can send requests while it runs.
 
-Every load-bearing claim in a guide, README, or security page must trace to one
-of four evidence classes:
+```sh
+bun scripts/capture-proxy.ts
+CAPTURE_UPSTREAM=https://api.mistral.ai CAPTURE_TIMING=1 \
+  CAPTURE_LOG=capture.log bun scripts/capture-proxy.ts
+```
 
-| Class | Meaning |
-|---|---|
-| Measured | Observed on the wire or in a live account, with the method and date recorded. |
-| Verified in code | Confirmed against the shipped host, the vendor CLI package, or this repository's code and tests. |
-| Documented | Stated by Mistral's documentation or an OMP release note, with the read date. |
-| Open | Plausible or reported, not reproduced. Not a basis for code or a guarantee. |
+| Variable | Default | Effect |
+|---|---|---|
+| `CAPTURE_PORT` | `8899` | Listen port on `127.0.0.1` |
+| `CAPTURE_LOG` | `./capture.log` | Log file, emptied at start |
+| `CAPTURE_UPSTREAM` | unset | Origin for forward mode; unset selects mock |
+| `CAPTURE_TIMING` | unset | One `stream` row per upstream write |
+| `CAPTURE_SSE` | unset | Up to 400 characters of decoded chunk text per timing row; only with `CAPTURE_TIMING` |
 
-Rules that follow from the classes:
+`CAPTURE_SSE` records answer and thinking text, which is prompt-adjacent material.
+It is opt-in; set it only for the capture that needs text, then delete the log.
 
-- A new behavior gets a new entry; a contradicting measurement corrects the
-  existing entry rather than creating a second explanation.
-- A claim that cannot be sourced is recorded as Open, together with the test
-  that would settle it. It is not softened in the prose and it is not used as a
-  premise.
-- Captures are evidence, not artifacts. Do not commit a capture log. Record the
-  observation and its method, and keep the log local.
-- Dates are provenance. Use a date to say when a vendor page was read or a
-  control was run; do not write a session narrative.
-- A vendor policy statement is not a technical guarantee. The measured behavior
-  and the published policy can both be true; record both.
-- Prices, model ids, ladders, and context windows are sourced values. Do not
-  infer one from another or copy a figure without a source.
-- When a vendor notice or an OMP release changes a premise, re-measure before
-  updating the guide. If the measurement is not possible, mark the claim Open.
+For OMP, set `MISTRAL_VIBE_BASE=http://127.0.0.1:8899/v1` and restart, because the
+endpoint is read at registration. A tenant discovered at sign-in applies without a
+restart. For the Vibe CLI, back up `~/.vibe/config.toml`, append a provider with
+`api_base` at the proxy and `preserve_api_base = true`, run the turn with a
+placeholder `MISTRAL_API_KEY`, then restore the backup.
 
-## Documentation rules
+The mock answers `GET /v1/models` with `mistral-large-4-0` and `zai-glm-5-3`, and
+any `/chat/completions` path with SSE: a `bash` tool call when the request has
+tools and no `tool` message yet, otherwise the text `captured-ok`. It has no
+`/billing/budget` and no `/users/me/workspaces`, so a quota read falls back to the
+cache and a fresh sign-in pointed at it fails at workspace discovery. The mock's
+tool call means one prompt produces a `main_call` and a `secondary_call`; that is
+intended.
 
-- Write in professional, direct English. Use the second person in guides and
-  the present tense for behavior.
-- Keep paragraphs short. Use a table only for a comparison or a reference list.
-- Do not use emoji, chatty asides, or the words "simply", "just", or
-  "obviously".
-- Do not include a credential value, token, tenant id, account id, email
-  address, absolute local path, or private conversation. Use angle-bracketed
-  placeholders such as `<id token>`, `<organization id>`, and `<session id>`.
-- Do not describe a planned feature as shipped. If it is not implemented, say
-  so and link to the open question.
-- Link, do not duplicate. Each fact has one owner:
+The log is one JSON object per line. `authorization` is recorded as a length,
+every key, token, cookie, secret, and `x-external-*` header is `<redacted>`,
+messages become an index-to-role map, and tools become a count. Forward mode adds
+an upstream status row with up to 8000 characters of a non-streaming JSON body, and
+timing rows with `at`, `gap`, `bytes`, and `encoding`. Reading timing: the first
+gap is prefill and queueing; 2–26 ms gaps are healthy; a single gap near the
+watchdog is a stall; no `stream` rows means mock mode, a non-SSE answer, or the
+timing flag unset.
+
+Safety and cleanup: keep logs local (`*.log` and `capture.log` are gitignored; do
+not force-add); treat a log as account-adjacent even though credentials are
+lengths; forward mode spends allowance, so use an account you own; stop the proxy,
+unset `MISTRAL_VIBE_BASE`, restore any CLI config, restart OMP, and delete the log.
+The capture header mapper lives inside the Bun server and has no unit test; repeat
+a manual capture after changing it. The response is re-framed, so upstream headers
+such as `content-encoding` are dropped; one decode error behind the proxy remains
+unexplained.
+
+## Safe live-test recipes
+
+**Billing control.** Use a dedicated account you own. Read both meters, send one
+short turn, read both again. Stop if the API meter moves; do not retry, and do not
+strip fields on a production account. Record the date, the account class, and which
+meter moved — never an account or tenant id.
+
+**Non-Vibe key refusal.** Use a key from an account with no Vibe plan. Read the
+budget endpoint and confirm there is no `vibe_budget`; run the key login, expect the
+refusal, and confirm no credential was stored. Delete the key afterwards.
+
+**Terminal echo.** Use a disposable profile and a sentinel that is not a real key:
+`MISTRAL_VIBE_METHOD=api_key omp login mistral-vibe`, accept the risk, paste the
+sentinel, and observe. The provider rejects it and stores nothing. Clear the
+scrollback afterwards.
+
+**Credential CAS.** Do not edit the credential database. Reproduce only in a
+disposable profile with a scratch OAuth provider; if a real device credential is
+affected, sign in again rather than retrying the refresh.
+
+**Proxy live turn.** Keep the proxy on loopback, set a client token, and use a data
+directory outside the repository. Read `/v1/proxy/quota`, send one short turn, and
+read it again. Stop the server, remove the test directory, and clear the token from
+the shell.
+
+**OIDC refresh dependency.** Do not point the base at a stopped capture proxy while
+a refresh is due. If a refresh fails, wait out the five-minute block and run
+`/mistral-vibe doctor`.
+
+## Releasing
+
+Nothing on a workstation publishes. A version reaches npm only through GitHub
+Actions, and a release is a version bump plus a tag.
+
+`.github/workflows/release.yml` fires on a pushed `v*` tag: `bun test` must pass;
+the tag is compared with `package.json`; `npm run check:pack` requires every shipped
+extension source, the wordmark, README, licence, and manifest, with no test, proxy,
+or repository files; `npm publish --provenance` uploads with a signed statement
+through npm trusted publishing. `.github/workflows/check.yml` runs the suite and
+pack check on pushes and pull requests. A workflow file proves configuration, not
+that a remote run passed.
+
+```sh
+git switch main && git pull
+bun test                      # know the suite is green before tagging
+npm version patch             # or minor, or major
+git push origin main --follow-tags
+gh release create "v$(node -p "require('./package.json').version")" --generate-notes
+```
+
+The tag starts the release; `--follow-tags` pushes it. Derive the release tag from
+the manifest version rather than copying an old one. `patch` for a fix with no new
+surface, `minor` for a new model, command verb, or option, `major` for anything
+that changes what a caller gets.
+
+A published version is immutable; unpublishing is possible only within 72 hours,
+and by then a cache may hold it. Treat every publish as permanent. A failed run
+usually published nothing: fix the cause and bump again rather than reusing the
+number. To warn about a bad version, `npm deprecate`.
+
+`package.json` ships `extensions/` and `assets/mistral-logo.txt`, plus the
+manifest, README, and licence. The banner, tests, `docs/`, `scripts/`, and `proxy/`
+stay out. The npm README is the file as it stood at publish time, so a README edit
+needs a release before npm shows it; inspect with `npm pack --dry-run`. Keep this
+checkout linked; `omp plugin install` here would replace the working tree with the
+registry copy. Local `npm publish` is refused by the account's second factor and is
+not the route.
+
+The proxy is source only, `private: true`, and carries no release tag.
+
+## Evidence and documentation rules
+
+Every load-bearing claim traces to one class: **Measured**, **Verified in code**,
+**Documented**, or **Open**. `sourceVerified`, `runtimeReproduced`, and
+`vendorDocumented` distinguish methods within those classes. An Open claim is not a
+basis for a guarantee, and a worker-reported result is labelled until the coordinator
+joins it.
+
+- A new behavior gets a new row in [docs/evidence.md](docs/evidence.md); a
+  contradicting measurement corrects the row rather than starting a second story.
+- Captures are evidence, not artifacts. Do not commit a log; record the observation
+  and its method.
+- Dates are provenance, not narrative. Do not write session diaries.
+- A vendor policy statement is not a technical guarantee; record both when they
+  differ.
+- Prices, ids, ladders, and context windows are sourced values. Do not infer one
+  from another.
+- When a vendor notice or host release changes a premise, re-measure. If that is
+  impossible, mark the claim Open.
+- Workers' probes and reports under `.git/omp-native-audit/` are scratch, not
+  durable evidence; summarize a result before the scratch disappears.
+
+Each fact has one home:
 
 | Fact | Owner |
 |---|---|
-| Which allowance a request reaches, the budget endpoint, credential lifecycle | [docs/billing.md](docs/billing.md) |
-| Headers, body keys, metadata, streaming, session identity | [docs/protocol.md](docs/protocol.md) |
-| Model ids, context, output caps, prices, ladders | [docs/models.md](docs/models.md) |
-| OMP surface, sign-in sheet, projection, events, versions | [docs/omp.md](docs/omp.md) |
-| Components, request lifecycle, state ownership | [docs/architecture.md](docs/architecture.md) |
-| Proxy modules, translation rules, guards, error map | [docs/proxy-internals.md](docs/proxy-internals.md) |
-| Proxy install, flags, endpoints, client setup | [proxy/README.md](proxy/README.md) |
-| Setup, checks, environment, capture procedure | [docs/development.md](docs/development.md) |
-| Evidence classes, measurements, open questions | [docs/evidence.md](docs/evidence.md) |
-| Failures and diagnosis | [docs/diagnostics.md](docs/diagnostics.md) |
-| Porting the contract to another harness | [docs/porting.md](docs/porting.md) |
+| Wire, auth, metadata, stream, turn identity | [docs/protocol.md](docs/protocol.md) |
+| Membership, prices, limits, ladders | [docs/models.md](docs/models.md) |
+| Host surface, versions, upgrade gates | [docs/omp.md](docs/omp.md) |
+| Failure triage, blocks, timeouts, billing diagnosis | [docs/diagnostics.md](docs/diagnostics.md) |
+| Commands, status row, environment, logout | [docs/user-guide.md](docs/user-guide.md) |
+| Proxy operation | [proxy/README.md](proxy/README.md) |
+| Dated results, methods, open questions | [docs/evidence.md](docs/evidence.md) |
+| Reporting and trust boundaries | [SECURITY.md](SECURITY.md) |
 
-- A behavior change updates the owning page and the evidence entry in the same
-  commit. A code change with a stale document is a defect, not a follow-up.
-- New commands, flags, variables, or error messages are documented where a user
-  will look for them, not only in the changelog.
-- Every changelog entry opens with its release commit:
-  `Commit: [<short sha>](https://github.com/chu0n/omp-mistral-vibe/commit/<full sha>)`.
-  Keep the version heading and Added/Changed/Fixed structure; the line records
-  provenance, not a second summary.
-- Every Added/Changed/Fixed bullet ends with the commit that implemented it:
-  `— [<short sha>](https://github.com/chu0n/omp-mistral-vibe/commit/<full sha>)`.
-  Repeat the link when one commit implements several bullets. Do not group
-  links away from the change they describe. Verification bullets are
-  measurements, not implementation, and need no link.
+Documentation rules: keep the set flat under `docs/` and do not add subdirectories
+or a generator; link relative to files that exist; use angle-bracket placeholders
+(`<id token>`, `<org id>`, `<session id>`), never a credential, tenant id, email, or
+absolute local path; use the second person in guides and the present tense; write
+professional, direct English with no emoji, asides, "simply", "just", or
+"obviously"; do not describe planned work as shipped. A behavior change updates the
+owning page and the evidence row in the same commit. New commands, flags,
+variables, and error messages are documented where a user will look, not only in
+the changelog. The relative-link and heading-anchor check is manual; run it after a
+documentation edit.
+
+Changelog convention: each release opens with its commit link; every
+Added/Changed/Fixed bullet ends with the commit that implemented it, repeating the
+link when one commit covers several bullets. Verification bullets are measurements
+and need no link; do not repeat a suite count that the evidence ledger owns.
 
 ## Commits and review
 
-### Commit expectations
-
-- One concern per commit. Do not mix a code change with a documentation
-  rewrite, a test-only change, or an unrelated formatting pass.
-- Use an imperative subject. Explain the behavior and the evidence in the body,
+- One concern per commit. Do not mix a code change with a documentation rewrite or
+  a formatting pass.
+- Use an imperative subject; explain the behavior and the evidence in the body,
   including the checks you ran.
 - If a commit changes a test count, state the old and new counts.
-- If a commit changes billing or credentials, include the redacted before and
-  after meter readings or the reason a live check was not possible.
-- Do not commit a capture log, a credential export, a copy of OMP's credential
-  database, a tenant or quota cache, a proxy credential file, a `*.key` file, a
-  proxy data directory, or a `.env` file. Inspect the staged diff for accidental
-  secrets before every commit.
-- LF endings are enforced by `.gitattributes`. A CRLF write appears as a
-  whole-file diff; fix the file, do not commit the noise.
+- If a commit changes billing or credentials, include redacted before/after meter
+  readings, or the reason a live check was not possible.
+- LF endings are enforced by `.gitattributes`; a CRLF write appears as a whole-file
+  diff.
 
-### Review expectations
+Review the whole change, not only the diff. For shaping, check the complete client
+identity, the absence of `store`/`thinking`, the reasoning field, the tenant
+headers, and agreement between extension and proxy. For credentials, check the
+gate, all login methods, the refresh ordering, the API-key no-refresh path, and the
+absence of credential output. For the proxy, check the bind rules, token
+comparison, Origin and Host guards, body cap, allowlist, and data-directory
+refusal. At least one reviewer other than the author should review a billing-shape
+or credential-path change; a test run alone is not a review.
 
-Review the whole change, not only the diff. For a shaping change, check the
-complete client identity, the absence of `store` and `thinking`, the reasoning
-field, the tenant headers, and agreement between the extension and the proxy.
-For a credential change, check the risk gate, all login methods, the refresh
-ordering, the API-key no-refresh path, and the absence of credential output. For
-a proxy change, check the bind rules, token comparison, Origin and Host guards,
-body cap, allowlist, and data-directory refusal.
-
-At least one reviewer other than the author should review a change to the
-billing shape or the credential path. A review that only runs the test suite is
-not sufficient for those files.
-
-Before the first public push, decide whether to rewrite the existing commit
-author identity. There is no remote yet, so history can be rewritten without
-breaking anyone. After publication, do not rewrite shared history. The
-repository has no CLA or DCO automation; decide the contribution policy before
-accepting outside contributions. CI is not configured; do not claim a green
-check you did not run.
-
-### What not to commit
-
-- `.env` or any file containing a key, token, or client secret.
-- `*.log`, `capture.log`, or a capture directory.
-- OMP's credential database or a copy of it.
-- `proxy/credentials.json`, `proxy/tenant.json`, or a proxy data directory.
-- A tenant cache, quota cache, or UI preference file.
-- A generated certificate, private key, or keystore.
-
-The repository and proxy `.gitignore` files cover the common cases. They are not
-a substitute for checking the staged diff.
+Never commit a `.env`, `*.log`, `capture.log`, credential export, a copy of
+`~/.omp/agent/agent.db`, a tenant or quota cache, `proxy/credentials.json`,
+`*.key`, or a proxy data directory. Check the staged diff for secrets before every
+commit.
 
 ## Code conventions
 
-### Extension
+Extension: TypeScript ESM loaded as source, no build or bundler. Relative imports
+keep the `.js` specifier although the file is `.ts` (`./lib/provider.js`). Use
+`node:` built-ins and the host's `fetch`; no runtime dependency. Captured values
+live in the catalogue, not in command code. A provider id is persisted state; do
+not rename `mistral-vibe` without a migration plan and a sign-in note. Comments
+explain behavior or a constraint, not history.
 
-- TypeScript ESM, loaded as source by OMP. There is no build output and no
-  bundler.
-- Relative imports keep the `.js` specifier even though the file is `.ts`
-  (`./lib/provider.js`). This is required by the host's module loader.
-- Use `node:` built-ins and the host's `fetch`. Do not add a runtime
-  dependency.
-- Model ids, prices, and ladders are captured values. They live in the
-  catalogue, not in a second table in the command code.
-- A provider id is persisted state. Do not rename `mistral-vibe` without a
-  migration plan and a sign-in note.
-- Comments explain a behavior or a constraint. Do not write commit history or
-  personal notes in a comment.
+Proxy: plain `.mjs`, Node `20.10` or newer, no TypeScript, no build step, no
+dependency. Tests use `node --test`; do not use Bun-only APIs. Credential writes go
+through the atomic writer and the lock. A secret never appears in a log line, an
+error message, or a response header; header values are logged as a fingerprint or a
+length. `--shape minimal` and `--allow-anonymous` stay documented risk modes, never
+defaults.
 
-### Proxy
-
-- Plain `.mjs`, Node `20.10` or newer, no TypeScript, no build step, no runtime
-  dependency.
-- Tests use `node --test`; do not use Bun-only APIs in the proxy or its tests.
-- Credential writes go through the atomic writer and the lock. Do not write
-  `credentials.json` directly.
-- A client body is rebuilt from an allowlist. Do not forward an unknown field
-  into the strict upstream schema.
-- A secret is never written to a log line, an error message, or a response
-  header. Header values are logged as a fingerprint or a length, not as text.
-- The proxy does not read `MISTRAL_API_KEY` or any ambient vendor key. A static
-  key is explicit.
-- `--shape minimal` and `--allow-anonymous` are documented risk modes. Do not
-  make either the default.
-
-### Both packages
-
-- No runtime dependencies. If a dependency is unavoidable, treat it as a
-  security and maintenance review, not a convenience.
-- Keep the two catalogues in sync. The test suite compares them row by row.
-- Use `boundedSignal()` for every extension-initiated HTTP call. The default
-  deadline is 15 seconds; `MISTRAL_VIBE_HTTP_TIMEOUT_MS` changes it.
-- Error messages may include a status code and a short vendor reason. They must
-  not include a bearer, a refresh token, a tenant id, a request body, or a
-  header value.
-- Wire values are captured, never invented. If a field is not in the capture,
-  the host contract, or vendor documentation, do not add it.
-- `package.json` is `private: true` in both packages. Do not flip it, publish,
-  or tag a release without the decision recorded in [HANDOFF.md](HANDOFF.md).
-
-## Questions and decisions
-
-Open technical questions belong in [docs/evidence.md](docs/evidence.md), with
-the test or measurement that would settle them. Release and policy decisions
-belong in [HANDOFF.md](HANDOFF.md), so the next maintainer can see what is
-blocked and why. Security reports follow [SECURITY.md](SECURITY.md).
+Both: keep the two catalogues in sync (the suite compares them); use
+`boundedSignal()` for every extension-initiated HTTP call (default 15 seconds,
+`MISTRAL_VIBE_HTTP_TIMEOUT_MS`); error messages may include a status code and a
+short vendor reason but never a bearer, refresh token, tenant id, body, or header
+value; wire values are captured, never invented. Open technical questions belong in
+[docs/evidence.md](docs/evidence.md) with the test that would settle them.

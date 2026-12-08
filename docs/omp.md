@@ -2,16 +2,46 @@
 
 The plugin registers Mistral Vibe as an ordinary Oh My Pi (OMP) provider. This
 page records the host surface it depends on, what that surface accepts, and how to
-re-check it on a new host release. The current checkout was tested on OMP
-19.4.9, including native request limits, cancellation, retry, catalogue, TUI,
-and live seat-billing controls. Earlier 19.4.8 and older observations remain
-historical; see the [19.4.9 evidence](evidence.md#omp-1949-compatibility-recheck-2026-12-08).
+re-check it on a new host release. The current checkout (`0.2.3`) was tested on
+OMP `19.4.9`, including native request limits, cancellation, retry, catalogue,
+TUI, and live seat-billing controls. Earlier `19.4.8` and older observations
+remain historical; see
+[evidence.md](evidence.md#r10-omp-1949-compatibility-recheck).
 
-OMP's runtime behaviour is the contract. The published type definitions are not:
+OMP's runtime behavior is the contract. The published type definitions are not:
 they describe surfaces the binary never shipped, and a key can be typed,
 documented, and inert at the same time. Everything below was checked against the
-binary or against a running host, and anything that is neither documented by OMP
-nor guaranteed by it is marked as measured.
+binary or a running host, and anything neither documented by OMP nor guaranteed by
+it is marked as measured.
+
+## Component and state map
+
+| Component | Role |
+|---|---|
+| OMP host | Registers the provider, projects each model through an internal allowlist, owns the credential store, session store, transport, and chat-stream watchdog. Calls `fetchDynamicModels` and resolves a provider header function on every request. |
+| `extensions/index.ts` | Registers the provider stream, usage adapter, login entry, footer lifecycle, and `/mistral-vibe`; no global request hook or independent poll timer. |
+| `extensions/lib/provider.ts` | The provider record: metadata block, header function, per-model compat flags, login entry, and the discovery callback that defers membership to `catalog.ts`. |
+| `extensions/lib/catalog.ts` | Live membership: fetch, boundary validation, reviewed enrichment, unknown-pricing rows, identity-scoped roster cache, and the failure policy. |
+| `extensions/lib/request.ts` | The per-call rewrite: turn classifier, `reasoning_content` strip, `thinking` removal, strict privacy, and the per-row effort clamp. |
+| `extensions/lib/native.ts` | Composes payload callbacks, applies the selected credential's tenant, passes the active row's ladder, shapes last, and delegates once to the host's guarded OpenAI adapter. |
+| `extensions/lib/usage.ts` | Reads selected-credential quota through the host and returns scoped native usage reports without treating informational counters as enforcement. |
+| `extensions/lib/plan.ts` | Risk gate and method menu, three sign-in flows, refresh, tenant discovery and cache, quota cache, and the bounded request deadline wiring. |
+| `extensions/lib/browser-signin.ts` | Console PKCE: URL validation, polling, retry/backoff, API-key exchange. |
+| `extensions/lib/device-auth.ts` | OIDC discovery and the experimental device grant. |
+| `extensions/lib/http.ts`, `branding.ts` | One deadline per outbound extension call; the wordmark above command output. |
+| Local state | Tenant metadata, quota metadata, live-roster cache, and display preferences. All are identity-suffixed, written `0600`, and hold no token. |
+| Proxy | A separate Node server with its own credential, roster, and tests. No shared import. |
+
+Dependencies point one way. `index.ts` calls the modules; `request.ts` and
+`provider.ts` call `catalog.ts` for the reviewed fallback and projection;
+`catalog.ts` calls `plan.ts` for the base URL, headers, and scoped cache path;
+`plan.ts` and `device-auth.ts` take their deadline from `http.ts` and import
+nothing from the provider, so another harness can reuse them.
+
+The host addresses each published model as `mistral-vibe/<wire id>`; only the wire
+id reaches the API. Turn identity is recomputed from the transcript per call, so
+the provider keeps no session state. The proxy is not in this path and is not in
+the published extension package.
 
 ## Provider registration
 
@@ -23,7 +53,6 @@ pi.registerProvider("mistral-vibe", {
   headers: () => ({ /* resolved per request */ }),
   models: [],                       // membership comes from discovery
   fetchDynamicModels: (apiKey, context) => /* ... */,
-  dynamicModelsCacheScope: (apiKey) => /* opaque scope string */,
   oauth: { name, login, refreshToken, getApiKey },
   stream: providerStream,
   usage: usageProvider,
@@ -32,258 +61,59 @@ pi.registerProvider("mistral-vibe", {
 
 | Field | Role |
 |---|---|
-| `name` | Display name in pickers and in the login list |
-| `api` | Adapter id, `openai-completions`; the adapter that honours the compat keys below |
+| `name` | Display name in pickers and the login list |
+| `api` | Adapter id, `openai-completions`; the adapter that honours the compat keys |
 | `baseUrl` | Endpoint base, read once at registration from `MISTRAL_VIBE_BASE` |
 | `headers` | A plain object or a function; a function is awaited on every request |
 | `models` | Empty here: every row is discovered, so a successful roster is the whole list |
-| `fetchDynamicModels` | Receives the resolved key; a second argument with `{apiKey, baseUrl, signal}` is optional and absent on stock `19.4.8` |
-| `dynamicModelsCacheScope` | Optional identity hint for a host that namespaces discovery caches; stock `19.4.8` ignores it, and the extension scopes its own cache regardless |
-| `oauth.login` | The device-grant or key handler behind a login row |
-| `oauth.refreshToken` | Called as `(credentials, signal)` before expiry |
-| `oauth.getApiKey` | Called by the host to obtain the request bearer from a stored credential |
-| `stream` | Provider-scoped wrapper around prepared model/API-mapped options; delegates once to the public OpenAI adapter |
-| `usage` | Selected-credential native usage reports consumed by OMP and the thin custom footer |
+| `fetchDynamicModels` | Receives the resolved key. A second argument with `{apiKey, baseUrl, signal}` is optional; stock hosts do not pass it, so no host cancellation reaches the plugin |
+| `oauth.login` / `refreshToken` / `getApiKey` | The login handler, the refresh before expiry, and the request bearer from a stored credential |
+| `stream` | Provider-scoped wrapper around prepared model/API-mapped options; delegates once to the public adapter |
+| `usage` | Selected-credential native usage reports consumed by OMP and the thin footer |
+
+`dynamicModelsCacheScope` appears in some host type definitions and is inert:
+stock `19.4.9` has no consumer. The extension does not register it; its own roster
+cache is scoped regardless, so nothing depends on that hook.
 
 Handler signatures are looser in practice than the types suggest. The host calls
 `login` as `(providerId, callbacks)`, and a host that passes only callbacks also
-works; the extension accepts either. The third argument of `refreshToken` can
-arrive as a context string such as `auth-recovery`; the extension ignores it
-unless it is a function.
-
-## Choosing a plan
-
-The plugin is deliberately a second provider, not a replacement. OMP's own
-`mistral` provider signs in to the same console and mints the same kind of Vibe
-key; this one registers `mistral-vibe` beside it, with its own models and its own
-meter. The plan is therefore a choice made in the model picker and switched per
-session, not a property of the account: `mistral` for the ordinary API plan,
-`mistral-vibe` for the seat.
-
-What differs is downstream of the picker. A turn leaving `mistral-vibe` carries
-the Vibe client shape described in [billing.md](billing.md), so it draws on the
-seat and the seat meter moves; the same token sent without that shape is an
-ordinary API call. Two rows, two plans, one account, and the choice stays visible
-in the picker.
-
-## Ids and credentials
-
-| Id | Purpose |
-|---|---|
-| `mistral-vibe` | The model provider and its one login entry. Models appear as `mistral-vibe/<wire id>`. |
-
-Provider ids may contain hyphens; `mistral-vibe` registers and resolves like any
-other id. Credentials are keyed by the exact id, so the id is persisted state
-rather than a display detail. After a rename the old key is left unread: a
-credential stored under a previous id is not picked up, and no supported read path
-migrates it. One sign-in against the new id is the remedy. Choose the id once and
-treat a later change as a sign-in event.
-
-The provider owns the whole sign-in sheet: one OAuth entry, one credential, and a
-method choice asked inside the flow. Browser and manual sign-in return a plain
-API-key string, which the host stores as an `api_key` row rather than an OAuth
-grant; the device grant returns the OAuth object the same entry refreshes.
-
-`oauth.getApiKey(credential)` returns the selected device credential's access
-and records its explicit tenant against that identity. Request code uses only
-that binding; an unrelated memo or metadata file cannot supply tenant headers.
-Plain keys have no tenant and no refresh. Metadata caches bind the active
-profile, endpoint, and credential; meter caches additionally bind workspace.
-
-## Sign-in
-
-`/login` lists one **Mistral Vibe** entry. Selecting it asks for the risk first,
-then for the method, so the warning cannot sit behind a host-owned method screen.
-Browser sign-in is marked recommended because it is the documented flow and
-returns a long-lived key with
-no refresh path to fail.
-
-| Method | Flow | Stored credential |
-|---|---|---|
-| 1. Launch browser | Official console PKCE; URL validation; poll with retry/backoff; exchange for an API key; budget read | An `api_key` row; no refresh, no tenant |
-| 2. Use an API key | Paste a Vibe key; validated against `GET /models`, then the budget endpoint | An `api_key` row; no refresh, no tenant |
-| 3. Device code (experimental) | OIDC device grant against the public Vibe client; workspace discovery; budget read | An OAuth row with id token, refresh token, expiry, tenant, and subject |
-
-The browser method then asks where to sign in: **Mistral AI** for the public
-console, or **Other** for a self-hosted origin. That is the same choice Vibe
-renders as a sub-screen inside its browser row. The answer comes before any
-request; `MISTRAL_VIBE_CONSOLE` preselects the origin.
-
-A headless caller sets `MISTRAL_VIBE_METHOD` (`browser`, `api_key`, or
-`device_code`); that path asks for the warning alone. A host that refuses the
-target prompt, such as OMP's RPC login, keeps the configured console.
-
-### The risk gate
-
-The entry passes a gate first. Its prompt states that the account is a personal
-coding seat rather than a general-purpose API plan, that the vendor may treat this
-traffic as unexpected, and that the account can be limited, suspended, or closed,
-then lists the three methods. It links the vendor terms and the Vibe source.
-Nothing is opened and no request is sent until a typed answer arrives: `yes` or
-`1` for the browser, `2` for an API key, `3` for the device grant. A blank answer
-or `no` throws and stores nothing.
-
-The gate exists in the extension because the host's own warning string is read
-from its built-in provider catalogue, and a custom
-provider resolves to no warning. The extension therefore sends the same prompt
-shape itself, and sets `riskAcknowledgement: true` on it. That flag is functional,
-not cosmetic: the host's RPC login path rejects a prompt before the browser step
-unless the flag is set.
-
-### Why the device grant is only a fallback
-
-The documented browser flow is the console PKCE exchange that mints an API key.
-The OIDC device grant is kept for hosts where that browser flow cannot run. It is
-not documented for third-party clients, and it adds a short-lived token pair and
-a single-use refresh rotation. OIDC discovery is cached for an hour and retried on
-server errors; the client id, issuer, audience, and scope can be overridden for a
-different deployment.
-
-### Key validation
-
-A Vibe API key is not automatically a seat credential. Manual sign-in validates in
-two steps: `GET /models` must accept the key, and `GET /billing/budget` must return
-a Vibe meter. Browser sign-in already knows the key came from the console, but it
-runs the same budget check before storing it. A key without a Vibe budget is
-refused with an explanation, because it would bill the API allowance. Both key
-flows clear the selected identity's tenant binding, not another account's cache.
-
-### Refresh and rotation (device grant only)
-
-The API-key rows never reach this path. For the experimental device grant, the id
-token lives about fifteen minutes. The host compares the stored expiry with
-the current time and calls the refresh handler; the extension schedules nothing.
-The refresh handler performs fallible work before spending the token:
-
-1. Resolve the tenant from the credential or its identity-bound metadata.
-2. If absent, rediscover with the still-valid old id token.
-3. Read convenience quota before rotation, respecting cancellation.
-4. POST the rotating grant once; perform no asynchronous validation afterward.
-
-The ordering is deliberate. The refresh token is single-use and rotates on every
-successful refresh, and the host persists the rotated pair only after the handler
-returns. A discovery failure after the token was spent would lose the only usable
-refresh token, so a discovery failure aborts before the POST and leaves the
-account one sign-in away from recovery.
-
-The rotating token POST is single-attempt: no automatic replay on `429`,
-`5xx`, cancellation, or ambiguous network failure. Discovery/poll/sign-in
-exchange retries remain separate. Aborted final validation returns no
-credential or cache writes. API-key credentials skip refresh entirely.
-
-## Sign-in sheet layout
-
-The host's OAuth controller has no in-dialog method picker, and its custom
-provider mapping drops `loginGroup`; only built-in providers get a catalogue
-group. Registering one row per method would put the risk gate behind the host's
-method screen, which is the reverse of Vibe's wizard. The provider therefore
-registers one entry whose flow asks the gate, then the method. Each prompt is a
-separate question; the host keeps answered questions as history and offers no
-way to clear them, so the printed rule line is only a visual divider.
-
-The trade-off is deliberate: the list holds one **Mistral Vibe** row instead of a
-group, every method is reachable from the one row, and automation selects a
-method with `MISTRAL_VIBE_METHOD`. No `Object.prototype` bridge or alias provider
-is involved.
-
-## Login prompt rendering
-
-The host renders a copyable code row only when the instructions match a pattern
-that requires a lowercase `code`, a word boundary, and at least four code
-characters; a match shows the code row above the URL, a miss prints the whole
-paragraph. `launchUrl` adds a second shortcut line, so the extension omits it. The
-browser row therefore sends exactly `Enter code: <code>` with the verification URL.
-
-A prompt field marked `secret: true` is masked in the host's dialog. The older
-`type: "secret"` spelling is ignored. The terminal login path does not mask; that
-is host behaviour, not something the extension can change.
+works. The third argument of `refreshToken` can arrive as a context string such as
+`auth-recovery`; the extension ignores it unless it is a function.
 
 ## Model projection
 
 `registerProvider` projects each model record through an internal allowlist, so
 keys outside it are dropped silently: no warning, no event, no registration error.
-A misspelled key or one copied from the type definitions has no effect, and the
-only symptom is missing behaviour. The list below is the stock `19.4.8` surface;
-`pricingStatus` is inert there and an explicit null output cap cannot be carried.
+A misspelled key has no effect, and the only symptom is missing behavior.
 
 | Key | Effect | Used here |
 |---|---|---|
-| `id` | Wire model id, sent as `model`, and the suffix of the addressable name | Live ids |
+| `id` | Wire model id and the suffix of the addressable name | Live ids |
 | `name` | Display label | Reviewed name, else the vendor label |
 | `input` | Accepted modalities; `["text", "image"]` marks vision | Per model |
-| `cost` | Four USD-per-million rates: `input`, `output`, `cacheRead`, `cacheWrite` | Reviewed list prices; `cacheWrite` is `0` because there is no cache-write fee |
-| `pricingStatus` | Inert on stock `19.4.8`; the row label comes from `cost` alone | Sent as `free` or `unknown`, never rendered |
-| `contextWindow` | Context budget the host plans against | Vendor value when present; absent uses Vibe's 262,144 guess |
-| `maxTokens` | Local planning budget only; no implicit cap is sent. Explicit caller limits and payload hooks keep native behavior | 128 000 where published, 32 000 for a reviewed id without a cap, 16 384 for an unreviewed id; all omitted on the wire unless explicit |
-| `reasoning` | Capability flag on the record | `true` on every registered row; the ladder comes from `thinking.efforts` |
-| `thinking.mode` | Selects the effort ladder; must be `effort` | Yes |
-| `thinking.efforts` | Levels the picker offers | Per model, with `none` filtered out |
-| `thinking.effortMap` | Level-to-wire resolution the host applies | Built from the clamp |
-| `headers` (per model) | Caller/model request headers | Wrapper removes stale tenant copies before adding the selected credential's explicit tenant |
-| `compat.thinkingFormat` | `openai` sends `reasoning_effort` instead of a `thinking` field | Yes |
+| `cost` | Four USD-per-million rates | Reviewed list prices; `cacheWrite` is 0 |
+| `pricingStatus` | Inert on stock hosts; the label comes from `cost` alone | Sent as `free` or `unknown`, never rendered |
+| `contextWindow` | Context budget the host plans against | Vendor value when present, else 262,144 |
+| `maxTokens` | Local planning budget only; no implicit cap is sent | 128 000 where published, 32 000 for a reviewed id without a cap, 16 384 for an unreviewed id |
+| `reasoning` / `thinking` | Capability flag and picker ladder | `thinking.mode: "effort"`, `efforts` with `none` filtered out, `effortMap` built from the clamp |
+| `headers` (per model) | Caller/model request headers | Wrapper removes stale tenant copies before adding the selected credential's tenant |
+| `compat.thinkingFormat` | `openai` sends `reasoning_effort` instead of `thinking` | Yes |
 | `compat.supportsReasoningEffort` | Declares that the endpoint accepts the effort field | Yes |
 | `compat.maxTokensField` | Names the body field carrying the cap | `max_tokens` |
-| `compat.supportsStore` | `false` suppresses the `store` field the host adds for unknown hosts | Yes |
+| `compat.supportsStore` | `false` suppresses the host's `store` field | Yes |
 | `compat.mistralReasoningContentParts` | Enables parsing of typed thinking parts | Yes; undocumented by the host |
 | `compat.extraBody` | Static body fields merged into every request | The metadata block and `parallel_tool_calls`; the shaper removes the latter when no tools ride along |
-| `compat.reasoningEffortMap` | Level map read before `thinking.effortMap` | Declared in the record type, never populated |
-| `compat.reasoningDisableMode` | Native disabled-reasoning policy | `none-effort` only for Medium and DeepSeek; other models retain omission |
+| `compat.reasoningDisableMode` | Native disabled-reasoning policy | `none-effort` only for Medium and DeepSeek |
 
-Keys that do nothing here:
-
-| Key | Reality |
-|---|---|
-| `thinkingLevelMap` | Type-definition only; no host implementation |
-| `before_provider_headers` | A hook that does not exist; a `headers` function is the supported route |
-| `samplingParams` | Not whitelisted, so it is dropped like any other unknown key |
-| `pricingStatus` on stock `19.4.8` | Catalogue-only and inert on an extension row |
-
-## Thinking
-
-Three mechanisms exist and resolve in a fixed order:
-
-1. `compat.reasoningEffortMap`, when the host resolves a level.
-2. `thinking.effortMap`, which this provider populates.
-3. A final per-call clamp in the provider stream's composed `onPayload`; the
-   prepared payload's effort wins over any session picker state.
-
-The third mechanism is the safety net. The picker can offer wider levels than a
-given model accepts, and a rejected level fails the whole request. Mapping the
-extremes onto the model's own lowest and highest levels, then clamping every call,
-keeps an out-of-range pick from becoming an error.
-
-Two wire properties decide whether reasoning text survives at all:
-
-- `delta.content` changes shape mid-stream, from typed parts to a plain string. A
-  client must accept both; see [protocol.md](protocol.md).
-- The API's assistant schema has no `reasoning_content`, and a replayed one is
-  rejected. The shaper deletes it from every message and reasoning replay travels
-  inside `content`.
-
-Rendering is separate from sending. The host parses typed thinking parts only when
-the model declares `compat.mistralReasoningContentParts`, an undocumented key that
-has been present since 18.14.0. Setting that key without `thinkingFormat: "openai"`,
-or the reverse, degrades quietly: reasoning arrives unrendered, or the effort level
-is dropped before the request leaves. Neither combination produces a failed call,
-which is why both are checked by behaviour rather than by status code.
-
-## Pricing
-
-Stock OMP `19.4.8` reads `pricingStatus` only from its own catalogue and does not
-copy it onto an extension model. An extension row's label therefore comes from
-`cost` alone: non-zero rates render a per-million input/output figure, while an
-all-zero card renders as unknown pricing rather than `free`. That means an
-unreviewed live id does not appear free when it is registered with zero rates,
-and the reviewed free tier also renders as unknown on stock OMP. The label is a
-display limit, not a membership decision.
-
-The figure is what the same tokens would cost on the API, not the subscription
-charge. Rates and their sources are in [models.md](models.md).
+Keys that do nothing here: `thinkingLevelMap` (type-definition only),
+`before_provider_headers` (no such hook; a `headers` function is the supported
+route), and `samplingParams` (not whitelisted). `oauth.modifyModels` is registered
+only for a static `models` list, so a dynamic-only provider cannot use it.
 
 ## Catalogue limits on stock OMP
 
-Membership is the live roster, using only the stock `19.4.8` extension surface.
-No host patch, capability flag, or host file is required or shipped.
+Membership is the live roster, using only the stock extension surface. No host
+patch, capability flag, or host file is required or shipped.
 
 The extension registers `models: []` and `fetchDynamicModels`. Consequences:
 
@@ -292,12 +122,13 @@ The extension registers `models: []` and `fetchDynamicModels`. Consequences:
 | Successful roster | Exactly the returned ids become addressable; a reviewed id keeps reviewed price, name, and output policy |
 | Successful empty roster | Empty picker. Distinct from failure; no reviewed rows return |
 | Failure | The last roster stored for the same profile, endpoint, credential, and tenant; with none, the reviewed rows, labelled `reviewed fallback` |
-| `401` / `403` | Empty roster; a revoked credential does not keep showing models |
+| `401` / `403` | Empty roster; the scoped roster is retired so a later failure serves reviewed rows instead of the revoked live list |
 | Cancellation or deadline | Nothing published or persisted |
-| Malformed live entry | The payload is not a catalogue: the attempt is a failure and fallback applies |
+| One malformed live entry | That entry is skipped; the other entries stay live |
+| Top-level payload that is not a catalogue | The attempt is a failure and fallback applies |
 | Valid but ineligible entry | Skipped (no tool calls, another provider, plan lock); a roster may therefore be a successful empty one |
-| Corrupt stored roster | Treated as absent, so fallback runs rather than a silently shrunken roster |
-| Unreviewed live id | Included with zero rates, its vendor context window when present (else 262,144), its vendor ladder, and a 16 384 local budget; no wire cap. Stock renders the zero card as unknown |
+| Corrupt or future-stamped stored row | Skipped or treated as expired; the snapshot is revalidated, not silently shrunk |
+| Unreviewed live id | Included with zero rates, the vendor context when present (else 262,144), its vendor ladder, and a 16 384 local budget; no wire cap. Stock renders the zero card as unknown |
 
 `/mistral-vibe status` reports the host registry's active model count and the
 roster outcome (`live`, `live, cached`, `live, empty`, `cached live roster`,
@@ -305,116 +136,77 @@ roster outcome (`live`, `live, cached`, `live, empty`, `cached live roster`,
 `discovery not run`), plus the discovery detail. It never reports the reviewed
 table length as live membership.
 
-Three limits belong to the stock host, not the plugin:
+Four limits belong to the stock host, not the plugin:
 
-- **Free versus unknown.** A per-row price state cannot be forwarded, so the
-  label cannot distinguish a genuinely free row from a row with no reviewed
-  price. Both show as unknown.
-- **Catalogue cap.** Public model registration requires a numeric `maxTokens`.
-  The registry keeps its planning default; the native wrapper clears it in a
-  request-local clone and omits the implicit limit through
-  `omitMaxOutputTokens`. Explicit caller limits still follow native provider
-  policy.
-- **Host model cache.** The host's discovery cache is keyed by provider and
-  lives for roughly two hours. Plain `omp models` can show the previous
-  credential's roster until a refresh. `session_start` forces an online refresh;
-  the extension's own roster cache is scoped to profile, endpoint, credential,
-  and workspace, so it never supplies another credential's models to a later
-  discovery attempt.
+- **Free versus unknown.** A per-row price state cannot be forwarded, so the label
+  cannot distinguish a genuinely free row from one with no reviewed price. Both
+  show as unknown.
+- **Finite planning budget.** Public model registration requires a numeric
+  `maxTokens`. The registry keeps its planning default (32 000 reviewed, 16 384
+  unreviewed); the native wrapper clears it in a request-local clone and omits the
+  implicit limit through `omitMaxOutputTokens`. Explicit caller limits still follow
+  native provider policy.
+- **Provider-keyed discovery cache.** The host's discovery cache is keyed by
+  provider and lives for roughly two hours. Plain `omp models` can show the
+  previous credential's roster until a refresh. `session_start` forces an online
+  refresh; the extension's own roster cache is scoped to profile, endpoint,
+  credential, and workspace.
+- **No cancellation signal.** The host calls `fetchDynamicModels` with the resolved
+  key only; it does not forward its discovery timeout or cancellation. The plugin's
+  own requests have their own deadline, not the host lifecycle's.
 
 The plugin-side safeguards are design notes, not host requirements: a zero-rate
-card means unknown (never free); Vibe's parser skips a malformed entry while a
-non-catalogue top level fails, and drops valid but ineligible entries; the
-identity is captured before the first await; and only the newest discovery
-attempt may publish status.
+card means unknown (never free); the parser skips a malformed entry while a
+non-catalogue top level fails; the identity is captured before the first await; and
+only the newest discovery attempt may publish status.
 
-## Native usage and compaction policy
+## Native usage and the footer
 
-The plugin registers `usage: UsageProvider` on OMP `19.4.8`. The fetcher uses
-only the selected API key or OAuth access token with its standard
-`accountId`/`orgId`/`projectId` identity. Missing credentials, endpoint mismatch,
-or an OAuth credential without its tenant do not fetch another account's quota.
-The host supplies fetch, cancellation, cache freshness, and request sharing.
+The plugin registers `usage: UsageProvider`. The fetcher uses only the selected API
+key or OAuth access token with its own identity. Missing credentials, endpoint
+mismatch, or an OAuth credential without its tenant do not fetch another account's
+quota. The host supplies fetch, cancellation, cache freshness, and request sharing.
 
-Only explicit `payg === false` produces an enforced monthly seat limit.
-PAYG true, missing, or malformed values produce metadata/notes, not an invented
-spend cap. The API guard is always informational. The host has no
-informational-only `UsageLimit` flag, and its health path treats 100% as
-exhaustion, so these counters must not become normalized enforcement limits.
+Only explicit `payg === false` produces an enforced monthly seat limit. PAYG true,
+missing, or malformed values produce metadata/notes, not an invented spend cap. The
+API guard is always informational. The host has no informational-only `UsageLimit`
+flag, and its health path treats 100% as exhaustion, so these counters must not
+become normalized enforcement limits.
 
 The native monthly footer whitelists `alibaba-token-plan`, `cursor`, and
-`opencode-go`, not `mistral-vibe`. A thin custom footer therefore reads the
-selected credential's native reports; no independent network poller remains.
-Reports match the selected host credential row and a stable profile/endpoint/tenant
-scope, so token rotation does not hide the same account's cached meter.
-Different rows or scopes cannot reuse it; older reports without that scope
-require an exact access-token-derived match. Selection uses the current session
-and, when applicable, its selected Mistral model.
+`opencode-go`, not `mistral-vibe`. A thin custom footer therefore reads the selected
+credential's native reports; no independent network poller remains. Reports match
+the selected host credential row and a stable profile/endpoint/tenant scope, so
+token rotation does not hide the same account's cached meter. A merged host report
+is matched through every contributing `credentialIds` entry. A read that started
+for one account is revalidated after every await, and a matching
+invalidation/shutdown advances a revision guard so late work cannot repaint.
 
-Joined installed-host usage and synthetic-meter TUI controls passed; see
-[evidence.md](evidence.md#joined-offline-acceptance-2026-12-08).
+Existing `compaction.modelThresholds` supports exact fixed rules without plugin
+settings; see
+[models.md](models.md#context-window-versus-compaction-threshold).
 
-Existing `compaction.modelThresholds` supports exact fixed rules without new
-plugin settings. See [models.md](models.md#context-window-versus-compaction-threshold)
-for syntax and the distinction between a hard window and Vibe's footer threshold.
+## Events and command context
 
-## Events
+| Event | When | Used here |
+|---|---|---|
+| `session_start` | Session opens | Yes; reads host usage reports and paints the selected meter |
+| `turn_end` | Turn settles | Yes; repaints the footer from the host-owned usage cache |
+| `session_shutdown` | Session ends | Yes; invalidates pending display work |
+| `session_switch` | Selected session changes (`19.4.9`) | Yes; resets the footer identity and repaints |
+| `credential_disabled` | Host disables a credential, excluding user removal | Yes; clears only a matching displayed credential |
+| `before_provider_request` | Before a session request | Not registered; provider `stream` owns shaping |
+| `after_provider_response` | Response-headers stage | No; it carries no usage, body, or error |
+| `turn_start` | Every model call, not once per user turn | No; the cadence splits one user turn |
 
-| Event | When it fires | Payload | Used here |
-|---|---|---|---|
-| `before_provider_request` | Before a session request | Mutable payload | Not registered; provider `stream` owns shaping |
-| `session_start` | When a session opens | UI/context | Yes; reads host usage reports and paints the selected meter |
-| `turn_end` | When a turn settles | Context | Yes; refreshes the thin footer from host-owned usage cache |
-| `session_shutdown` | When a session ends | Context | Yes; invalidates pending display work; no poll timer exists |
-| `credential_disabled` | Host disables a credential, excluding user removal | Provider and credential identity | Yes; clears only a matching displayed credential |
-| `after_provider_response` | Once, at the response-headers stage of a 2xx | Status, headers, request id; no usage, body, or error | No |
-| `turn_start` | Every model call, not once per user turn | Turn index and timestamp | No; the cadence splits one user turn |
-| `session_before_compact` | Before compaction runs | Timing is the signal; payload not inspected | No; compaction is classified from the transcript |
-
-Payload notes that shaped the implementation:
-
-- Request shaping is provider-scoped, not tied to a global session event.
-  `extensions/index.ts` imports `streamOpenAICompletions` from the public
-  `@oh-my-pi/pi-ai/providers/register-builtins` subpath and injects it into
-  provider creation. This is the host's guarded adapter, not the lower-level
-  raw stream: it retains native stall handling as well as provider timeouts.
-  Registration uses `config.stream`, not `streamSimple` or an API-wide override;
-  there is no generic stream recursion or custom SSE parser.
-- The wrapper composes caller `onPayload` and shapes the resulting payload last.
-  Effort comes from the API-mapped request payload, never a session picker.
-  Native explicit cache keys and `cacheRetention: "none"` survive untouched.
-- The plan billing block is snapshotted before caller payload hooks, so a
-  replacement payload cannot erase `client_name`/`call_source` and move the
-  turn to the API allowance. Other replacement fields still win; strict privacy
-  still removes only the machine fingerprint.
-- Planning budgets stay off the wire through a request-local clone and native
-  `omitMaxOutputTokens`, for every row. An explicit caller cap survives; no
-  published cap is sent implicitly.
-- Transcript-derived turn fields preserve tool-round-trip identity. The shared
-  provider seam also exists for native utility calls; joined checks exercised
-  ordinary dispatch and three direct utility calls, not every full workflow.
-- Matching invalidation and shutdown advance a revision guard so old reads
-  cannot repaint the row. A read that started for one account is revalidated
-  against the selected durable row before painting; a merged host report is
-  matched through every contributing `credentialIds` entry. `credential_disabled`
-  is not a logout event: idle logout has no guaranteed immediate notification;
-  the next read clears it.
-
-## Headers
-
-Provider headers carry the unchanged Vibe user agent and the request's host
-session id in `x-affinity`, not a remembered tenant. The provider stream uses exact selected
-`options.apiKey` to look up its explicit tenant binding. It removes old
-organization/workspace copies from model and caller headers case-insensitively,
-then adds only the selected credential's tenant. Plain keys have no tenant.
-
-`oauth.getApiKey` registers that exact binding; OAuth login/refresh objects
-also carry standard account/org/project identity. Browser/manual key strings
-remain plain strings. Doctor resolves only the selected key's explicit tenant.
-No ambient memo or unbound metadata file can supply another account's headers.
-Authorization and parsing remain the native adapter's responsibility.
-
-## Command context
+Request shaping is provider-scoped, not tied to a global session event.
+`extensions/index.ts` imports `streamOpenAICompletions` from the public
+`@oh-my-pi/pi-ai/providers/register-builtins` subpath and injects it into provider
+creation. That is the host's guarded adapter, not the lower-level raw stream: it
+retains native stall handling as well as provider timeouts. There is no generic
+stream recursion or custom SSE parser. The wrapper composes caller `onPayload` and
+shapes the resulting payload last; effort comes from the API-mapped request
+payload, never a session picker.
 
 `registerCommand(name, { description, getArgumentCompletions, handler })` calls the
 handler with `(args, ctx)`. The fields used here:
@@ -422,23 +214,14 @@ handler with `(args, ctx)`. The fields used here:
 | Field | Use |
 |---|---|
 | `ctx.modelRegistry.getApiKeyForProvider(id)` | Resolves the selected credential identity for command/doctor/report selection |
-| `ctx.sessionManager.getSessionId()` | Session identity for `status` and `doctor`; request shaping uses native request context |
-| `ctx.hasUI` | Chooses between a UI notification and a returned string |
-| `ctx.ui.notify(text, type?)` | One-shot command output |
-| `ctx.ui.setStatus(key, text)` | Persistent status row; `undefined` clears it |
-| `ctx.ui.theme.fg` / `bg` | Theme colours for the status row; guarded, because RPC has no theme |
+| `ctx.sessionManager.getSessionId()` | Session identity for `status` and `doctor` |
+| `ctx.hasUI`, `ctx.ui.notify`, `ctx.ui.setStatus`, `ctx.ui.theme` | Output and the persistent status row; theme access is guarded because RPC has no theme |
 | `ctx.getContextUsage()` | Live token estimate and window for the context suffix |
-| `ctx.modelRegistry.authStorage.usage.reports({ provider })` | Host-owned report freshness and sharing for the thin footer |
-| `getArgumentCompletions(prefix)` | Verb and mode suggestions in the TUI |
+| `ctx.modelRegistry.authStorage.usage.reports({ provider })` | Host-owned report freshness and sharing for the footer |
 
-There is no `getCredential` on the context. `getApiKeyForProvider` is the supported
+There is no `getCredential` on the context; `getApiKeyForProvider` is the supported
 path, and for this provider the value it returns is the OIDC id token or the Vibe
 key. No command prints it: `doctor` reports credential presence only.
-
-The extension runs no independent quota interval. Startup, turn end, and
-commands read `ctx.modelRegistry.authStorage.usage.reports({ provider })`.
-OMP owns freshness and request sharing. If that surface is unavailable, only
-the exact identity-bound metadata cache may be read; no unbound fallback exists.
 
 A registered command can run without a terminal through the host's RPC `prompt`
 call, and no model request is made. The request must carry an `id`; omitting it
@@ -448,49 +231,88 @@ sends the text to the model instead:
 {"id":"<id>","type":"prompt","message":"/mistral-vibe doctor"}
 ```
 
+## Thinking
+
+Three mechanisms exist and resolve in a fixed order: `compat.reasoningEffortMap`
+(unset here), `thinking.effortMap` (populated per model), then the final per-call
+clamp in the provider stream's composed `onPayload`, where the prepared payload's
+effort wins over session picker state. The clamp is the safety net: the picker can
+offer wider levels than a model accepts, and a rejected level fails the whole
+request. Ladder semantics are in [models.md](models.md#reasoning-ladders).
+
+Rendering is separate from sending. `delta.content` changes shape mid-stream, from
+typed parts to a plain string; a client must accept both. The host parses typed
+thinking parts only when the model declares `compat.mistralReasoningContentParts`,
+an undocumented key present since `18.14.0`. Setting that key without
+`thinkingFormat: "openai"`, or the reverse, degrades quietly: reasoning arrives
+unrendered, or the effort level is dropped before the request leaves. Neither
+combination produces a failed call, which is why both are checked by behavior.
+
+The API's assistant schema has no `reasoning_content`, and a replayed one is
+rejected. The shaper deletes it from every message; reasoning replay travels inside
+`content` as a typed part.
+
+## Headers
+
+Provider headers carry the Vibe user agent and the request's host session id in
+`x-affinity`, not a remembered tenant. The provider stream uses the exact selected
+`options.apiKey` to look up its explicit tenant binding. It removes old
+organization/workspace copies from model and caller headers case-insensitively,
+then adds only the selected credential's tenant. Plain keys have no tenant.
+
+`oauth.getApiKey` registers that exact binding; OAuth login/refresh objects also
+carry standard account/org/project identity, and both the request bearer and
+refresh prefer the host's normalized `orgId`/`projectId` over the custom shadow
+tenant. Browser/manual key strings remain plain strings.
+Doctor resolves only the selected key's explicit tenant. No ambient memo or unbound
+metadata file can supply another account's headers.
+
 ## Compatibility matrix
 
 | Component | Version | Kind | Consequence |
 |---|---|---|---|
-| OMP | 19.4.4 | Tested reference | Workspace, login dialog, thinking parts, and the status surface were rechecked here |
-| OMP | 19.4.5 | Supported | Same extension surface as 19.4.4 (published 2026-12-05); the one addition, `UsageApi.setRefreshInterval`, is not exposed to extensions |
-| OMP | 19.4.8 | Tested current stock host | Joined host/TUI controls, browser login, and all six live catalogue turns; paid turns increased the observed seat meter while the exhausted API meter stayed unchanged. Live membership and fallback work; free-versus-unknown labeling and unknown caps are stock display limits |
-| OMP | 19.4.1 to 19.4.2 | Supported | Same extension surface; 19.4.2 changed internals this provider does not import |
-| OMP | 18.14.0 or newer | Minimum claimed for typed thinking parts | The compat key exists from this release; the repository has not run it |
-| OMP | Older than 18.14.0 | Unsupported | Typed thinking parts cannot be parsed, so reasoning text is lost |
+| OMP | 19.4.9 | Tested host | Guarded native stream, catalogue A–E, TUI, request limits, and live seat billing. Remaining stock limits are listed above |
+| OMP | 19.4.8 | Historical tested host | Joined host/TUI controls, browser login, six live catalogue turns. Superseded by 19.4.9 for current support |
+| OMP | 19.4.1–19.4.5 | Supported surface | Same extension surface; `19.4.5` is the negative control for the `model_length` stop |
+| OMP | 18.14.0 or newer | Minimum for typed thinking parts | The compat key exists from this release; older hosts lose reasoning text |
 | OMP type definitions | 1.7.0 | Reference only | Separate version scheme; describes keys the host never reads |
 | Vibe CLI | 3.2.1 | Wire reference only | The request shape and billing block mirror this build |
 | Mistral API | `https://api.mistral.ai/v1` | Vendor contract | Field strictness and the allowance split are the vendor's |
 
-Several behaviours the provider relies on are measured rather than documented:
+Earlier versions are not maintained. The extension's own version is in
+`package.json` (`0.2.3`); the evidence for each row is in
+[evidence.md](evidence.md#r5-omp-1948-recheck) and
+[evidence.md](evidence.md#r10-omp-1949-compatibility-recheck).
+
+Several behaviors the provider relies on are measured rather than documented:
 hyphenated provider ids and id-keyed credentials, the login-prompt pattern, the
 response event payload, the UI and timer context, the RPC command form, and
 `headers` resolved as a per-request function. They work in the tested builds; no
-host document promises them, and each one is a candidate for silent change.
+host document promises them, and each is a candidate for silent change.
 
 | Surface | Documented | Risk |
 |---|---|---|
 | `compat.mistralReasoningContentParts` | No | Highest: removal is silent |
-| `headers` function resolution | Measured | A change shows up as a 401 after the next sign-in |
+| `headers` function resolution | Measured | A change shows up as a `401` after the next sign-in |
 | `compat.supportsStore`, `maxTokensField`, `thinkingFormat`, `extraBody` | Yes | Ordinary churn; a change surfaces as a request-shape defect |
 | `compat.supportsReasoningEffort` | Measured | Watch the captured `reasoning_effort` field |
 | The model projection allowlist | Yes | A key leaving the allowlist is dropped silently |
 | `before_provider_request` payload replacement | Yes | A read-only payload would freeze the per-call fields |
 | `after_provider_response` shape | Measured | No impact while unused; it rules the event out for usage |
 | The `Enter code:` row parser | Measured | A miss prints the paragraph; the URL and code still appear |
-| `oauth.login` returning a string and `callbacks.fetch` | Yes in 19.4.4 | A string stores a true API-key row; the injected fetch carries the host retry policy |
-| `getContextUsage` and themed status text | Yes | A miss costs the context suffix or the colours, not a turn |
+| `oauth.login` returning a string, `callbacks.fetch` | Yes in 19.4.4 | A string stores a true API-key row; the injected fetch carries the host retry policy |
+| `getContextUsage` and themed status text | Yes | A miss costs the context suffix or the colors, not a turn |
 
 ## Upgrade and re-verification
 
 Run the list in order. A release is adopted only after it passes; recording the
 outcome comes before adjusting the provider.
 
-1. **Record the release.** Keep the version and the date, and note every behaviour
+1. **Record the release.** Keep the version and the date, and note every behavior
    that changed. An observation lands in the evidence record before it lands in
    code.
-2. **Search the binary.** The JavaScript is embedded in a native executable, so
-   the search must be binary-safe: `grep -a`, or `strings` piped into `grep`.
+2. **Search the binary.** The JavaScript is embedded in a native executable, so the
+   search must be binary-safe.
 
    ```bash
    OMP_BIN=<path to the omp binary>
@@ -498,7 +320,7 @@ outcome comes before adjusting the provider.
               mistralReasoningContentParts reasoningEffortMap \
               supportsStore maxTokensField thinkingFormat \
               streamIdleTimeoutSeconds discoverModels fetchDynamicModels; do
-     printf '%-32s %s\n' "$key" "$(LC_ALL=C grep -a -c "$key" "$OMP_BIN")"
+      printf '%-32s %s\n' "$key" "$(LC_ALL=C grep -a -c "$key" "$OMP_BIN")"
    done
    ```
 
@@ -509,45 +331,40 @@ outcome comes before adjusting the provider.
    | `streamIdleTimeoutSeconds` | At least 1 | The watchdog setting still exists |
    | `thinkingLevelMap` | 0 | Type-definition only; a non-zero count changes the thinking story |
    | `before_provider_headers` | 0 | A non-zero count means a per-request header hook may exist |
-   | `discoverModels`, `fetchDynamicModels` | At least 1 each | Both still present. This provider registers `fetchDynamicModels`; `discoverModels` is the built-in takeover hook |
+   | `discoverModels`, `fetchDynamicModels` | At least 1 each | Both still present; this provider registers `fetchDynamicModels` |
 
    Do not search for the projection's internal identifier: it is a minified name
-   and changes between builds. Test the projection behaviourally instead, through a
+   and changes between builds. Test the projection behaviorally instead, through a
    picker level, a header on the wire, or a price label.
-
-3. **List the catalogue.** `omp models` and `omp models refresh` must show the
-   ids the seat currently returns under `mistral-vibe/*`, with reviewed rows
-   enriched. Capture the `/model-catalog?surface=vibe-code` request to confirm
-   discovery runs; a reviewed row the seat omits must be absent. With a credential
-   for a second identity, refresh and confirm the roster changes.
+3. **List the catalogue.** `omp models` and `omp models refresh` must show the ids
+   the seat currently returns under `mistral-vibe/*`, with reviewed rows enriched.
+   Capture the `/model-catalog?surface=vibe-code` request to confirm discovery runs;
+   a reviewed row the seat omits must be absent. With a second credential, refresh
+   and confirm the roster changes.
 4. **Run one turn with reasoning.** `--print-thoughts` must print thinking text and
-   the interface must show a thinking block; the captured stream behind it should
-   still show the three content phases. A blank means the compat key is no longer
-   honoured.
+   the interface must show a thinking block. A blank means the compat key is no
+   longer honored.
 5. **Run one two-call turn.** Force a tool call and capture both requests: the
    message id must be identical across the round trip, the second call must report
    `secondary_call`, and the next user turn must increment the index.
 6. **Check the price label.** Every reviewed paid id must render a per-million
-   figure. A zero-rate row renders unknown on stock OMP; the reviewed free tier
-   is expected to look the same, so do not expect a `free` label.
+   figure. A zero-rate row renders unknown on stock OMP; the reviewed free tier is
+   expected to look the same.
 7. **Check headers after a sign-in.** In a throwaway home, sign in and run a turn:
-   both tenant headers must be present without restarting, and affinity must stay
-   one UUID for the process.
+   both tenant headers must be present without restarting, and affinity must equal
+   the session id.
 8. **Check the credential key.** The stored credential must be readable under the
-   exact provider id; a rename or a re-registration under another id needs one
-   sign-in.
+   exact provider id; a rename needs one sign-in.
 9. **Inspect the login prompt.** One copyable code row plus the URL, with no second
    shortcut line.
 10. **Check the command layer.** Invoke `/mistral-vibe status` through RPC `prompt`
-    with an `id` and confirm the reply arrives without a model request. With a UI
-    attached, confirm the row appears and late display work cannot repaint after shutdown.
-11. **Exercise auth and the meters.** Sign-in, a refresh, and a token-endpoint
-    failure: the first two must succeed, and the third must block for five minutes
-    rather than loop. The seat meter must move on a normal turn and the API meter
-    must stay flat.
+    with an `id` and confirm the reply arrives without a model request. With a UI,
+    confirm the row appears and late display work cannot repaint after shutdown.
+11. **Exercise auth and the meters.** Sign-in and a refresh must work; a
+    token-endpoint failure must block for five minutes rather than loop. The seat
+    meter must move on a normal turn and the API meter must stay flat.
 12. **Confirm the watchdog.** A silent stream must still be bounded and retried. The
-    effective value under the default is not known, so name an explicit value in
-    guidance.
+    effective value under the default is unknown, so name an explicit value.
 
 ### Reject the release if
 
@@ -555,8 +372,8 @@ outcome comes before adjusting the provider.
 - A stream delivers only a string, never a typed list, or the reverse.
 - The two calls of one round trip carry different message ids, or the second
   reports `main_call`.
-- A reviewed paid id has no per-million figure, a reviewed id the seat still serves is
-  missing, or a reviewed id the seat now omits is still listed.
+- A reviewed paid id has no per-million figure, a reviewed id the seat still serves
+  is missing, or a reviewed id the seat now omits is still listed.
 - `store`, `thinking`, or `reasoning_content` appears in a captured request body.
 - The tenant headers are absent after a successful sign-in, or a restart restores
   them.
@@ -570,48 +387,35 @@ outcome comes before adjusting the provider.
 
 | Gap | Effect | Workaround |
 |---|---|---|
-| Free versus unknown labeling | Stock OMP derives the label from `cost` alone, so the reviewed free tier and an unreviewed id both render as unknown | State the limit; a reviewed paid row still shows per-million prices |
-| Stock host discovery cache is provider-keyed (about two hours) | Plain `omp models` can show the previous credential's roster until a refresh | `session_start` forces an online refresh; the extension's own cache is identity-scoped |
-| Reviewed enrichment drift | A price, name, or output policy can lag the vendor page | Re-read the seat catalogue and vendor pages before a release; live membership itself needs no release |
-| Monthly footer | Native whitelist excludes `mistral-vibe` | Keep thin custom footer consuming native reports |
-| PAYG/informational limits | Host lacks informational-only limit semantics | Emit enforcement only for explicit non-PAYG seat; keep other counters in metadata/notes |
-| Idle logout notification | `credential_disabled` excludes user removal | Clear on next read; immediate idle clearing needs a public credential-removed event |
-| Extensions cannot write settings | The stream watchdog cannot be tuned by the provider | Set `providers.streamIdleTimeoutSeconds` in the host settings |
+| Free versus unknown labeling | Stock OMP derives the label from `cost` alone | State the limit; a reviewed paid row still shows per-million prices |
+| Provider-keyed discovery cache (about two hours) | Plain `omp models` can show the previous credential's roster | `session_start` forces an online refresh; the plugin cache is identity-scoped |
+| No host cancellation signal for discovery | A slow fetch is bounded only by the plugin deadline | Keep `MISTRAL_VIBE_HTTP_TIMEOUT_MS` above real latency |
+| Reviewed enrichment drift | A price, name, or output policy can lag the vendor page | Re-read the seat catalogue and vendor pages before a release; membership needs no release |
+| Monthly footer | Native whitelist excludes `mistral-vibe` | Keep the thin footer consuming native reports |
+| PAYG/informational limits | Host lacks informational-only limit semantics | Enforce only explicit non-PAYG seat; keep other counters in metadata/notes |
+| Idle logout notification | `credential_disabled` excludes user removal | Clear on the next read |
+| Extensions cannot write settings | The stream watchdog cannot be tuned by the provider | Set `providers.streamIdleTimeoutSeconds` in host settings |
 | No raw credential accessor on the command context | A command cannot read the credential directly | Use `getApiKeyForProvider` |
-| Silent key projection | A wrong key produces no error | Test behaviour: a picker level, a header on the wire, a price label |
-| Credentials keyed by the exact provider id | A rename leaves the old credential unread | Choose the id once; one sign-in after a rename |
-| The code row depends on a pattern | A mismatch prints the paragraph; `launchUrl` adds a line | Keep the instructions lowercase and omit `launchUrl` |
-| The response event carries no usage or body | It cannot meter a turn | Read the usage chunk or the budget endpoint |
-| The API rejects three fields | A `422` on `store`, `thinking`, or `reasoning_content` | Compat flag, per-call deletion, and a strip inside messages |
+| Silent key projection | A wrong key produces no error | Test behavior: a picker level, a wire header, a price label |
+| RPC login is text-only for the code row | An RPC client cannot copy the code with Enter | Use the interactive dialog for the code |
+| Old sessions reference `vibe/<model>` | A restored session cannot resolve the current provider | Switch the model once, or start a new session |
 
-## What breaks first
-
-Ordered by what would fail first and how loudly:
-
-1. The typed-parts compat key: silent, and only a print-thoughts run reveals it.
-2. Provider-scoped stream dispatch: a missing wrapper would lose selected-tenant
-   headers and final billing shaping; verify actual installed-host import/dispatch.
-3. `supportsStore`: loud and immediate, every request fails with a `422`.
-4. The request payload contract: turns still complete, but the metadata stops
-   tracking the conversation.
-5. The `thinking` and `compat` keys in the projection: the picker collapses to the
-   default ladder while the per-call clamp keeps requests valid.
-6. The session id accessor: the metadata identity falls back to the process UUID, so
-   it stops surviving resume and the cache hint stops following the session.
-7. The UI and timer context: the status row disappears; turns are unaffected.
-8. The adapter name: the models stop appearing under the provider at all.
-9. Vendor-side change: the seat is chosen by the request shape server-side, so a
-   policy change moves traffic to the API allowance and produces a `402` once it is
-   spent. This is outside the host's control.
+What breaks first, in order: the typed-parts compat key (silent); the
+provider-scoped stream dispatch (missing selected-tenant headers and final
+shaping); `supportsStore` (loud `422` on every request); the metadata contract
+(turns complete but identity stops tracking); the projection's thinking/compat
+keys (picker collapses, clamp keeps requests valid); the session-id accessor
+(metadata falls back to the process identity); the UI/timer context (row
+disappears, turns unaffected); the adapter name (models stop appearing); a vendor
+change (traffic moves to the API allowance and eventually `402`).
 
 ## Host-native surfaces
 
 The provider adds three provider records, four event handlers, and one command.
 Everything else belongs to OMP.
 
-- Sessions: the session store, resume, and delete are the host's. The provider keeps
-  no session state; the message id is recomputed from the session id and the
-  transcript on each call, so a resumed session keeps its identity.
+- Sessions: the session store, resume, and delete are the host's. The provider
+  keeps no session state; the message id is recomputed per call.
 - Plugins: installation and removal are the host's, and the provider runs
   in-process, so a reinstall cannot orphan anything it started.
 - Skills: the provider registers none and reads none.
@@ -619,21 +423,11 @@ Everything else belongs to OMP.
   machine, keyed by the exact provider id. The provider supplies the handlers and
   stores no secret of its own.
 - Privacy: strict mode is the provider's own switch and does not alter host
-  behaviour.
+  behavior.
 
-## Verifying an install
-
-On the tested build, every `omp plugin doctor` check passed in the tested profile. Then:
-
-```bash
-omp models                      # the seat's current ids under mistral-vibe/*
-omp -p 'reply ok' --model mistral-vibe/mistral-large-4-0 --print-thoughts
-```
-
-A printed reasoning block confirms the typed-parts key is honoured. A turn that
-completes without it confirms the request path. Together with the meter comparison
-in [billing.md](billing.md), that is the full end-to-end gate.
-
-Command output, status forms, and everyday configuration are in
-[user-guide.md](user-guide.md). Failure symptoms and captures are in
-[diagnostics.md](diagnostics.md). The evidence rules are in [evidence.md](evidence.md).
+Verifying an install: `omp plugin doctor` must report no errors in the tested
+profile, then `omp models` must list the seat's current ids under
+`mistral-vibe/*`, and one `--print-thoughts` turn must show a reasoning block. A
+turn that completes without it confirms the request path but not the compat key.
+Command output and daily configuration are in [user-guide.md](user-guide.md);
+failure symptoms and captures are in [diagnostics.md](diagnostics.md).

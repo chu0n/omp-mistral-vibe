@@ -1,43 +1,102 @@
 # User guide
 
-This page covers daily use of the `mistral-vibe` provider after sign-in: the command, the status bar, configuration, model and thinking choices, privacy controls, and common tasks. Installation and sign-in are in [getting-started.md](getting-started.md).
+This page covers daily use of the `mistral-vibe` provider after sign-in: the
+command, the status row, configuration, model and thinking choices, privacy,
+logout, and removal. The install path and one happy-path first turn are in
+[README.md](../README.md); contributor detail is in
+[CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Alternate sign-in
+
+`/login` lists one **Mistral Vibe** entry. It asks for the account risk first,
+then the method: **Launch browser** (recommended), **Use an API key**, or
+**Device code** (experimental). All three write the one `mistral-vibe` credential.
+
+| Method | What it does | Stored credential |
+|---|---|---|
+| **1. Launch browser** | Mistral's official console sign-in with PKCE, then an exchange for a long-lived Vibe API key | The minted key, stored as an `api_key` credential |
+| **2. Use an API key** | Accepts a Vibe key from Code › Vibe CLI; it must expose a Vibe budget | The key, stored as an `api_key` credential |
+| **3. Device code** | OIDC device grant for hosts where the browser flow cannot run; undocumented for third-party clients | Id token, refresh token, expiry, tenant |
+
+From a terminal, `MISTRAL_VIBE_METHOD` selects the method and asks for the warning
+alone:
+
+```sh
+omp login mistral-vibe                                   # asks for the method
+MISTRAL_VIBE_METHOD=api_key omp login mistral-vibe       # pasted key
+MISTRAL_VIBE_METHOD=device_code omp login mistral-vibe   # experimental OIDC fallback
+```
+
+Create a key by hand at Code › Vibe CLI; the sign-in screen prints
+`https://chat.mistral.ai/code/extensions?focus=key`. The TUI masks the pasted
+field. The terminal command does not mask, so its scrollback can retain the line;
+prefer the TUI on a shared screen, and rotate the key if it may have been retained.
+
+The browser method then asks where to sign in: **1. Mistral AI** for the public
+console, **2. Other** for a self-hosted origin. Enter keeps `MISTRAL_VIBE_CONSOLE`,
+else `https://console.mistral.ai`; the answer comes before any request. OMP's RPC
+login refuses a prompt that is not the risk gate, so it keeps the configured origin
+and never waits for this choice. A self-hosted console works at sign-in; the turn
+API base is separate and fixed at registration (see
+[Configuration](#configuration)).
+
+| Result | Message |
+|---|---|
+| Risk not accepted | `Mistral Vibe sign-in cancelled: risk not accepted` |
+| Sheet closed | `Login cancelled` |
+| Approval expired | `Mistral sign-in expired; run /login again` |
+| Approval denied | `Mistral sign-in was denied` |
+| Workspace cannot mint a Vibe key | `This Mistral workspace can't be used for Mistral Vibe; sign in again and pick another workspace` |
+| Poll endpoint unavailable | `Mistral sign-in status stayed unavailable; run /login again` |
+| No Vibe budget | `This browser sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat.` |
+
+The API-key credential is the one to prefer: browser sign-in mints it through the
+official console flow, and manual sign-in accepts a key you already own. It has no
+expiry, needs no tenant headers, and cannot trip the refresh-block path. The
+device grant keeps an id token that lives about fifteen minutes and a single-use
+refresh token. A credential is keyed by the exact provider id, so one `/login`
+after a rename is required.
 
 ## Commands
 
-`/mistral-vibe` is the provider's only command. It reports the seat meter, the provider wiring, or a connectivity check. It never prints the credential.
+`/mistral-vibe` is the provider's only command. It reports the seat meter, the
+provider wiring, or a connectivity check, and never prints the credential.
 
 | Input | Result |
 |---|---|
-| `/mistral-vibe` | Same as `status`. |
-| `/mistral-vibe status` | The status table: provider, endpoint, both meters, reset date, session prefix, metadata mode, thinking note. Paints the status bar on a live read. |
-| `/mistral-vibe quota` | The seat meter line. Paints the status bar on a live read. |
-| `/mistral-vibe doctor` | Endpoint, credential presence, two probe results, session prefix. |
-| `/mistral-vibe display` | The saved form, the context setting, a `MISTRAL_VIBE_STATUS` or `MISTRAL_VIBE_CONTEXT` pin when set, and a preview line. |
-| `/mistral-vibe display <mode>` | `mode` is `text`, `bar`, or `off`; switches or hides the status row. |
-| `/mistral-vibe display ctx <state>` | `state` is `on` or `off`; shows or hides the `ctx tokens/window` suffix. |
+| `/mistral-vibe` | Same as `status` |
+| `/mistral-vibe status` | The status table: provider, endpoint, both meters, reset date, session prefix, metadata mode, thinking note. Paints the status row on a live read |
+| `/mistral-vibe quota` | The seat meter line, live when possible, otherwise from cache |
+| `/mistral-vibe doctor` | Endpoint, credential presence, two probe results, session prefix |
+| `/mistral-vibe display` | The saved form, the context setting, any environment pin, and a preview |
+| `/mistral-vibe display <mode>` | `text`, `bar`, or `off`; switches or hides the row |
+| `/mistral-vibe display ctx <state>` | `on` or `off`; shows or hides the `ctx tokens/window` suffix |
 
-Arguments are trimmed and compared exactly, so a verb is case-sensitive and carries no extra words. An unrecognised verb returns:
+Arguments are trimmed and compared exactly, so a verb is case-sensitive. An
+unrecognized verb returns:
 
 ```text
 Unknown mistral-vibe argument: <verb>. Try `quota`, `status`, `display` or `doctor`.
 ```
 
-The wordmark from `assets/` is printed above `status`, `quota`, and `doctor`. Control verbs stay plain so the art does not interfere.
+The wordmark from `assets/` is printed above `status`, `quota`, and `doctor`.
+Control verbs stay plain so the art does not interfere.
 
 ### The status table
 
 | Field | Meaning |
 |---|---|
-| `Provider` | `mistral-vibe`, the active roster count, where that roster came from (`live`, `live, cached`, `live, empty`, `cached live roster`, `reviewed fallback`, `catalogue auth rejected`, `no credential`, `discovery not run`), and the discovery detail. |
-| `Endpoint` | The active API base. |
-| `Billing` | The Vibe seat: percentage used, amount used, and budget. |
-| `API budget` | The API allowance and its cap. This is a guard, not a target. |
-| `Resets` | The seat reset date, date only. The API meter carries no timestamp in the payload. |
-| `Session` | The first eight characters of the OMP session id. |
-| `Metadata` | `CLI parity (os, arch, terminal)` or `strict (no machine fields)`. |
-| `Thinking` | A constant note; the real ladders are per model. |
+| `Provider` | `mistral-vibe`, the active roster count, the roster source (`live`, `live, cached`, `live, empty`, `cached live roster`, `reviewed fallback`, `catalogue auth rejected`, `no credential`, `discovery not run`), and the discovery detail |
+| `Endpoint` | The active API base |
+| `Billing` | The Vibe seat: percentage used, amount used, and budget |
+| `API budget` | The API allowance and its cap. A guard, not a target |
+| `Resets` | The seat reset date. The API meter carries no timestamp |
+| `Session` | The first eight characters of the session id |
+| `Metadata` | `CLI parity (os, arch, terminal)` or `strict (no machine fields)` |
+| `Thinking` | A constant note; the real ladders are per model |
 
-The `API budget` row must stay flat while turns run on the seat. Movement means the request shape drifted to the API allowance and needs investigation, not a new plan.
+The `API budget` row must stay flat while turns run on the seat. Movement means the
+request shape drifted to the API allowance and needs investigation, not a new plan.
 
 ### The quota line
 
@@ -45,23 +104,25 @@ The `API budget` row must stay flat while turns run on the seat. Movement means 
 $<used>/$<budget> (<percent>% used) | Resets on <YYYY/MM/DD>
 ```
 
-- `<used>` is `budget × usedPercent ÷ 100`.
-- `<percent>` has exactly two decimals.
-- The currency comes from the meter, formatted with a fixed `en-US` locale and a narrow symbol.
-- A missing reset timestamp prints `unknown`.
-- A cached reading older than 30 minutes adds `Measured <n> minutes ago; run /mistral-vibe quota to refresh.`
-- With no selected report, the command prints `Vibe seat meters unknown: check /login (Mistral Vibe) and OMP's usage refresh policy.`
+- `<used>` is `budget × usedPercent ÷ 100`, in the meter's own currency with a
+  fixed `en-US` locale.
+- `<percent>` has exactly two decimals. A missing reset timestamp prints `unknown`.
+- A cached reading older than 30 minutes adds a note to refresh.
+- With no selected report, the command prints `Vibe seat meters unknown: check
+  /login (Mistral Vibe) and OMP's usage refresh policy.`
 
 When the host usage service exists, its empty or failed report is authoritative:
-the command does not fetch directly or revive a disk reading. A host without
-that service may read only a cache matching the selected credential and
-workspace. Without a selected credential, no meter is shown. Each credential
-lookup and host report read has a two-second display deadline; timeout clears
-the row and a late result cannot repaint it.
+the command does not fetch directly or revive a disk reading. A host without that
+service may read only a cache matching the selected credential and workspace; with
+no selected credential, no meter is shown. Each credential lookup and host report
+read has a two-second display deadline; timeout clears the row and a late result
+cannot repaint it.
 
-## The status bar
+## The status row
 
-The provider paints a thin custom row at session start, after turns, and on commands, using only the selected credential's native usage report. OMP owns cache freshness and request sharing; no independent ten-minute network timer remains.
+The provider paints a thin custom row at session start, after turns, and on
+commands, using only the selected credential's native usage report. OMP owns cache
+freshness and request sharing; no independent network timer exists.
 
 | Form | Row |
 |---|---|
@@ -70,62 +131,77 @@ The provider paints a thin custom row at session start, after turns, and on comm
 | Narrow terminal | One battery cell, the percentage, and compact totals |
 | `off` | No row |
 
-- The leading `●` is accent while the meters are under 30 minutes old and becomes `○` when the cache is older.
-- The ten-cell bar fills with accent blocks and leaves muted cells; it collapses to a single bottom-filled cell under 80 columns.
-- With confirmed pay-as-you-go off, the narrow battery uses accent below 75%, warning from 75%, and error from 90%. Confirmed PAYG stays accent. Unknown PAYG uses a neutral bar and appends `· PAYG ?` in both text and bar modes; it does not imply an enforced cap.
-- The default icon is a fox glyph. Set `MISTRAL_VIBE_ICON` to any glyph your font renders in one color, or `-` to hide it.
-- The `ctx` suffix comes from OMP's context usage and is off by default because OMP's footer already reports context.
+- The leading `●` is accent while the meters are under 30 minutes old and becomes
+  `○` when the cache is older.
+- The bar fills with accent blocks and leaves muted cells; it collapses to a single
+  bottom-filled cell under 80 columns.
+- With confirmed pay-as-you-go off, the narrow battery uses accent below 75%,
+  warning from 75%, and error from 90%. Confirmed PAYG stays accent. Unknown PAYG
+  uses a neutral bar and appends `· PAYG ?` in both forms; it does not imply an
+  enforced cap.
+- The default icon is a fox glyph. `MISTRAL_VIBE_ICON` accepts any glyph, or `-` to
+  hide it. The `ctx` suffix is off by default because OMP's own footer reports
+  context.
 
-Preferences are saved in `~/.omp/mistral-vibe-ui.json` with mode `0600`. Change the path with `MISTRAL_VIBE_UI`. A matching environment variable pins the effective value, and `/mistral-vibe display` names a pin from `MISTRAL_VIBE_STATUS` or `MISTRAL_VIBE_CONTEXT`:
+Preferences are saved in `~/.omp/mistral-vibe-ui.json` with mode `0600`
+(`MISTRAL_VIBE_UI` moves it). Environment pins win over the saved choice:
 
 | Setting | Chosen by | Environment override |
 |---|---|---|
-| Form | `/mistral-vibe display text`, `bar`, or `off` | `MISTRAL_VIBE_STATUS` |
-| Context suffix | `/mistral-vibe display ctx on` or `display ctx off` | `MISTRAL_VIBE_CONTEXT` |
-| Bar width | Width of the terminal | `MISTRAL_VIBE_BAR` (`full` or `mini`) |
+| Form | `display text`, `bar`, or `off` | `MISTRAL_VIBE_STATUS` |
+| Context suffix | `display ctx on` or `off` | `MISTRAL_VIBE_CONTEXT` |
+| Bar width | Terminal width | `MISTRAL_VIBE_BAR` (`full` or `mini`) |
 
-`display off` hides the row; it does not disable OMP's native usage service or delete metadata. Matching credential invalidation and shutdown reject late repaint. Idle logout has no immediate removal event: the next normal read without a credential clears the row.
+`display off` hides the row; it does not disable OMP's usage service or delete
+metadata. Matching invalidation and shutdown reject a late repaint. Idle logout has
+no immediate removal event: the next normal read without a credential clears the
+row.
 
 ## Configuration
 
-There is no required environment variable. Defaults target the public Mistral API and the public CLI client.
+There is no required environment variable. Defaults target the public Mistral API
+and the public CLI client.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `MISTRAL_VIBE_BASE` | `https://api.mistral.ai/v1` | API base. Read when the provider registers, so a change needs a restart. Use a proxy's `/v1` URL to capture traffic. |
-| `MISTRAL_VIBE_CONSOLE` | `https://console.mistral.ai` | Browser sign-in console origin. Must be an `http(s)` origin without a path; read at sign-in and preselected in the sign-in-target prompt, which can override it. |
-| `MISTRAL_VIBE_METHOD` | unset | `browser`, `api_key`, or `device_code`; skips the method question and asks for the warning alone. |
-| `MISTRAL_VIBE_VERSION` | `3.2.1` | Version claimed in the request metadata and user agent. |
-| `MISTRAL_VIBE_PRIVACY` | unset | `strict` drops the four machine fields and keeps the billing block. |
-| `MISTRAL_VIBE_HTTP_TIMEOUT_MS` | `15000` | Deadline for one outbound request the provider makes itself. |
-| `MISTRAL_VIBE_TENANT` | Active OMP agent directory | Tenant metadata filename prefix; an identity suffix isolates profile, endpoint, and credential. |
-| `MISTRAL_VIBE_QUOTA` | Active OMP agent directory | Meter metadata filename prefix; identity also includes organization/workspace. Old unbound caches are ignored, not migrated. |
-| `MISTRAL_VIBE_UI` | `~/.omp/mistral-vibe-ui.json` | Status-bar preference path. |
-| `MISTRAL_VIBE_STATUS` | unset | `text`, `bar`, or `off`; pins the form over the saved choice. |
-| `MISTRAL_VIBE_CONTEXT` | unset | `on` or `off`; pins the context suffix. |
-| `MISTRAL_VIBE_BAR` | unset | `full` or `mini`; overrides the width-based bar. |
-| `MISTRAL_VIBE_ICON` | fox glyph | Glyph before the label; `-` hides it. |
-| `VIBE_CLI_OIDC_ISSUER` | `https://auth.mistral.ai` | OIDC issuer for the experimental device-grant fallback. |
-| `VIBE_CLI_OIDC_CLIENT_ID` | the CLI's public client | Device-grant and refresh client id for that fallback. |
-| `VIBE_CLI_OIDC_AUDIENCE` | `https://api.mistral.ai` | Requested audience. |
-| `VIBE_CLI_OIDC_SCOPE` | `openid offline_access email profile` | Requested scope. Dropping `offline_access` removes the refresh token. |
-| `VIBE_CLI_OIDC_ORGANIZATION_ID` | unset | Prefer a workspace in this organization at sign-in. |
-| `VIBE_CLI_OIDC_WORKSPACE_ID` | unset | Bill this workspace at sign-in. |
+| `MISTRAL_VIBE_BASE` | `https://api.mistral.ai/v1` | API base. Read when the provider registers, so a change needs a restart |
+| `MISTRAL_VIBE_CONSOLE` | `https://console.mistral.ai` | Browser sign-in console origin; an `http(s)` origin without a path. Preselected in the sign-in-target prompt, which can override it |
+| `MISTRAL_VIBE_METHOD` | unset | `browser`, `api_key`, or `device_code`; skips the method question |
+| `MISTRAL_VIBE_VERSION` | `3.2.1` | Version claimed in the metadata and user agent |
+| `MISTRAL_VIBE_PRIVACY` | unset | `strict` drops the four machine fields and keeps the billing block |
+| `MISTRAL_VIBE_HTTP_TIMEOUT_MS` | `15000` | Deadline for one outbound request the provider makes itself |
+| `MISTRAL_VIBE_TENANT` | active agent directory | Tenant metadata filename prefix; an identity suffix isolates profile, endpoint, and credential |
+| `MISTRAL_VIBE_QUOTA` | active agent directory | Meter metadata filename prefix; identity also includes organization/workspace. Old unbound caches are ignored |
+| `MISTRAL_VIBE_UI` | `~/.omp/mistral-vibe-ui.json` | Status-row preference path |
+| `MISTRAL_VIBE_STATUS`, `MISTRAL_VIBE_CONTEXT`, `MISTRAL_VIBE_BAR`, `MISTRAL_VIBE_ICON` | unset | Pin the row form, the context suffix, the bar width, or the icon |
+| `VIBE_CLI_OIDC_ISSUER` | `https://auth.mistral.ai` | OIDC issuer for the experimental device grant |
+| `VIBE_CLI_OIDC_CLIENT_ID` | the CLI's public client | Device-grant and refresh client id |
+| `VIBE_CLI_OIDC_AUDIENCE` | `https://api.mistral.ai` | Requested audience |
+| `VIBE_CLI_OIDC_SCOPE` | `openid offline_access email profile` | Requested scope. Dropping `offline_access` removes the refresh token |
+| `VIBE_CLI_OIDC_ORGANIZATION_ID` | unset | Prefer a workspace in this organization at sign-in |
+| `VIBE_CLI_OIDC_WORKSPACE_ID` | unset | Bill this workspace at sign-in |
 
 Two rules explain most surprises:
 
-- `MISTRAL_VIBE_BASE` is fixed when the provider registers. Change it, then restart OMP. A new sign-in does not need a restart; the provider picks up the tenant on the next turn.
-- Environment pins win over the saved choice: `MISTRAL_VIBE_STATUS` overrides `/mistral-vibe display`, `MISTRAL_VIBE_CONTEXT` overrides `display ctx`, and `MISTRAL_VIBE_BAR` overrides the terminal-width choice.
+- `MISTRAL_VIBE_BASE` is fixed when the provider registers; change it, then
+  restart OMP. A new sign-in does not need a restart, because the tenant is resolved
+  per request. A deployment whose console and API hosts differ needs both settings.
+- Environment pins win over the saved choice: `MISTRAL_VIBE_STATUS` overrides
+  `display`, and so on.
 
-The OIDC overrides apply only to the experimental device grant; they move the device code and refresh traffic. Leave them unset outside a test.
+The OIDC overrides apply only to the experimental device grant; they move the device
+code and refresh traffic. Leave them unset outside a test. Vibe's split-horizon
+mode — a console that returns sign-in URLs on an unreachable host and rewrites the
+origin — is not implemented: the client rejects a returned URL outside the
+configured console origin rather than re-homing it. The plugin is an OMP provider,
+not an Agent Client Protocol server.
 
 ## Models and thinking
 
-The provider publishes the seat's current models under the `mistral-vibe/`
-prefix. Membership comes from the seat at discovery time, not from a fixed list:
-a model the seat withdraws stops appearing, and a new one appears without a
-plugin release. Reviewed rows add prices, display names, and output policy.
-List them with:
+The provider publishes the seat's current models under the `mistral-vibe/` prefix.
+Membership comes from the seat at discovery time, not a fixed list: a model the
+seat withdraws stops appearing, and a new one appears without a plugin release.
+Reviewed rows add prices, display names, and output policy.
 
 ```sh
 omp models mistral-vibe
@@ -140,44 +216,94 @@ omp models mistral-vibe
 | `mistral-vibe/zai-glm-5-3-flash-vibe-free` | low, high, max | No field |
 | `mistral-vibe/deepseek-v4-1-flash-1017` | low, high, xhigh, max | `none` |
 
-The table lists the reviewed ids. An id the seat returns outside it is listed
-too, with the vendor's own context and ladder, zero rates, and a 16k local
-budget, but sends no wire cap; stock OMP renders that zero card as unknown pricing rather than free. A
-401 or a successful empty roster leaves no models; a network or parse failure
-falls back to the last roster for the same
-profile, endpoint, credential, and tenant, or to the reviewed rows labelled as
-fallback. [docs/models.md](models.md) owns the rules.
+The table lists the reviewed ids. An id the seat returns outside it is listed with
+the vendor context and ladder, zero rates, a 262,144 context fallback when the
+vendor supplies none, and a 16k local budget, but sends no wire cap. Stock OMP
+renders that zero card as unknown pricing rather than free. A `401` or a
+successful empty roster leaves no models; a network or parse failure falls back to
+the last roster for the same identity, or to the reviewed rows labelled as
+fallback. [models.md](models.md) owns the rules, and
+[docs/omp.md](omp.md#catalogue-limits-on-stock-omp) owns the display limits.
 
-`mistral-medium-latest` is labelled deprecated in the seat catalogue. Its wire ladder also accepts `none`, which is the disabled state rather than a picker level.
+`mistral-medium-latest` is labelled deprecated in the seat catalogue; its wire
+ladder also accepts `none`, which is the disabled state rather than a picker level.
 
-Thinking follows the level selected in OMP's picker. If a level is requested that a model does not accept, the provider sends the highest accepted value at or below the request instead of failing the turn. For example, `max` on Large 4 becomes `high`, and `medium` on a GLM model becomes `low`.
+Thinking follows the level selected in OMP's picker. If a level is requested that
+a model does not accept, the provider sends the highest accepted value at or below
+the request instead of failing the turn: `max` on Large 4 becomes `high`, and
+`medium` on a GLM model becomes `low`. `off` is a separate OMP control; on Medium
+3.5 and DeepSeek it sends `reasoning_effort: "none"`, and on Large 4 and the GLM
+models it omits the field so the vendor default applies. Large 4 therefore still
+reasons at `high` under `off`.
 
-`off` is a separate OMP control:
+Thinking text arrives as typed content parts and renders only when OMP's
+`mistralReasoningContentParts` compatibility is present. The provider sets it on
+every model; OMP `18.14.0` or newer is required.
 
-- On Medium 3.5 and DeepSeek V4.1 Flash, it sends `reasoning_effort: "none"`.
-- On Large 4 and the three GLM models, it omits the field and the vendor default applies. Large 4's default is `high`, so `off` does not guarantee a non-reasoning turn there.
-
-Thinking text arrives as typed content parts and renders only when OMP's `mistralReasoningContentParts` compatibility is present. The provider sets it on every model; OMP `18.14.0` or newer is required. If the answer arrives without thinking, see [diagnostics.md](diagnostics.md).
-
-Prices are Mistral's public list rates for the same tokens on the API. The seat bills as a subscription, so OMP's spend display is an estimate of equivalent usage, not an invoice. The free-tier id is the only one with zero rates; stock OMP shows that zero card as unknown pricing, so zero rates are not a way to claim a label. The full table is in [models.md](models.md).
+Prices are Mistral's public list rates for the same tokens on the API. The seat
+bills as a subscription, so OMP's spend display is an estimate, not an invoice.
 
 ## Privacy
 
-The provider sends what the Vibe CLI sends, derived from the running host:
+`MISTRAL_VIBE_PRIVACY=strict` drops `os`, `arch`, `os_version`, and
+`terminal_emulator` from the request metadata and keeps everything else. The
+billing block stays because removing it would move the turn to the API allowance.
+The tenant headers stay because a device-grant credential is rejected without
+them. Strict mode is a fingerprint control, not anonymity: the session id, the
+workspace, the model, and the conversation still reach Mistral.
 
-| Data | Default | `MISTRAL_VIBE_PRIVACY=strict` |
+The provider sends no telemetry of its own. Its traffic goes to the configured API
+base, the console sign-in origin, and, for the device grant, the OIDC issuer.
+Credentials live in OMP's store; the local caches hold no token. The proxy has its
+own `--privacy` flag. See [SECURITY.md](../SECURITY.md).
+
+## Logout and uninstall
+
+```text
+/logout
+```
+
+`/logout` removes the stored credential and the ability to start a Vibe turn.
+Metadata caches and sessions remain, but another identity cannot reuse them. The
+next normal read with no selected credential clears the meter. Immediate idle-row
+clearing is not guaranteed: the host's `credential_disabled` event excludes user
+removal.
+
+To remove the plugin, then this plugin's metadata caches in the active profile:
+
+```sh
+omp plugin uninstall omp-mistral-vibe
+rm -f "<active agent dir>"/mistral-vibe-tenant*.json "<active agent dir>"/mistral-vibe-quota*.json
+```
+
+```powershell
+omp plugin uninstall omp-mistral-vibe
+Remove-Item "<active agent dir>\mistral-vibe-tenant*.json" -ErrorAction SilentlyContinue
+Remove-Item "<active agent dir>\mistral-vibe-quota*.json" -ErrorAction SilentlyContinue
+```
+
+| Step | Effect |
+|---|---|
+| `omp plugin uninstall omp-mistral-vibe` | OMP stops loading the provider, hooks, and command |
+| Remove the cache files | The next sign-in refreshes the meters; only the device grant rewrites the tenant |
+| `/logout` first, if desired | The credential does not stay in OMP's store after the plugin is gone |
+
+Two consequences matter during cleanup. The credential is independent of the
+plugin: uninstalling leaves it in place, so re-link and run `/logout` if it must be
+removed. Deleting a tenant cache does not strip the tenant carried by a stored
+device credential or its standard organization/project fields; if neither
+survives and no identity-bound cache exists, tenant recovery may need discovery
+during refresh or a new sign-in. API-key credentials never need tenant headers.
+If `MISTRAL_VIBE_TENANT` or `MISTRAL_VIBE_QUOTA` was set, remove the scoped files
+matching those prefixes.
+
+## Platform notes
+
+| Platform | Paths | Notes |
 |---|---|---|
-| Bearer token and tenant headers | Sent | Sent |
-| `user-agent`, `x-affinity` | Sent | Sent |
-| Billing metadata: `client_name`, `call_source`, `call_type`, `session_id`, `message_id`, `host_kind` | Sent | Sent |
-| Machine fields: `os`, `arch`, `os_version`, `terminal_emulator` | Sent | Dropped |
-| Prompt, tool definitions, model id | Sent | Sent |
-
-Strict mode is a fingerprint control, not an anonymity control. The session id, the workspace, and the conversation still reach Mistral. The billing block stays because removing it would move the turn to the API allowance; the metadata is billing data, not telemetry.
-
-The provider sends no telemetry of its own. Its traffic goes only to the configured API base, the console sign-in origin (`MISTRAL_VIBE_CONSOLE`, default `console.mistral.ai`), and, for the experimental device-grant fallback, the OIDC issuer. `MISTRAL_VIBE_BASE` moves the API base for turns, budget reads, model discovery, and workspace discovery, so point it only at a trusted host. Browser sign-in does not follow that override.
-
-Credentials live in OMP's credential store. The tenant, meter, and status-bar caches are written with mode `0600` and contain no token. `MISTRAL_VIBE_PRIVACY` does not change the proxy; the proxy has its own `--privacy` flag. See [SECURITY.md](../SECURITY.md) and [billing.md](billing.md).
+| Windows | `%USERPROFILE%\.omp\` in PowerShell and cmd; `$HOME/.omp/` in Git Bash and WSL | The caches are requested with mode `0600`, which NTFS treats as advisory; access follows the profile directory's ACL. Quote paths with spaces |
+| macOS | `$HOME/.omp/` | Same layout as Linux; `omp` must be on `PATH` |
+| Linux | `$HOME/.omp/` | `0600` is enforced |
 
 ## Common tasks
 
@@ -185,16 +311,14 @@ Credentials live in OMP's credential store. The tenant, meter, and status-bar ca
 |---|---|
 | Check the remaining seat budget | `/mistral-vibe quota` |
 | See the seat meter and the API-allowance guard together | `/mistral-vibe status` |
-| Switch the status bar to a progress bar | `/mistral-vibe display bar` |
+| Switch the row to a progress bar | `/mistral-vibe display bar` |
 | Hide the status row | `/mistral-vibe display off` |
 | Add or remove the context fraction | `/mistral-vibe display ctx on` or `display ctx off` |
-| Change model | `/model mistral-vibe/<wire id>`, or use the model picker |
+| Change model | `/model mistral-vibe/<wire id>`, or use the picker |
 | Run one prompt without the TUI | `omp -p 'reply ok' --model mistral-vibe/mistral-large-4-0` |
 | Set a thinking level for one run | `omp --thinking=high -p 'reply ok' --model mistral-vibe/mistral-large-4-0` |
-| Turn thinking off | Pick `off` in OMP; on Large 4 the model still reasons at its default |
-| Switch from an API key to the browser flow | `/logout`, then `/login`; OMP hides a signed-in provider, and the new sign-in replaces the one credential |
-| Bill a different workspace | Pick it in the browser during `/login`; only the device-grant fallback reads `VIBE_CLI_OIDC_WORKSPACE_ID` |
-| Fall back to the OIDC device grant | `MISTRAL_VIBE_METHOD=device_code omp login mistral-vibe`; it is experimental |
+| Switch from an API key to the browser flow | `/logout`, then `/login`; the new sign-in replaces the one credential |
+| Bill a different workspace | Pick it in the browser during `/login`; only the device grant reads `VIBE_CLI_OIDC_WORKSPACE_ID` |
 | Use the seat from another client | Run the standalone proxy; see [proxy/README.md](../proxy/README.md) |
 | Check the loaded version | `omp plugin list`, or `omp --version` for OMP |
 
@@ -202,18 +326,16 @@ Credentials live in OMP's credential store. The tenant, meter, and status-bar ca
 
 | Symptom | First action | Page |
 |---|---|---|
-| `No models matching "mistral-vibe"` before sign-in | Sign in; the provider is hidden until a credential exists. | [getting-started.md](getting-started.md) |
-| The model group is still missing after sign-in | Re-link the checkout and start a new session. | [getting-started.md](getting-started.md) |
-| `/mistral-vibe` is an unknown command | The extension is not loaded; re-link and restart. | [getting-started.md](getting-started.md) |
-| `401 Invalid API Key` on a turn | Check the credential and the tenant cache; sign in again if needed. | [diagnostics.md](diagnostics.md) |
-| `402` on a turn | The API allowance is spent, the seat is spent, or another billing condition applies. Read both meters. | [billing.md](billing.md), [diagnostics.md](diagnostics.md) |
-| The `API budget` row moves while the seat stays flat | Treat it as request-shape drift. | [billing.md](billing.md) |
-| `No API key found for mistral-vibe` | Wait for OMP's five-minute block to clear, or sign in again if it persists. | [diagnostics.md](diagnostics.md) |
-| `doctor` reports `unreachable` | Check the network, a local proxy, and the 15-second deadline. | [diagnostics.md](diagnostics.md) |
-| Thinking text is missing | Check the chosen level and OMP's typed-thinking support. | [models.md](models.md), [diagnostics.md](diagnostics.md) |
-| A paid model shows as free | Stock OMP renders a zero-rate extension card as unknown, not free; a reviewed zero row is the free tier, not a paid id | Check the reviewed row rather than the label. | [models.md](models.md) |
-| A model vanished from the picker | The seat omitted it from a successful live roster | Expected; verify with `/mistral-vibe status`. | [models.md](models.md) |
-| A new live id shows unknown pricing | No reviewed row exists yet, so the rate card is zero | Add a reviewed row if the vendor publishes prices; stock cannot label it free or unknown per row. | [omp.md](omp.md#catalogue-limits-on-stock-omp) |
-| A turn stalls or is slow | Compare the gap profile and OMP's stream watchdog. | [diagnostics.md](diagnostics.md) |
-
-For the request contract, component map, or OMP extension surface, continue with [protocol.md](protocol.md), [architecture.md](architecture.md), or [omp.md](omp.md).
+| `No models matching "mistral-vibe"` before sign-in | Sign in; the provider is hidden until a credential exists | [README.md](../README.md) |
+| The model group is still missing after sign-in | Re-link the checkout and start a new session | [CONTRIBUTING.md](../CONTRIBUTING.md#setup) |
+| `/mistral-vibe` is an unknown command | The extension is not loaded; re-link and restart | [CONTRIBUTING.md](../CONTRIBUTING.md#setup) |
+| `401 Invalid API Key` on a turn | Check the credential and the tenant; sign in again if needed | [diagnostics.md](diagnostics.md#authentication-and-billing-failures) |
+| `402` on a turn | Read both meters and the code | [diagnostics.md](diagnostics.md#a-402-names-the-spent-allowance-in-its-code) |
+| The `API budget` row moves while the seat stays flat | Treat it as request-shape drift | [diagnostics.md](diagnostics.md#billing-diagnosis) |
+| `No API key found for mistral-vibe` | Wait for the five-minute block, or sign in again if it persists | [diagnostics.md](diagnostics.md#refresh-failures-and-credential-blocks) |
+| `doctor` reports `unreachable` | Check the network, a local proxy, and the deadline | [diagnostics.md](diagnostics.md#reading-the-doctor-output) |
+| Thinking text is missing | Check the chosen level and OMP's typed-thinking support | [models.md](models.md#thinking-content-parts) |
+| A paid model shows as free | Stock OMP renders a zero-rate extension card as unknown; check the reviewed row | [models.md](models.md#what-the-host-shows) |
+| A model vanished from the picker | The seat omitted it from a successful roster | [models.md](models.md) |
+| A new live id shows unknown pricing | No reviewed row exists yet | [omp.md](omp.md#catalogue-limits-on-stock-omp) |
+| A turn stalls or is slow | Compare the gap profile and the stream watchdog | [diagnostics.md](diagnostics.md#stream-stalls-and-latency) |

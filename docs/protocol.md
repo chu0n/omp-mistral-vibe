@@ -9,10 +9,10 @@ comes back.
 
 Provenance is stated where it matters. The key set, the metadata block, and the
 stream shapes were captured from Vibe CLI 3.2.1 against `https://api.mistral.ai/v1`.
-Details marked as host behaviour belong to OMP and are listed in [omp.md](omp.md).
-Which allowance a request reaches is covered in [billing.md](billing.md); prices
-and ladders in [models.md](models.md); how these claims were established in
-[evidence.md](evidence.md).
+Details marked as host behavior belong to OMP and are listed in [omp.md](omp.md).
+Which allowance a request reaches is measured in
+[evidence.md](evidence.md#r1-billing-attribution); prices and ladders in
+[models.md](models.md).
 
 ## Endpoint and method
 
@@ -38,13 +38,12 @@ answers, and with it the strictness of the request schema.
 Two independent requirements ride on the same request.
 
 Authentication: a Vibe API key minted by browser sign-in or pasted by the user is
-the bearer and needs no tenant headers. The experimental OIDC fallback uses the
-id token instead, accepted only when the request also names the tenant; without
-the tenant headers that token is rejected with `401 Invalid API Key`.
+the bearer and needs no tenant headers. The experimental OIDC fallback uses the id
+token instead, accepted only when the request also names the tenant; without the
+tenant headers that token is rejected with `401 Invalid API Key`.
 
 Billing: with the Vibe client shape the request bills the seat. Without it the
-same token, the same tenant, and the same endpoint bill the API allowance. The
-difference is measured, not documented, and is described in [billing.md](billing.md).
+same token, tenant, and endpoint bill the API allowance.
 
 | Header | Purpose | Value |
 |---|---|---|
@@ -60,10 +59,10 @@ extension. Transport headers such as `content-type` and `content-length` belong 
 the host's HTTP client and are not part of this contract.
 
 Provider headers carry the Vibe user agent and the request's session affinity. The
-provider-scoped stream adds tenant headers only from the exact selected
-request key's explicit binding, removing stale model/caller tenant copies first.
-Plain keys carry no tenant. Native adapter authorization and stream parsing
-remain unchanged; no ambient last-account tenant supplies headers.
+provider-scoped stream adds tenant headers only from the exact selected request
+key's explicit binding, removing stale model/caller tenant copies first. Plain
+keys carry no tenant. Authorization and stream parsing remain the native adapter's
+responsibility.
 
 The four values that select the seat are `client_name`, `call_source`, the user
 agent, and `x-affinity`. They are not cosmetic. Normalising them away moves
@@ -73,15 +72,17 @@ traffic to the API allowance without an error message.
 
 Three credentials reach the same bearer position.
 
-Browser sign-in uses the console PKCE flow and stores the minted Vibe API key.
-The key is long-lived and needs no refresh. Manual API-key sign-in accepts the
-same kind of key and validates it before storing. Both are refused when the
-budget endpoint returns no `vibe_budget`, because a plain Studio key
-authenticates and bills the wrong allowance.
+Browser sign-in uses the console PKCE flow and stores the minted Vibe API key. The
+key is long-lived and needs no refresh. Manual API-key sign-in accepts the same
+kind of key and validates it before storing. Both are refused when the budget
+endpoint returns no `vibe_budget`, because a plain Studio key authenticates and
+bills the wrong allowance.
 
-The experimental device grant stores the OIDC id token and its refresh token.
-The API accepts that token directly when the request names the tenant; it lives
-about fifteen minutes and is rotated before it expires.
+The experimental device grant stores the OIDC id token and its refresh token. The
+API accepts that token directly when the request names the tenant; it lives about
+fifteen minutes and is rotated before it expires. The refresh POST is
+single-attempt; see [Porting checklist](#porting-checklist) and
+[diagnostics.md](diagnostics.md#timeouts-and-retry-rules).
 
 ## Body allowlist
 
@@ -104,16 +105,15 @@ parallel_tool_calls, reasoning_effort
 | `reasoning_effort` | Per model | The only reasoning field the API accepts |
 
 The client sends no implicit `max_tokens`, no `stream_options`, no
-`prompt_cache_key`, and no `store`. An explicit caller `maxTokens` is the only
-cap that survives. Everything outside this list reaches the wire because a host
-added it, and the shaper removes the known additions.
+`prompt_cache_key`, and no `store`. An explicit caller `maxTokens` is the only cap
+that survives.
 
 ### What the host adds
 
 | Field | Added by the host | Accepted | Handling |
 |---|---|---|---|
 | `stream_options.include_usage` | Yes | Yes | Removed before the wire; usage still arrives |
-| `max_tokens` | Host mapping of `maxTokens` | Yes | Removed unless the caller set it explicitly |
+| `max_tokens` | Host mapping of `maxTokens` | Yes | Cleared for planning budgets; a published cap or explicit caller value survives |
 | `prompt_cache_key` | Yes, under native cache policy | Yes | Removed; affinity carries the session |
 | `store: false` | Yes, for unrecognised hosts | No, `422` | `supportsStore: false` suppresses it |
 | `x-session-id` | Header | Ignored | Left in place |
@@ -129,36 +129,36 @@ before any token is generated, and no SSE bytes are produced.
 | `thinking` | Body | Deleted on every shaped request |
 | `reasoning_content` | Inside assistant messages | Deleted from every message |
 
-`reasoning_content` is the least obvious of the three. The API's assistant schema
-is `content`, `prefix`, `role`, and `tool_calls`; it has no `reasoning_content`.
-A host can emit that OpenAI field when it replays a transcript that came from
-another provider, and the API then rejects the whole turn. Deleting it is safe
-because the extension never needs it: replayed reasoning travels inside `content`
-as a typed thinking part carrying its `signature`.
+`reasoning_content` is the least obvious. The API's assistant schema is
+`content`, `prefix`, `role`, and `tool_calls`; it has no `reasoning_content`. A
+host can emit that OpenAI field when it replays a transcript from another
+provider, and the API then rejects the whole turn. Deleting it is safe because
+replayed reasoning travels inside `content` as a typed thinking part carrying its
+`signature`.
 
 ### How a body is shaped
 
-Two components shape bodies and they do it differently.
-
-The extension wraps provider dispatch, composes caller `onPayload`, then shapes
-the resulting prepared payload last. It edits only fields it owns:
+The extension wraps provider dispatch, composes caller `onPayload`, then shapes the
+resulting prepared payload last. It edits only fields it owns:
 
 ```text
 metadata         = { ...body.metadata, ...turn_fields, session_id }
-body             = { ...body, metadata }           // native cache policy unchanged
+body             = { ...body, metadata }   // native cache policy unchanged
 temperature      = 1 when the host left it unset
 delete body.thinking
 delete every messages[].reasoning_content
-reasoning_effort = thinkingFor(body.model, body.reasoning_effort) // omit when undefined
+reasoning_effort = clamp to the active row's ladder; omit when undefined
 ```
 
-The provider wrapper applies only to `mistral-vibe`, not the API globally.
-The shaper retains its `metadata.client_name === "vibe_client"` guard.
-Effort comes from the prepared request, never an unrelated session picker.
+The wrapper applies only to `mistral-vibe`, not the API globally. The shaper
+retains its `metadata.client_name === "vibe_client"` guard, and the plan billing
+block is snapshotted before caller hooks so a replacement payload cannot erase
+`client_name`/`call_source`. Effort comes from the prepared request, never an
+unrelated session picker.
 
 The standalone proxy rebuilds from an allowlist instead, because it receives
 arbitrary client bodies from four dialects. Unknown client fields are dropped and
-reported in debug output rather than forwarded into a strict schema. Both
+reported by name at debug level rather than forwarded into a strict schema. Both
 components end up with the same key set; the difference is which side owns the
 removal.
 
@@ -204,7 +204,7 @@ message id redacted:
 | `host_kind` | `local` | Constant |
 | `message_id` | `user-turn-<32 hex>-<n>` | Per request |
 
-`terminal_emulator` resolves in a fixed order from the environment, using the same
+`terminal_emulator` resolves in a fixed order from the environment using the same
 names the client uses: Windows Terminal, JetBrains, kitty, WezTerm, Ghostty,
 Alacritty, then `TERM_PROGRAM` values for VS Code, iTerm2, Apple Terminal, Hyper,
 and Cursor. Anything else is `unknown`.
@@ -212,25 +212,24 @@ and Cursor. Anything else is `unknown`.
 ### `call_source` and the allowance
 
 `metadata.call_source` is the switch that has been measured most directly. With a
-non-empty `call_source`, a turn is attributed to the Vibe seat. Remove it and the
+non-empty `call_source`, a turn is attributed to the Vibe seat; remove it and the
 same credential bills the API allowance.
 
-On 2026-12-04, with the account's API allowance already at 100 percent, the two
-requests diverged as follows: the identical request without `call_source`
-returned `402`, and with `call_source` returned `200`. The seat meter moved and
-the API meter stayed at 100 percent.
+On 2026-12-04, with the account's API allowance already at 100 percent, the
+identical request without `call_source` returned `402`, and with `call_source`
+returned `200`. The seat meter moved and the API meter stayed at 100 percent.
 
 Mistral's published policy still states that third-party harness usage counts
-toward the API allowance. Record this as a measured behaviour of the current
+toward the API allowance. Record this as a measured behavior of the current
 deployment and a vendor-policy risk, not as a guarantee. Re-measure both meters
-after any vendor notice; the procedure is in [billing.md](billing.md).
+after any vendor notice; the procedure is in
+[diagnostics.md](diagnostics.md#billing-diagnosis).
 
 ### Turn identity
 
-Every request carries a message id and a call type. The first model call of a user
-turn is `main_call`; tool round trips and compaction are `secondary_call`. Both
-values are derived from the request that is about to be sent, with no stored turn
-state:
+The first model call of a user turn is `main_call`; tool round trips and compaction
+are `secondary_call`. Both values derive from the request about to be sent, with
+no stored turn state:
 
 ```text
 turns      = max(1, count of messages with role "user")
@@ -245,26 +244,24 @@ call_type  = last message role is "user" ? "main_call" : "secondary_call"
 | A new `user` message arrives, N + 1 | New id | `main_call` |
 | A system message only | Index 1 | `secondary_call` |
 
-Three properties follow. The value is deterministic for a given session and
-user-message count, so a retried request repeats its id. The index is the
-transcript's own count, so a transcript that loses user messages can reuse an
-earlier index; compaction rewrites history, and a later turn may derive a number
-an earlier turn already used. And the classifier must read the outgoing array
-itself: a trimmed or re-summarised list yields the wrong count.
+The value is deterministic for a given session and user-message count, so a retried
+request repeats its id. The index is the transcript's own count, so a transcript
+that loses user messages can reuse an earlier index; compaction rewrites history.
+The classifier must read the outgoing array itself; a trimmed or re-summarised
+list yields the wrong count.
 
 Why the transcript and not an event: the host fires its turn-start event once per
-model call, so a two-call tool round trip opens two turns, produces two different
-message ids, and reports `main_call` twice. Counting user messages reproduces the
-client's sequence instead. Compaction needs no special case; it runs outside the
-agent loop, carries no marker, and is classified like any other secondary call.
+model call, so a two-call tool round trip opens two turns and reports `main_call`
+twice. Counting user messages reproduces the client's sequence instead. Compaction
+needs no special case; it runs outside the agent loop, carries no marker, and is
+classified like any other secondary call.
 
 ### Machine fields and privacy
 
-The four machine fields, `os`, `arch`, `os_version`, and `terminal_emulator`, are
-a process fingerprint rather than an identity. `MISTRAL_VIBE_PRIVACY=strict`
-removes those four and keeps everything else, including the billing keys. Removing
-the billing keys would move the turn to the API allowance, so strict mode does not
-touch them.
+The four machine fields — `os`, `arch`, `os_version`, `terminal_emulator` — are a
+process fingerprint rather than an identity. `MISTRAL_VIBE_PRIVACY=strict` removes
+those four and keeps everything else, including the billing keys. Removing the
+billing keys would move the turn to the API allowance.
 
 ## Session identity
 
@@ -273,16 +270,18 @@ server-side object: the conversation travels in `messages`, which every request
 repeats. The label describes the session; `x-affinity` is the value that keeps
 cache routing stable across a resume.
 
-The consequences are worth stating plainly. A wrong session id does not corrupt a
-conversation, and a reused one does not merge two. It changes cache behaviour and
-the shape of the billing evidence, nothing else.
+The consequences are plain: a wrong session id does not corrupt a conversation,
+and a reused one does not merge two. It changes cache behavior and the shape of
+the billing evidence, nothing else.
 
 The provider stream uses the host session id for `metadata.session_id` and
 `x-affinity`, falling back to its process identity only when no session id is
 available. It sends no `prompt_cache_key`. A resumed session therefore keeps the
 same affinity, matching Vibe 3.2.1. Vibe's headless mode names itself
 `vibe_programmatic`; the extension uses the interactive `vibe_client`, which is
-the mode OMP runs. `call_source` is the billing selector in both.
+the mode OMP runs. `call_source` is the billing selector in both. The proxy derives
+its conversation identity from a client session header, `metadata.session_id`, or a
+hash of the first messages.
 
 ## Prompt cache
 
@@ -293,14 +292,16 @@ The extension carries those rates in each model's cost block so the host's spend
 display reflects a hit.
 
 Because the cache is prefix-based, a hit needs a common prefix with an earlier
-request. A stable system prompt followed by an append-only transcript qualifies;
-a changed early message, or the first request of a session, starts cold. A
-two-turn session showed the effect directly: the first turn read 0 cached tokens
-from 11 437 prompt tokens, the second read 11 264 cached tokens and sent 266 fresh
-input tokens.
+request. A stable system prompt followed by an append-only transcript qualifies; a
+changed early message, or the first request of a session, starts cold. A two-turn
+session showed the effect directly: the first turn read 0 cached tokens from
+11 437 prompt tokens, the second read 11 264 cached tokens and sent 266 fresh input
+tokens.
 
-The cache key is affinity, not a request-body hint: the shaper removes
-`prompt_cache_key`, and Vibe 3.2.1 sends no such field either.
+The cache key is affinity, not a request-body hint. The shaper removes
+`prompt_cache_key`, and Vibe 3.2.1 sends no such field either. Native explicit
+cache keys and `cacheRetention: "none"` still govern the host's own caching; the
+provider does not override them.
 
 ## SSE framing
 
@@ -319,13 +320,11 @@ data: [DONE]
 
 A call produces one stream, and one stream carries one assistant message. There is
 no resume, no sequence number, and no keep-alive event. Silence is the only idle
-signal, which is why the timeout in [Streaming timeout](#streaming-timeout)
-matters.
+signal, which is why the timeout below matters.
 
 The envelope is OpenAI-compatible: `id`, `object`, `created`, `model`, and a
 `choices` array whose single entry holds `index`, `delta`, and `finish_reason`.
-The example below is pretty-printed and its `created` value is a placeholder; on
-the wire the chunk is one line after `data: `.
+For example, one reasoning chunk with the JSON pretty-printed:
 
 ```json
 {
@@ -363,20 +362,10 @@ shapes.
 | Transition | List | The last thinking part closes; a text part opens the answer |
 | Answer | String | The rest of the answer text, unframed |
 
-Two part types appear in the list phases.
-
 | Part type | Fields | Carries |
 |---|---|---|
 | `thinking` | `type`, `thinking`, `closed` | Reasoning text |
 | `text` | `type`, `text` | Answer text |
-
-One reasoning fragment and one text fragment, in shape:
-
-```json
-{"delta":{"content":[{"type":"thinking",
-  "thinking":[{"type":"text","text":"The user wants"}],"closed":true}]}}
-{"delta":{"content":[{"type":"text","text":"r2-ok"}]}}
-```
 
 Four properties follow, and each one breaks a naive client:
 
@@ -389,21 +378,19 @@ Four properties follow, and each one breaks a naive client:
 - The answer phase is a bare string. A consumer that only handles arrays drops the
   answer; one that only handles strings drops the reasoning.
 
-The text phase is universal; the route to it is not. One hosted GLM model keeps
-returning a list until the text phase, so a client can assume neither that the
-mixed transition chunk always appears nor that a string cannot arrive earlier.
+One hosted GLM model keeps returning a list until the text phase, so a client can
+assume neither that the mixed transition chunk always appears nor that a string
+cannot arrive earlier.
 
 Replay mirrors this. A host can store reasoning and send it back on a later
 request, but not as OpenAI's `reasoning_content`. The accepted form is a thinking
 part inside `content` carrying its `signature`.
 
 A client written against OpenAI's string `delta.content` sees a list first and
-either drops it or renders an object placeholder. That is the failure the
-compat flag in [omp.md](omp.md) exists to prevent.
+either drops it or renders an object placeholder. That is the failure the compat
+flag in [omp.md](omp.md#thinking) exists to prevent.
 
 ## Finish reason, usage, and end of stream
-
-Three signals close a stream.
 
 | Signal | Form | Meaning |
 |---|---|---|
@@ -412,16 +399,14 @@ Three signals close a stream.
 | `[DONE]` | `data: [DONE]` | No further events on this connection |
 
 `finish_reason` is `null` on every chunk that carries content and takes its value
-on the last chunk of the choice. A `tool_calls` finish is what produces the second
-HTTP request of a turn.
+on the last chunk of the choice. `model_length` maps to a `length` stop on OMP
+`19.4.8` and newer; older hosts reported it as a provider error. A `tool_calls`
+finish is what produces the second HTTP request of a turn.
 
-The shaper removes the host's `stream_options.include_usage`; Mistral still sends
-usage without it, as the live Vibe and plugin turns show. The closing chunk carries `prompt_tokens`,
-`completion_tokens`, `prompt_tokens_details.cached_tokens`, and
-`completion_tokens_details.reasoning_tokens`. A first turn reports
-`cached_tokens: 0`.
-
-An observed live stream ends with the usage chunk. A mock can attach usage to the
+Mistral sends usage without `stream_options`; a first turn reports
+`cached_tokens: 0`. The closing chunk carries `prompt_tokens`, `completion_tokens`,
+`prompt_tokens_details.cached_tokens`, and
+`completion_tokens_details.reasoning_tokens`. A mock can attach usage to the
 finish chunk instead, so a client stops on `[DONE]` and tolerates usage either on
 the finish chunk or on a chunk of its own.
 
@@ -431,58 +416,48 @@ the budget endpoint; usage describes the call, not the allowance.
 ### Proxy failure and Responses tool-call boundaries
 
 The standalone proxy treats a non-null upstream SSE error envelope as failure,
-even with HTTP `200`. It stops translation before later finish or `[DONE]`
-chunks. Chat and legacy failures close without `[DONE]`; Responses omits
+even with HTTP `200`. It stops translation before later finish or `[DONE]` chunks.
+Chat and legacy failures close without `[DONE]`; Responses omits
 `response.completed`, and Anthropic omits `message_stop`. Streaming clients keep
 text already received; buffered clients receive `502`, not a partial success.
 
-Responses tool calls accumulate name and argument fragments until terminal
-close because Chat has no name-complete marker. The adapter then emits the added
-item with its complete name before argument delta/done and item-done events.
-Ordinary text continues to stream. A terminal done item is not assumed to repair
-a name already published in an added event.
-Output indexes are assigned when an item is published, not when the first
-unpublished tool fragment arrives. The terminal `response.output` therefore
-keeps the same positions as streamed added items even when a tool precedes text
-or reasoning upstream.
+Responses tool calls accumulate name and argument fragments until terminal close
+because Chat has no name-complete marker. The adapter then emits the added item
+with its complete name before argument delta/done and item-done events. Ordinary
+text continues to stream. Output indexes are assigned when an item is published,
+so the terminal `response.output` keeps the same positions as streamed added
+items even when a tool precedes text or reasoning upstream.
 
 For non-OK HTTP responses, the proxy retains the request deadline during the
 capped error-body read. Expiry preserves upstream HTTP classification and
 `Retry-After`, and does not trigger another upstream attempt. These local
-contract corrections are separate from the historical live captures above;
-joined verification belongs in [evidence.md](evidence.md).
+contract rules are recorded in
+[evidence.md](evidence.md#r14-standalone-proxy).
 
 ## Streaming timeout
 
 The host bounds a silent stream through `providers.streamIdleTimeoutSeconds`. The
 default `-1` defers to provider and environment defaults, `0` disables the
 watchdog, and `PI_STREAM_IDLE_TIMEOUT_MS` and `PI_OPENAI_STREAM_IDLE_TIMEOUT_MS`
-are process overrides. Extensions cannot write settings, so the extension cannot
-raise or lower the value.
+are process overrides. Extensions cannot write settings.
 
 The effective value under the default is not measured, so treat the setting as a
-bound rather than a known number. Measured inter-chunk gaps on a live turn were
-2 to 26 milliseconds, more than three orders of magnitude below any plausible
+bound rather than a known number. Measured inter-chunk gaps on a live turn were 2
+to 26 milliseconds, more than three orders of magnitude below any plausible
 watchdog value. A silent stream is therefore a fault, not a slow model, and a
 shorter bound turns a long hang into a faster retry. `120` seconds is a safe
-explicit value.
+explicit value. When the watchdog fires, the host aborts the attempt and retries,
+so the user sees a restart rather than a permanent hang.
 
-When the watchdog fires, the host aborts the attempt and retries, so the user sees
-a restart rather than a permanent hang.
-
-Two observations bear on diagnosis. Captured responses carried no
-`content-encoding`, so the stream is not compressed; if a future capture shows
-one, timing rows are decoder-relative rather than network-relative. And one
-proxied turn produced a decode error in the host while the upstream log showed no
-encoding and the answer still arrived. The cause is unproven; retry, and keep the
-capture proxy off production traffic. The capture procedure is in
-[diagnostics.md](diagnostics.md).
+Captured responses carried no `content-encoding`, so the stream is not compressed.
+One proxied turn produced a decode error in the host while the upstream log showed
+no encoding and the answer still arrived; the cause is unproven. Retry, and keep
+the capture proxy off production traffic.
 
 ## Minimal request
 
-The smallest body this project sends on a first turn, redacted: the client key
-list plus the accepted host additions. `tools` is omitted and the response is not
-shown.
+The smallest body this project sends on a first turn, redacted. `tools` is omitted
+and the response is not shown.
 
 ```json
 {
@@ -514,10 +489,39 @@ shown.
 ```
 
 No implicit `max_tokens` is sent, including on rows with a published vendor
-maximum. The 32 000/16 384 local budgets are planning values only. The native
-wrapper uses request-local omission before caller payload hooks; an explicit
-caller limit survives, and hook replacements still win.
-The metadata members are exactly the values tabulated above; nothing else is added.
+maximum. The 32 000/16 384 local budgets are planning values only. An explicit
+caller limit survives, and hook replacements still win. The metadata members are
+exactly the values tabulated above; nothing else is added.
+
+## Porting checklist
+
+For a harness other than OMP, the request is still the contract. A short
+checklist, with the detail above as the reference:
+
+1. **Credential store and risk gate.** Prefer the host's store; never write a token
+   into a project tree. Ask for an explicit acknowledgement before any browser or
+   network action, and validate a key against the budget endpoint before storing
+   it.
+2. **Session-aware headers.** Send the Vibe user agent, `x-affinity` from the host
+   session id, and tenant headers only from the selected credential's explicit
+   binding. A host that resolves headers per request reflects a login without a
+   restart; one that resolves them once needs a restart.
+3. **Final payload seam.** Per-call `metadata`, `reasoning_effort`, `temperature`,
+   and the removal of host-added fields need a hook after the host builds its body.
+   A static body freezes `message_id` and `call_type`.
+4. **Typed parts.** Accept a list and a string in `delta.content`. A host that
+   concatenates `content` as strings loses or mangles reasoning.
+5. **Dynamic membership.** Fetch the seat catalogue for the resolved credential and
+   keep an identity-scoped last-good cache. Reviewed prices and output policy are
+   separate enrichment; an unreviewed id is included with zero rates and no wire
+   cap.
+6. **Token-rotation ordering.** The refresh token is single-use. Either resolve the
+   tenant before spending it (as the extension does) or persist the rotated pair
+   before the tenant lookup (as the proxy does). Never replay a rotating POST after
+   an ambiguous result.
+7. **Safe meter verification.** One short shaped turn with the budget read before
+   and after; the seat percentage must move and the API percentage must not. Do not
+   ablate a shape field on an account whose API credit is not expendable.
 
 ## Re-verifying the contract
 
@@ -531,11 +535,11 @@ produces an edit.
    offending key, and the error type distinguishes a forbidden key from a bad
    value.
 3. Classify each new field as static, per model, per call, or per message. Static
-   and per-model values belong in the provider registration; per-call values
-   belong in the shaper; a field inside `messages` belongs next to the
+   and per-model values belong in the provider registration; per-call values belong
+   in the shaper; a field inside `messages` belongs next to the
    `reasoning_content` strip.
 4. If metadata gains or loses a key, update the block and, when the key identifies
-   the machine, the strict-privacy list as well.
+   the machine, the strict-privacy list.
 5. If the reasoning field or an accepted level changes, update the catalogue. The
    clamp and the picker map follow from it.
 6. If the client identity changes, re-measure before adopting it: run one turn and
@@ -545,5 +549,5 @@ produces an edit.
 
 The capture tool records `authorization` as a length only, replaces tenant headers
 with a placeholder, and needs an explicit opt-in to record answer text. Commands
-are in [development.md](development.md); the evidence rules are in
-[evidence.md](evidence.md).
+are in [CONTRIBUTING.md](../CONTRIBUTING.md#capture-workflow); the evidence rules
+are in [evidence.md](evidence.md).
