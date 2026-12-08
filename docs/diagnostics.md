@@ -357,8 +357,9 @@ that name is the fastest way to repair a drift.
 | A model disappears from `omp models` | A successful live roster omitted it, the plugin is not linked, or no credential exists | Check `/mistral-vibe status`; re-link or sign in if the roster source is not live |
 | `/mistral-vibe status` says `live, empty` | The seat returned a successful empty roster for this credential | Expected; it is not a network failure and does not fall back |
 | `/mistral-vibe status` says `reviewed fallback` or `cached live roster` | Discovery failed and the last usable roster is in use | Read the status detail and [evidence.md](evidence.md#omp-1948-recheck); fix connectivity or the credential |
-| A malformed catalogue response hides every live row | One malformed entry invalidates the payload by design | Treat the detail as a vendor or proxy fault; the reviewed fallback is the safe state |
-| A corrupt roster cache is ignored | The stored snapshot failed validation and is treated as absent | Expected; the next success rewrites it. Do not hand-edit the cache |
+| A malformed catalogue row is missing while the rest appear | Vibe's ADR 0014 parser skips one bad entry rather than failing the catalogue | Vendor or proxy fault; the valid rows remain live |
+| A whole catalogue falls back to the reviewed rows | The top level was not a catalogue object, the request failed, or the stored roster is older than 30 days | Read the status detail; the fallback is the safe state |
+| One invalid stored row shrinks the cached roster | Stored rows are revalidated and skipped individually, matching Vibe's cache parser | Expected; a live success rewrites the roster. Do not hand-edit the cache |
 | A live id is missing from a plain `omp models` but present after a restart | The stock host discovery cache is provider-keyed and lives for about two hours | Expected host behavior; `session_start` forces an online refresh. The extension's own cache is identity-scoped |
 | Every zero-rate row shows unknown pricing | Stock `19.4.8` does not project a per-row price state, so free and unreviewed look alike | Document the limit; do not give a row a fake price |
 | A client of the standalone proxy receives `model_not_found` | The requested id is not in the active roster and matches no public alias | Read `/v1/models`; the error lists the available ids |

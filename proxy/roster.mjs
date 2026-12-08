@@ -135,9 +135,8 @@ export function parseCatalogue(payload) {
   const entries = [];
   for (const raw of payload.models) {
     const result = classifyVendorEntry(raw);
-    // One malformed row invalidates the payload; a valid but unrunnable row
-    // is only ineligible, so a roster can legitimately be empty.
-    if (result.kind === 'malformed') return null;
+    // Vibe's schema skips one bad entry; only a top-level shape failure is a
+    // failed catalogue. A valid but unrunnable row is merely ineligible.
     if (result.kind === 'entry') entries.push(result.entry);
   }
   return entries;
@@ -204,10 +203,10 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
       if (!Number.isFinite(parsed.at) || !Array.isArray(parsed.entries)) return undefined;
       const entries = [];
       for (const raw of parsed.entries) {
-        // Stored rows are normalized; one invalid row invalidates the snapshot.
+        // Stored rows are normalized; one invalid row is dropped, as Vibe's
+        // own cache parser does, rather than discarding the whole roster.
         const entry = storedEntryOf(raw);
-        if (!entry) return undefined;
-        entries.push(entry);
+        if (entry) entries.push(entry);
       }
       if (!Array.isArray(parsed.withheld) || !Array.isArray(parsed.unpriced)) return undefined;
       const built = modelsFromCatalogue(entries);

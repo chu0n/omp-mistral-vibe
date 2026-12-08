@@ -20,8 +20,8 @@ Dated evidence rows live in [evidence.md](evidence.md#omp-1948-recheck).
 | Item | Result | Basis |
 |---|---|---|
 | F1 — `model_length` stop mapping | Reproduced | `19.4.8` reports `length`; `19.4.5` reports an error for the same stub |
-| F2 — `mistral-large-4` ladder | vendorDocumented, not runtimeReproduced | Vendor statement names `low`, `medium`, `high`; rejection status is untested |
-| F3 — `fetchDynamicModels` | Closed for stock membership and fallback; display limits stated | Live roster authoritative, empty-versus-failure distinct, retirement and identity scoping implemented and worker-tested on stock `19.4.8`; final stock-host results pending; zero rates render unknown and caps are finite |
+| F2 — `mistral-large-4` ladder | Reproduced through the plugin | Live turns accept `low`/`medium`/`high`; `off`, `minimal`, `xhigh`, and `max` are clamped client-side, so no invalid wire value is sent |
+| F3 — `fetchDynamicModels` | Closed for stock membership and fallback; display limits stated | Live roster authoritative, empty-versus-failure distinct, retirement and identity scoping rerun on stock `19.4.8`; zero rates render unknown; no policy `max_tokens` is sent |
 | F4 — invalid `models.yml` entry | Recorded runtime control | The bad model is skipped; the provider's valid model, URL, key and headers survive |
 | F5 — status usage after a switch | Reopened; model-switch negative retained | A model-only test did not clear `setStatus`; in-flight account switching is unresolved |
 | F6 — failed refresh vs a rotated credential | Reopened; source claim corrected | Broker fix differs from local semantic JSON CAS; generic lost-rotation risk remains |
@@ -76,9 +76,13 @@ accepted levels, recommends `high`, and states that `none`, `minimal`, `xhigh`,
 and `max` are not aliases for this id. The provider's `CATALOG` already declares
 the same three levels, and `thinkingFor()` clamps every other level.
 
-**Result.** `vendorDocumented`, not `runtimeReproduced`. No live request
-was sent. Acceptance/rejection and the exact `400` status remain untested;
-reading a vendor statement does not reproduce backend behavior.
+**Result.** Reproduced through the plugin on 2026-12-08. Seven
+capture-proxy turns on `omp-dev` with `mistral-large-4-0` returned clean stops:
+`low`, `medium`, and `high` went out unchanged; `off` and `minimal` mapped to
+`low`; `xhigh` and `max` mapped to `high`. The plugin therefore never sends a
+level outside the reviewed ladder, so raw rejection of `none`/`minimal`/`xhigh`
+/`max` remains a vendor statement rather than an observed `400`. No turn carried
+`max_tokens`.
 
 ## F3 — `fetchDynamicModels` fires for an extension provider
 
@@ -292,8 +296,9 @@ errors. Exact methods are recorded in
 F3's membership and fallback contract is implemented: `models: []` plus
 `fetchDynamicModels`, successful-empty distinct from failure, malformed versus
 ineligible roster entries, and the identity-scoped last-good roster ahead of the
-reviewed fallback. The coordinator's last offline rerun recorded `bun test` 288
-and Node proxy 162 passing; final stock-host and live results are still pending.
+reviewed fallback. The coordinator's rerun recorded `bun test` 290
+and Node proxy 162 passing; the stock-host and live results follow in
+[evidence.md](evidence.md#stock-host-catalogue-acceptance-2026-12-08).
 On stock `19.4.8` the remaining limits are display-only — free versus unknown
 cannot be labeled per row, an unknown cap cannot be carried, and the host model
 cache is provider-keyed for roughly two hours. F3 is closed for stock membership
@@ -309,7 +314,8 @@ Later owner-approved live checks on all six catalogue ids returned `live-ok`.
 For each observed window, the USD 150 seat meter increased and the exhausted
 USD 15 API meter stayed unchanged. This renews the shaped-request billing
 measurement on the checkout that ran it; it does not test dynamic membership,
-F2's invalid-level rejection, or the pending final stock-host acceptance.
+the raw rejection of a foreign reasoning level (the plugin clamps before sending),
+or the stock-host acceptance, which was rerun separately.
 See [the live evidence](evidence.md#paid-catalogue-and-billing-recheck-2026-12-08).
 
 The subsequent [sequential-review follow-up](evidence.md#sequential-vibe-review-follow-up-2026-12-08)

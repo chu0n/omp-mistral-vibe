@@ -197,7 +197,8 @@ row still wins for a reviewed id.
 and discovery identity. A live check uses a disposable profile:
 `omp --profile <scratch> models -e <checkout>/extensions/index.ts mistral-vibe`
 after a credential exists. Check, in order: a novel id with no reviewed row is
-listed with zero rates; a malformed body falls back to the last good roster;
+listed with zero rates; a malformed entry is skipped while a non-catalogue body
+falls back to the last good roster;
 `{models:[]}` lists nothing; a later failure keeps that empty last-good; a
 smaller roster retires the omitted ids; and a second credential never sees the
 first one's cached roster. Remember the stock host cache: plain `omp models` may

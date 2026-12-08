@@ -177,8 +177,9 @@ Ordering that the design depends on:
   explicit tenant. Plain API keys carry neither tenant header.
 - Discovery captures profile, endpoint, credential, and tenant before its first
   await; only the newest attempt may publish status; a cancellation writes
-  nothing. A malformed catalogue payload falls back, while valid but ineligible
-  entries are skipped; a missing context or output cap stays explicit `null`.
+  nothing. Vibe's parser skips one malformed entry and fails only a non-catalogue
+  payload; valid but ineligible entries are dropped; a missing context or output
+  cap stays explicit `null`; a stored roster expires after 30 days.
 - A refresh resolves the selected tenant and convenience quota before the
   rotating token POST. OMP persists only after the handler returns, so the
   extension makes that POST once and performs no asynchronous validation after

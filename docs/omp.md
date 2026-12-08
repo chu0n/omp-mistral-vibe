@@ -321,9 +321,10 @@ Three limits belong to the stock host, not the plugin:
   discovery attempt.
 
 The plugin-side safeguards are design notes, not host requirements: a zero-rate
-card means unknown (never free); malformed catalogue entries are failures while
-valid but ineligible entries are skipped; the identity is captured before the
-first await; and only the newest discovery attempt may publish status.
+card means unknown (never free); Vibe's parser skips a malformed entry while a
+non-catalogue top level fails, and drops valid but ineligible entries; the
+identity is captured before the first await; and only the newest discovery
+attempt may publish status.
 
 ## Native usage and compaction policy
 

@@ -289,10 +289,20 @@ for (const [label, fields, expected] of [
   test(`quota preserves ${label} PAYG state in live and cached metadata`, async () => {
     const quota = await refreshQuota("synthetic-payg-key", tenant, transport((url) =>
       url.endsWith("/billing/budget")
-        ? json({ vibe_budget: { usage_percentage: 12, ...fields } })
+        ? json({ vibe_budget: { usage_percentage: 12, initial_budget: 150, ...fields } })
         : undefined));
     expect(quota?.usedPercent).toBe(12);
     expect(quota?.payg).toBe(expected);
     expect(readQuota("synthetic-payg-key", tenant)?.payg).toBe(expected);
   });
 }
+
+test("a budget without a positive initial allowance is not a seat meter", async () => {
+  for (const budget of [{}, { initial_budget: 0 }, { initial_budget: -1 }, { initial_budget: "150" }]) {
+    const quota = await refreshQuota("synthetic-no-seat-key", tenant, transport((url) =>
+      url.endsWith("/billing/budget")
+        ? json({ vibe_budget: { usage_percentage: 12, ...budget } })
+        : undefined));
+    expect(quota).toBeUndefined();
+  }
+});

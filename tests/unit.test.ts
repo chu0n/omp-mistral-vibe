@@ -452,7 +452,7 @@ test("browser login uses the host's injected fetch", async () => {
     }
     if (url.endsWith("/proc-1")) return json({ status: "completed", exchange_token: "xt-1" });
     if (url.endsWith("/exchange")) return json({ api_key: "host-key" });
-    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1 } });
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1, initial_budget: 150 } });
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
 
@@ -473,7 +473,7 @@ function consoleFetch(seen: string[]): typeof fetch {
   return (async (input: string | URL | Request) => {
     const url = String(input);
     seen.push(url);
-    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 2 } });
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 2, initial_budget: 150 } });
     const origin = new URL(url).origin;
     if (url === `${origin}/api/vibe/sign-in`) {
       return json({
@@ -932,7 +932,7 @@ test("refresh without a credential tenant discovers one before spending the refr
         token_endpoint: "https://auth.mistral.ai/token",
       });
     }
-    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1 } });
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1, initial_budget: 150 } });
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
 
@@ -978,7 +978,7 @@ test("refresh ignores an unbound legacy tenant cache", async () => {
         token_type: "Bearer",
       });
     }
-    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1 } });
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1, initial_budget: 150 } });
     throw new Error(`discovery should not run: ${url}`);
   }) as unknown as typeof fetch;
 
@@ -993,7 +993,7 @@ test("refresh reads the quota before spending the single-use refresh token", asy
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input);
     calls.push(url);
-    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1 } });
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1, initial_budget: 150 } });
     if (url.endsWith("/.well-known/openid-configuration")) {
       return json({
         device_authorization_endpoint: "https://auth.mistral.ai/device",
@@ -1054,7 +1054,7 @@ test("refresh never replays an ambiguous token-endpoint failure", async () => {
     if (url.includes("/users/me/workspaces")) {
       return json({ workspaces: [{ id: "ws-1", organization_id: "org-1" }] });
     }
-    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1 } });
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1, initial_budget: 150 } });
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
   await expect(refreshPlan({ access: "old", refresh: "refresh-1", expires: 1 })).rejects.toThrow();
@@ -1828,12 +1828,12 @@ test("a live catalogue payload is parsed at the boundary", () => {
   });
 });
 
-test("a malformed live entry fails the roster, an ineligible one does not", () => {
-  expect(parseCataloguePayload({ models: [null] })).toBeNull();
-  expect(parseCataloguePayload({ models: [{ id: "bad id", label: "Bad" }] })).toBeNull();
-  expect(parseCataloguePayload({ models: [liveEntry({ label: "" })] })).toBeNull();
-  expect(parseCataloguePayload({ models: [liveEntry({ max_context_length: "huge" })] })).toBeNull();
-  expect(parseCataloguePayload({ models: [liveEntry({ capabilities: "yes" })] })).toBeNull();
+test("a malformed live entry is skipped, an ineligible one is dropped", () => {
+  expect(parseCataloguePayload({ models: [null] })).toEqual([]);
+  expect(parseCataloguePayload({ models: [{ id: "bad id", label: "Bad" }] })).toEqual([]);
+  expect(parseCataloguePayload({ models: [liveEntry({ label: "" })] })).toEqual([]);
+  expect(parseCataloguePayload({ models: [liveEntry({ max_context_length: "huge" })] })).toEqual([]);
+  expect(parseCataloguePayload({ models: [liveEntry({ capabilities: "yes" })] })).toEqual([]);
   expect(parseCataloguePayload({ models: [liveEntry({ capabilities: null })] })).toEqual([]);
   expect(
     parseCataloguePayload({
@@ -1841,6 +1841,11 @@ test("a malformed live entry fails the roster, an ineligible one does not", () =
     }),
   ).toEqual([]);
   expect(parseCataloguePayload({ models: [] })).toEqual([]);
+  expect(
+    parseCataloguePayload({
+      models: [null, liveEntry({ id: "kept", label: "Kept" })],
+    }).map((entry) => entry.id),
+  ).toEqual(["kept"]);
 });
 
 test("an unpriced id without a window is always registered", () => {
@@ -2065,6 +2070,19 @@ test("a stored roster entry is revalidated at the boundary", async () => {
   writeFileSync(path, JSON.stringify(stored));
 
   const fallback = await fetchLiveCatalogue("key-tamper", {}, catalogueResponse({ error: "down" }, 500));
+  expect(fallback).toEqual([]);
+  expect(catalogueStatus().outcome).toBe("fallback-live");
+});
+
+test("a stored roster older than Vibe's 30-day cache is ignored", async () => {
+  await fetchLiveCatalogue("key-stale", {}, catalogueResponse({ models: [liveEntry()] }));
+  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json."))!;
+  const path = join(cacheDir, file);
+  const stored = JSON.parse(readFileSync(path, "utf8")) as { at: number };
+  stored.at = Date.now() - 31 * 24 * 60 * 60 * 1000;
+  writeFileSync(path, JSON.stringify(stored));
+
+  const fallback = await fetchLiveCatalogue("key-stale", {}, catalogueResponse({ error: "down" }, 500));
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
   expect(catalogueStatus().outcome).toBe("fallback-reviewed");
 });

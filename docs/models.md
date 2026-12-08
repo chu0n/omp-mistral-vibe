@@ -67,12 +67,13 @@ catalogue omits is not registered; a live id that the table omits is still
 registered, with zero rates, the vendor context and ladder, and a 16 384 local
 budget that is not sent as a wire cap.
 
-Roster validity has two failure kinds. A malformed entry — bad id, label, or
-capability types, or a non-numeric advertised context — means the payload is not
-a trusted catalogue, so the attempt falls back. A valid but ineligible entry —
-no tool calls, another provider, or a plan lock — is skipped, so a successful
-roster can legitimately be empty. A corrupt stored roster is treated as absent
-rather than silently shrinking the model list.
+Roster validity follows Vibe's ADR 0014 parser. A malformed entry — bad id,
+label, or capability types, or a non-numeric advertised context — is skipped
+while the other entries stay live; only a top-level payload that is not a
+catalogue fails the attempt and falls back. A valid but ineligible entry — no
+tool calls, another provider, or a plan lock — is dropped, so a successful roster
+can legitimately be empty. A stored roster expires after Vibe's 30-day cache
+window; an invalid stored row is skipped rather than discarding the snapshot.
 
 ## How models are addressed
 

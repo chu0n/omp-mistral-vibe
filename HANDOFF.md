@@ -39,7 +39,7 @@ classes are in
 | Proxy version | `0.1.0`, `private: true`, source only |
 | Runtime dependencies | None in either package |
 | License | MIT, held by the repository owner |
-| Offline tests | Coordinator rerun on the plugin-only tree: `bun test` 287 pass, 0 fail, 696 assertions, 10 files; `npm run test:proxy` 162 pass, 0 fail. Earlier 105/76, 238/142, and 288/162 counts remain historical |
+| Offline tests | Coordinator rerun on the plugin-only tree: `bun test` 290 pass, 0 fail, 709 assertions, 10 files; `npm run test:proxy` 162 pass, 0 fail. Earlier 105/76, 238/142, and 288/162 counts remain historical |
 | Host plugin doctor | `omp --profile omp-dev plugin doctor`: 3 ok, expected `package_manifest: Not created yet` warning, 0 errors; keep the checkout link |
 | Release status | `0.1.2` is `latest` on npm with signed provenance; every version has a GitHub release |
 | CI | `.github/workflows/release.yml`, triggered by a `v*` tag |
@@ -128,10 +128,11 @@ Stock limits are display and cap limits, not membership limits:
   refresh; `session_start` forces an online refresh. The extension's own roster
   cache is identity-scoped and never supplies another credential's models.
 
-The extension-side design notes learned from the concurrency work: a malformed
-catalogue payload is a failure while a valid but ineligible entry is skipped, a
-corrupt stored roster is treated as absent, discovery captures the identity
-before its first await, and only the newest attempt may publish status.
+The extension-side design notes learned from the concurrency work: Vibe's own
+parser skips one malformed entry while a top-level shape failure fails the
+catalogue; a valid but ineligible entry is dropped; the roster cache expires
+after 30 days; discovery captures the identity before its first await; and only
+the newest attempt may publish status.
 
 ### Historical shipped behavior and verification
 
@@ -545,10 +546,10 @@ What still needs attention:
 - **Reviewed data drift.** Prices, display names, and output policy remain
   hand-maintained, and reviewed ids still resolve their ladder from the reviewed
   row. A vendor change is a data edit, not a release-blocking membership edit.
-- **Malformed versus ineligible.** A malformed roster entry invalidates the
-  payload, so the attempt is a failure and fallback applies. A valid but
-  unrunnable entry is skipped, so a roster can legitimately be empty. A corrupt
-  stored roster is treated as absent rather than silently shrinking.
+- **Malformed versus ineligible.** A malformed roster entry is skipped, as
+  Vibe's ADR 0014 parser does; only a non-catalogue top level fails the attempt.
+  A valid but unrunnable entry is dropped too, so a roster can legitimately be
+  empty. A stored roster older than Vibe's 30-day cache is ignored.
 - **Aliases** in the proxy resolve only while their target is live, so a removed
   model is not reachable through an old public name.
 

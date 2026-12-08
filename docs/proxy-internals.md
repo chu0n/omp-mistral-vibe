@@ -250,10 +250,11 @@ plainly that they are offline policy data, not live membership.
 `max_output_tokens` when known, `capabilities`, `reasoning_effort`,
 `pricing`, and `pricing_status`.
 
-Roster validity is split. A malformed entry invalidates the response, so the
-attempt falls back; a valid but ineligible entry is skipped, so a roster may be a
-successful empty one. A corrupt stored snapshot is treated as absent rather than
-silently shrinking. Each refresh captures the credential identity, and adopting a
+Roster validity follows Vibe's ADR 0014 parser. A malformed entry is skipped
+while the rest stay live; only a non-catalogue top level fails the response. A
+valid but ineligible entry is dropped too, so a roster may be a successful empty
+one. An invalid stored row is skipped rather than discarding the snapshot. Each
+refresh captures the credential identity, and adopting a
 different identity invalidates the installed roster before the TTL check; a late
 reply from the previous identity is dropped rather than published. Response
 bodies are read through a 2 MB cap so an oversized catalogue is a failure, not an
@@ -654,7 +655,7 @@ The suite runs offline with `node --test test/` and needs no credential.
 |---|---|
 | `test/config.test.mjs` | `VIBE_API_KEY` only, ambient `MISTRAL_API_KEY` ignored, non-loopback token rule |
 | `test/shape.test.mjs` | Metadata, privacy, allowlist, message whitelist, clamp, turn identity, reviewed catalogue |
-| `test/roster.test.mjs` | Catalogue parsing, empty-versus-failure, malformed-versus-ineligible, corrupt-snapshot fallback, reviewed enrichment, unknown rows with null context, retirement, identity-scoped cache and switch invalidation, restart reuse, listing and request acceptance |
+| `test/roster.test.mjs` | Catalogue parsing, empty-versus-failure, malformed-row skip, invalid-stored-row skip, reviewed enrichment, unknown rows with null context, retirement, identity-scoped cache and switch invalidation, restart reuse, listing and request acceptance |
 | `test/translate.test.mjs` | SSE splits and CRLF, typed parts, modes, finish mapping, usage, assembly |
 | `test/compat.test.mjs` | Responses input and tools, Anthropic blocks and tools, response objects, named streams |
 | `test/auth-store.test.mjs` | Atomic writes, modes, lock, browser PKCE and URL validation, device grant, rotation, retry, single-flight, corrupt tenant recovery, quota classification |

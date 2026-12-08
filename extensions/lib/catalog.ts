@@ -164,6 +164,8 @@ const DEFAULT_MAX_OUTPUT = 32_000;
  * for reviewed models known to accept it.
  */
 const UNREVIEWED_MAX_OUTPUT = 16_384;
+// Vibe's catalog cache lives 30 days; a roster older than this may name retired ids.
+const ROSTER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_RESPONSE_BYTES = 2_000_000;
 const MAX_ID_LENGTH = 128;
 const MAX_LABEL_LENGTH = 200;
@@ -344,9 +346,8 @@ export function parseCataloguePayload(payload: unknown): LiveCatalogueEntry[] | 
   const entries: LiveCatalogueEntry[] = [];
   for (const raw of rawModels) {
     const result = classifyLiveEntry(raw);
-    // A malformed entry means the payload is not trustworthy. A valid but
-    // unrunnable entry is merely ineligible and leaves a successful roster.
-    if (result.kind === "malformed") return null;
+    // Vibe's own schema tolerates one bad entry: skip it, keep the roster.
+    // Only a top-level shape failure is a failed catalogue.
     if (result.kind === "entry") entries.push(result.entry);
   }
   return entries;
@@ -427,21 +428,20 @@ function readRoster(path: string): StoredRoster | undefined {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<StoredRoster>;
     if (!Number.isFinite(parsed.at) || !Array.isArray(parsed.entries)) return undefined;
+    if (Date.now() - (parsed.at as number) > ROSTER_TTL_MS) return undefined;
     const entries: LiveCatalogueEntry[] = [];
     for (const raw of parsed.entries) {
-      // Stored rows are already normalized: one invalid row means the snapshot
-      // is corrupt, not that it should silently shrink the roster.
-      if (typeof raw !== "object" || raw === null) return undefined;
+      if (typeof raw !== "object" || raw === null) continue;
       const entry = raw as Partial<LiveCatalogueEntry>;
-      if (typeof entry.id !== "string" || typeof entry.name !== "string") return undefined;
-      if (entry.id.length > MAX_ID_LENGTH || !ID_PATTERN.test(entry.id)) return undefined;
-      if (entry.name === "" || entry.name.length > MAX_LABEL_LENGTH) return undefined;
+      if (typeof entry.id !== "string" || typeof entry.name !== "string") continue;
+      if (entry.id.length > MAX_ID_LENGTH || !ID_PATTERN.test(entry.id)) continue;
+      if (entry.name === "" || entry.name.length > MAX_LABEL_LENGTH) continue;
       if (
         entry.contextWindow !== undefined &&
         entry.contextWindow !== null &&
         contextWindowOf(entry.contextWindow) === undefined
       ) {
-        return undefined;
+        continue;
       }
       const contextWindow = entry.contextWindow === null ? undefined : contextWindowOf(entry.contextWindow);
       const reasoning = reasoningOf(entry.reasoning);

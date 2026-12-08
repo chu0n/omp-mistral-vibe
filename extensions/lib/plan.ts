@@ -604,10 +604,13 @@ export async function refreshQuota(
     };
     signal?.throwIfAborted();
     const seat = budget.vibe_budget;
+    // Vibe hides a budget with no positive allowance; a percentage alone is
+    // not a seat meter. Match that read rather than invent a zero-budget meter.
     if (typeof seat?.usage_percentage !== "number") return undefined;
+    if (typeof seat.initial_budget !== "number" || seat.initial_budget <= 0) return undefined;
     const quota: PlanQuota = {
       usedPercent: seat.usage_percentage,
-      budget: typeof seat.initial_budget === "number" ? seat.initial_budget : 0,
+      budget: seat.initial_budget,
       currency: typeof seat.currency === "string" ? seat.currency : "USD",
       resetAt: typeof seat.reset_at === "string" ? seat.reset_at : "",
       payg: typeof seat.payg_enabled === "boolean" ? seat.payg_enabled : undefined,
