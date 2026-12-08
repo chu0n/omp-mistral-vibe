@@ -405,7 +405,7 @@ correct.
 
 Set the output cap from the model card, not from the host default: GLM and
 DeepSeek publish 128000; Large 4, Medium 3.5, and the free-tier id publish none
-and keep a policy fallback of 32000, not a claimed backend ceiling. The filtered
+and keep a local 32000 budget, sending no `max_tokens` unless the vendor publishes a cap. The filtered
 cached catalogue records 1,048,576 context for Large 4, GLM 5.3, paid GLM Flash,
 and DeepSeek; 262,144 for Medium 3.5 and free GLM Flash. Cached metadata may be
 stale and does not prove live enforcement. The four large rows explicitly set
@@ -599,7 +599,7 @@ shape to copy.
 | Dialects | OpenAI Chat Completions through OMP | Chat Completions, legacy completions, Responses, and Anthropic Messages |
 | Affinity | Per-process `x-affinity`; native cache policy preserves session defaults, explicit keys, and retention none | Per-conversation affinity from session header, metadata, or transcript hash |
 | Refresh ordering | Tenant and convenience quota before single-attempt rotating POST; no async validation after rotation | Persists rotated pair before tenant discovery |
-| Catalogue | Live membership with reviewed prices, ladders, and output policy; an unreviewed id is included with zero rates and the 32k policy, which stock OMP shows as unknown | Live roster from the same endpoint, with its own reviewed policy table and an identity-scoped cache |
+| Catalogue | Live membership with reviewed prices, ladders, and output policy; an unreviewed id is included with zero rates and a 16k local budget, with no wire cap; stock OMP shows unknown pricing | Live roster from the same endpoint, with its own reviewed policy table and an identity-scoped cache |
 | Process model | No child process, no local socket | One local Node process, loopback by default |
 
 The OMP extension is the better fit when the host can load it: no second

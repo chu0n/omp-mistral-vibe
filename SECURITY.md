@@ -304,8 +304,8 @@ than relying on strict mode.
   never written into a log with account identifiers. Reviewed ids, prices, and
   ladders are maintained by hand; a wrong value misreports cost or makes a model
   unavailable; it does not grant access. An unreviewed live id is included with
-  zero rates, its vendor context and ladder, and the plugin's 32 000-token
-  policy; stock OMP shows the zero card as unknown pricing, so it is not
+  zero rates, its vendor context and ladder, and a 16 384-token local budget;
+  no wire cap is sent. Stock OMP shows the zero card as unknown pricing, so it is not
   presented as free. A wrong base URL is a
   credential-leak path, which is why the base override is treated as a trust
   boundary.

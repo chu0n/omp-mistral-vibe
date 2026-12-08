@@ -353,3 +353,35 @@ test("doctor reports status codes without echoing upstream bodies or identifiers
     globalThis.fetch = originalFetch;
   }
 });
+
+test("a model-derived output cap stays off the wire; an explicit caller cap survives", async () => {
+  const provider = createPlanProvider();
+  const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
+  const native: typeof streamOpenAICompletions = (...args) => {
+    captured.push(args);
+    return {} as AssistantMessageEventStream;
+  };
+  const stream = createPlanStream(native);
+  const model = {
+    id: "mistral-large-4-0", name: "Mistral Large 4", provider: PLAN_PROVIDER_ID,
+    api: "openai-completions", baseUrl: "http://127.0.0.1/v1", maxTokens: 32_000,
+    thinking: { mode: "effort", efforts: ["low", "medium", "high"] },
+    headers: { ...provider.headers },
+  } as Parameters<typeof native>[0];
+  const context = { messages: [] };
+  stream(model, context, { apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
+    ...body("low"), max_tokens: model.maxTokens,
+  }) });
+  stream(model, context, { apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
+    ...body("low"), max_tokens: 64,
+  }) });
+  stream(model, context, { apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
+    ...body("low"), max_tokens: 128_000,
+  }) });
+  const derived = await captured[0][2]?.onPayload?.(body("low"));
+  const explicit = await captured[1][2]?.onPayload?.(body("low"));
+  const published = await captured[2][2]?.onPayload?.(body("low"));
+  expect(derived).not.toHaveProperty("max_tokens");
+  expect(explicit).toHaveProperty("max_tokens", 64);
+  expect(published).toHaveProperty("max_tokens", 128_000);
+});

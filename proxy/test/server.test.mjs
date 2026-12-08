@@ -321,7 +321,7 @@ test('a streaming chat reproduces the shape and translates typed thinking', asyn
   assert.equal(recorded.body.stream, true);
   assert.equal(recorded.body.stream_options.include_usage, true);
   assert.equal(recorded.body.temperature, 1);
-  assert.equal(recorded.body.max_tokens, 32_000);
+  assert.equal(Object.hasOwn(recorded.body, 'max_tokens'), false);
   assert.equal(recorded.body.store, undefined);
   assert.equal(recorded.body.metadata.client_name, 'vibe_client');
   assert.equal(recorded.body.metadata.call_source, 'vibe_code');

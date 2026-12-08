@@ -37,7 +37,7 @@ invoice; they exist so the host's cost readout reports a real figure instead of
 
 ## The reviewed rows
 
-| Wire id | Display name | Context | Max output | Vision | Reasoning levels | Input | Cached | Output |
+| Wire id | Display name | Context | Output budget | Vision | Reasoning levels | Input | Cached | Output |
 |---|---|---|---|---|---|---|---|---|
 | `mistral-large-4-0` | Mistral Large 4 | 1,048,576 | 32000 ¹ | yes | low, medium, high | 0.70 | 0.07 | 2.10 |
 | `mistral-medium-latest` | Mistral Medium 3.5 (deprecated) | 262,144 | 32000 ¹ | yes | none, high | 1.50 | 0.15 | 7.50 |
@@ -46,8 +46,8 @@ invoice; they exist so the host's cost readout reports a real figure instead of
 | `zai-glm-5-3-flash-vibe-free` | GLM 5.3 Flash (Vibe free) | 262,144 | 32000 ¹ | yes | low, high, max | 0 | 0 | 0 |
 | `deepseek-v4-1-flash-1017` | DeepSeek V4.1 Flash | 1,048,576 | 128000 | yes | none, low, high, max | 0.30 | 0.007 | 1.20 |
 
-¹ Output policy fallback. The vendor publishes no output limit for this id,
-so the catalogue requests 32000 tokens; this is not a backend cap.
+¹ Local budget for context planning. The vendor publishes no output limit for
+this id, so no `max_tokens` is sent; 32000 is not a backend cap.
 
 Context and max output are tokens; the last three columns are USD per million
 tokens.
@@ -64,8 +64,8 @@ Three properties of the table are deliberate:
 
 The table is policy data, not a membership list. A reviewed id that the live
 catalogue omits is not registered; a live id that the table omits is still
-registered, with zero rates, the vendor context and ladder, and the 32k output
-policy.
+registered, with zero rates, the vendor context and ladder, and a 16 384 local
+budget that is not sent as a wire cap.
 
 Roster validity has two failure kinds. A malformed entry — bad id, label, or
 capability types, or a non-numeric advertised context — means the payload is not
@@ -126,31 +126,29 @@ until then its zero card is shown as unknown rather than guessed.
 
 ## Context and output limits
 
-| Id | Vendor-published output cap | `maxTokens` sent |
-|---|---|---|
-| `mistral-large-4-0` | none | 32000 |
-| `mistral-medium-latest` | none | 32000 |
-| `zai-glm-5-3` | 128000 | 128000 |
-| `zai-glm-5-3-flash` | 128000 | 128000 |
-| `zai-glm-5-3-flash-vibe-free` | none | 32000 |
-| `deepseek-v4-1-flash-1017` | 128000 | 128000 |
-| Any unreviewed live id | unknown | 16384 policy |
+| Id | Vendor-published output cap | Local budget (`maxTokens`) | Wire `max_tokens` |
+|---|---|---|---|
+| `mistral-large-4-0` | none | 32000 | omitted |
+| `mistral-medium-latest` | none | 32000 | omitted |
+| `zai-glm-5-3` | 128000 | 128000 | 128000 |
+| `zai-glm-5-3-flash` | 128000 | 128000 | 128000 |
+| `zai-glm-5-3-flash-vibe-free` | none | 32000 | omitted |
+| `deepseek-v4-1-flash-1017` | 128000 | 128000 | 128000 |
+| Any unreviewed live id | unknown | 16384 | omitted |
 
-The value travels as `max_tokens`, which OMP fills from `model.maxTokens`; the
-stock host has no global output-cap setting. Mistral's API reference marks
-`max_tokens` optional and nullable and states the only hard rule: prompt plus
-`max_tokens` cannot exceed the model's context length
+`model.maxTokens` is OMP's local planning budget. The plugin strips its own
+policy values (32 000 and 16 384) from the outgoing body, so they never become a
+claimed vendor ceiling. Only a published cap is sent; otherwise the API applies
+its own limit. Mistral's API reference marks `max_tokens` optional and nullable
+and states the only hard rule: prompt plus `max_tokens` cannot exceed the
+model's context length
 ([client model docs](https://github.com/mistralai/client-python/blob/main/docs/models/chatcompletionrequest.md)).
-No per-model output ceiling is published. Treat 32000 as a defensive policy for
-a reviewed id without a published ceiling, and 16384 as OMP's default value used
-for an unreviewed id; neither is a backend fact. A live turn confirmed
-`mistral-large-4-0` accepts `max_tokens: 32000`, and GLM 5.3 Flash accepts
-128000.
+A live capture confirmed `mistral-large-4-0` sends no `max_tokens`, GLM 5.3
+Flash sends `128000`, and both turns succeed.
 
-The proxy applies the same reviewed policy through `effectiveMaxOutput()`: a
-reviewed row without a published cap keeps 32000, an unreviewed row returns
-`undefined` (the extension sends 16384 because stock OMP cannot omit the field), and `/v1/models` then omits `max_output_tokens` for it. A client
-`max_tokens` or `max_completion_tokens` still wins over the table.
+The proxy applies the same rule through `effectiveMaxOutput()`: a client
+`max_tokens` or `max_completion_tokens` wins; otherwise only a published cap is
+sent, and `/v1/models` omits `max_output_tokens` when none is published.
 
 ### Context window versus compaction threshold
 
@@ -519,8 +517,8 @@ uncertain:
 - The wire default for GLM 5.3, GLM 5.3 Flash, GLM 5.3 Flash (Vibe free), Medium
   3.5 and DeepSeek is not published, so the effect of omitting `reasoning_effort`
   is unknown for those ids.
-- The ids without a published output cap carry a defensive 32000-token
-  value, not a measured ceiling.
+- The ids without a published output cap carry a local 32000-token budget and
+  send no `max_tokens`; it is not a measured ceiling.
 - `compat.mistralReasoningContentParts` is undocumented and could change without
   a release note; a missing flag shows up as absent thinking text, not as an
   error.

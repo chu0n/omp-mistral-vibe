@@ -27,12 +27,22 @@ export function createPlanStream(nativeStream: typeof streamOpenAICompletions): 
       headers,
       onPayload: async (payload, requestModel, signal) => {
         const replaced = await options.onPayload?.(payload, requestModel, signal);
-        return shapeRequestBody(
+        const shaped = shapeRequestBody(
           replaced === undefined ? payload : replaced,
           options.sessionId ?? planSessionId(),
           undefined,
           reasoning,
-        );
+        ) as Record<string, unknown>;
+        // Policy defaults (32k for a reviewed id without a published cap, 16k
+        // for an unread id) are local budgets, not vendor facts. Omit them so
+        // the API applies its own limit; a published cap or caller value stays.
+        const policyDefaults = new Set([32_000, 16_384]);
+        for (const field of ["max_tokens", "max_completion_tokens"]) {
+          if (typeof shaped[field] === "number" && policyDefaults.has(shaped[field])) {
+            delete shaped[field];
+          }
+        }
+        return shaped;
       },
     });
   };

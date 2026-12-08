@@ -93,7 +93,7 @@ test('max_completion_tokens becomes max_tokens and temperature defaults to 1', (
   assert.equal(body.max_completion_tokens, undefined);
   assert.equal(body.temperature, 1);
   assert.equal(shape({ temperature: 0.2 }).body.temperature, 0.2);
-  assert.equal(shape({}).body.max_tokens, effectiveMaxOutput(MODEL));
+  assert.equal(Object.hasOwn(shape({}).body, 'max_tokens'), false);
 });
 
 test('parallel_tool_calls appears only with tools', () => {
@@ -222,7 +222,7 @@ test('the catalogue exposes the six seat models with ladders and prices', () => 
   assert.deepEqual(glm.reasoning_effort, ['low', 'high', 'max']);
   assert.equal(glm.max_output_tokens, 128_000);
   assert.equal(glm.context_length, 1_048_576);
-  assert.equal(modelEntry(MODEL).max_output_tokens, 32_000);
+  assert.equal(modelEntry(MODEL).max_output_tokens, undefined);
   assert.equal(findModel('Mistral-Large-4-0').id, 'mistral-large-4-0');
   assert.equal(findModel('nope'), undefined);
 });

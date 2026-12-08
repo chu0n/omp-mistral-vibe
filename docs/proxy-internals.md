@@ -292,7 +292,9 @@ Message objects are whitelisted to `role`, `content`, `tool_calls`, and
 `422`, so a replayed transcript cannot smuggle it through.
 
 `temperature` keeps a finite client value and defaults to `1`, the value the CLI
-sends. `max_tokens` comes from `max_completion_tokens`, else `max_tokens`, else
+sends. A client `max_tokens` (or `max_completion_tokens`) wins; otherwise only a
+vendor-published cap is sent, and a model without one sends no cap. The former
+fallback was
 the model cap; a value that is not a positive integer is rejected.
 `parallel_tool_calls` is sent only when tools are present, with the client value
 or `true`; `tool_choice` follows the same rule.

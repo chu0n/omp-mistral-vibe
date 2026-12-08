@@ -1774,7 +1774,8 @@ test("the proxy catalogue mirrors the reviewed enrichment", () => {
     expect(proxy.reasoning.filter((level) => level !== "none")).toEqual(
       extension.thinking?.efforts,
     );
-    expect(effectiveMaxOutput(proxy)).toBe(extension.maxTokens);
+    expect(effectiveMaxOutput(proxy)).toBe(proxy.maxOutput);
+    if (proxy.maxOutput !== undefined) expect(effectiveMaxOutput(proxy)).toBe(extension.maxTokens);
     expect(proxy.pricing).toEqual({
       input: extension.cost.input,
       output: extension.cost.output,

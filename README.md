@@ -174,26 +174,26 @@ for the ids known when it was written, and it is also the labelled cold-start
 fallback when no live roster exists yet. [docs/models.md](docs/models.md) owns
 the membership and fallback rules.
 
-| Model | Context | Max out | Vision | Picker levels | USD per M: in · cached · out |
+| Model | Context | Output budget | Vision | Picker levels | USD per M: in · cached · out |
 |---|---|---|---|---|---|
-| `mistral-vibe/mistral-large-4-0` | 1M | 32k¹ | yes | low, medium, high | 0.70 · 0.07 · 2.10 |
-| `mistral-vibe/mistral-medium-latest` | 262k | 32k¹ | yes | high | 1.50 · 0.15 · 7.50 |
+| `mistral-vibe/mistral-large-4-0` | 1M | 32k¹ (budget) | yes | low, medium, high | 0.70 · 0.07 · 2.10 |
+| `mistral-vibe/mistral-medium-latest` | 262k | 32k¹ (budget) | yes | high | 1.50 · 0.15 · 7.50 |
 | `mistral-vibe/zai-glm-5-3` | 1M | 128k | no | low, high, max | 1.40 · 0.14 · 4.40 |
 | `mistral-vibe/zai-glm-5-3-flash` | 1M | 128k | yes | low, high, max | 0.15 · 0.03 · 0.50 |
-| `mistral-vibe/zai-glm-5-3-flash-vibe-free` | 262k | 32k¹ | yes | low, high, max | 0 (free tier) |
+| `mistral-vibe/zai-glm-5-3-flash-vibe-free` | 262k | 32k¹ (budget) | yes | low, high, max | 0 (free tier) |
 | `mistral-vibe/deepseek-v4-1-flash-1017` | 1M | 128k | yes | low, high, max | 0.30 · 0.007 · 1.20 |
 
-¹ These ids publish no output cap; the reviewed row keeps the CLI's defensive
-32k policy. An id with no reviewed row uses a lower 16k conservative policy
-because its real ceiling is unknown.
+¹ These ids publish no output cap. The reviewed row keeps a 32k local budget;
+the plugin sends no `max_tokens` for them, so the API applies its own limit. An
+unreviewed id uses OMP's 16384 default budget and likewise sends no cap.
 
 `mistral-medium-latest` is labelled deprecated in the seat catalogue. Its wire ladder accepts `none` and `high`; the picker offers `high` because `off` is a separate control. The free tier is the only reviewed id with zero rates; stock OMP shows it as unknown pricing rather than free, so its zero card is a statement about the seat, not a rendered label.
 
 A live id outside the table is listed too: reviewed enrichment supplies the
 known ids, and an unreviewed id keeps the vendor's context window and ladder
 with zero rates, which stock OMP `19.4.8` renders as unknown pricing rather than
-free. The plugin sends a conservative 16k output policy because the vendor
-publishes no cap for it; that is plugin policy, not a backend fact. Stock OMP
+free. An unreviewed id keeps a 16k local budget but sends no `max_tokens`, so
+the API applies its own limit; the budget is not a backend fact. Stock OMP
 cannot distinguish free from unknown for any row and cannot express an unknown
 cap, so the reviewed free tier also renders as unknown there. Membership and
 fallback rules are in [docs/models.md](docs/models.md), and the stock display

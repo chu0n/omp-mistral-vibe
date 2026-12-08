@@ -216,6 +216,8 @@ function normalizeMessages(messages) {
 
 function resolveMaxTokens(request, model) {
   const raw = request.max_completion_tokens ?? request.max_tokens;
+  // No client cap: send only a vendor-published cap. A reviewed row with no
+  // published ceiling sends none, so the API applies its own limit.
   if (raw === undefined || raw === null) return effectiveMaxOutput(model);
   if (!Number.isInteger(raw) || raw <= 0) {
     throw new ShapeError('max_tokens must be a positive integer.', { param: 'max_tokens' });

@@ -112,7 +112,7 @@ described below survive.
 | Field | Added by the host | Accepted | Handling |
 |---|---|---|---|
 | `stream_options.include_usage` | Yes | Yes | Kept; it is how usage arrives |
-| `max_tokens` | Yes, from the model's output cap | Yes | The compat block names the field `max_tokens` |
+| `max_tokens` | Only a published model cap | Yes | The compat block names the field `max_tokens`; policy budgets are not sent |
 | `store: false` | Yes, for unrecognised hosts | No, `422` | `supportsStore: false` suppresses it |
 | `x-session-id` | Header | Ignored | Left in place |
 
@@ -508,7 +508,6 @@ shown.
   "temperature": 1,
   "stream": true,
   "stream_options": { "include_usage": true },
-  "max_tokens": 32000,
   "reasoning_effort": "high",
   "parallel_tool_calls": true,
   "prompt_cache_key": "<session id>",
@@ -531,8 +530,9 @@ shown.
 }
 ```
 
-`max_tokens` is the model's output cap: 128 000 where the vendor publishes one, and
-a defensive 32 000 where it does not. The metadata members are exactly the values
+`max_tokens` is sent only where the vendor publishes a cap (128 000 for GLM and
+DeepSeek). A reviewed id without a cap carries a 32 000 local budget, and an
+unreviewed id 16 384, but neither value is sent; the API applies its own limit. The metadata members are exactly the values
 tabulated above; nothing else is added.
 
 ## Re-verifying the contract

@@ -119,7 +119,7 @@ That leaves no host dependency:
   identity-scoped last-good roster, then the reviewed rows.
 - `401`/`403` empties the roster rather than preserving stale models.
 - An unreviewed live id is included with zero rates, its vendor context and
-  ladder, and the plugin's 32 000-token output policy. Stock `19.4.8` renders a
+  ladder, and a 16 384 local budget; no wire cap is sent. Stock `19.4.8` renders a
   zero-rate extension card as unknown pricing, so the id is not presented as
   free, and the reviewed free tier renders the same way.
 - The extension captures profile, endpoint, credential, and tenant before its
@@ -239,7 +239,7 @@ the reverse is also true. No code change; the provider id stays `mistral-vibe`.
 | Does the live API answer `400` for Large 4 `minimal` or `xhigh`? | The vendor page says the values are not accepted; no status code was recorded | one live call per value, with owner approval |
 | Does an account switch during a usage refresh clear this provider's row? | Only one account was available; the row uses `setStatus`, not the fixed usage segment | a second credential in a disposable profile |
 | Does the broker fix hold on a real two-session rotation race? | No broker is configured here | a disposable broker and a synthetic OAuth provider |
-| Should and how should `fetchDynamicModels` be adopted? | Resolved for this provider on stock hosts: `models: []` plus discovery, with the reviewed table as enrichment/fallback. Display limits are labeled unknown for zero rates and a finite 32k cap | no further adoption decision is open; a newer host that adds per-row pricing/caps would be a separate capability, not this plugin's dependency |
+| Should and how should `fetchDynamicModels` be adopted? | Resolved for this provider on stock hosts: `models: []` plus discovery, with the reviewed table as enrichment/fallback. Display limits label zero rates as unknown, and no cap is sent without a published one | no further adoption decision is open; a newer host that adds per-row pricing/caps would be a separate capability, not this plugin's dependency |
 | Does an interactive keyring prompt still stall a start? | Source ordering and Windows negatives are not a race reproduction | controlled interactive-keyring race, without real credentials |
 
 ## Additional audited constraints

@@ -213,7 +213,7 @@ only symptom is missing behaviour. The list below is the stock `19.4.8` surface;
 | `cost` | Four USD-per-million rates: `input`, `output`, `cacheRead`, `cacheWrite` | Reviewed list prices; `cacheWrite` is `0` because there is no cache-write fee |
 | `pricingStatus` | Inert on stock `19.4.8`; the row label comes from `cost` alone | Sent as `free` or `unknown`, never rendered |
 | `contextWindow` | Context budget the host plans against | Vendor value when present; absent means the host default |
-| `maxTokens` | Output cap, requested through the field named by `compat.maxTokensField` | 128 000 or 32 000 on reviewed rows, 16 384 policy on an unreviewed id |
+| `maxTokens` | Local planning budget; only a published cap is sent via the field named by `compat.maxTokensField` | 128 000 where published, 32 000 for a reviewed id without a cap, 16 384 for an unreviewed id |
 | `reasoning` | Capability flag on the record | `true` on every registered row; the ladder comes from `thinking.efforts` |
 | `thinking.mode` | Selects the effort ladder; must be `effort` | Yes |
 | `thinking.efforts` | Levels the picker offers | Per model, with `none` filtered out |
@@ -297,7 +297,7 @@ The extension registers `models: []` and `fetchDynamicModels`. Consequences:
 | Malformed live entry | The payload is not a catalogue: the attempt is a failure and fallback applies |
 | Valid but ineligible entry | Skipped (no tool calls, another provider, plan lock); a roster may therefore be a successful empty one |
 | Corrupt stored roster | Treated as absent, so fallback runs rather than a silently shrunken roster |
-| Unreviewed live id | Included with zero rates, its vendor context window when present, its vendor ladder, and the 16 384-token conservative output policy. Stock renders the zero card as unknown |
+| Unreviewed live id | Included with zero rates, its vendor context window when present, its vendor ladder, and a 16 384 local budget; no wire cap. Stock renders the zero card as unknown |
 
 `/mistral-vibe status` reports the host registry's active model count and the
 roster outcome (`live`, `live, cached`, `live, empty`, `cached live roster`,
@@ -311,7 +311,7 @@ Three limits belong to the stock host, not the plugin:
   label cannot distinguish a genuinely free row from a row with no reviewed
   price. Both show as unknown.
 - **Unknown cap.** The host cannot carry an unknown output limit. Every model
-  sends a finite cap; 16 384 tokens is the plugin's conservative policy for an unreviewed model
+  sends a cap only when the vendor publishes one; 16 384 is a local budget for an unreviewed model
   with no published cap, not a measured backend ceiling.
 - **Host model cache.** The host's discovery cache is keyed by provider and
   lives for roughly two hours. Plain `omp models` can show the previous
@@ -551,7 +551,7 @@ outcome comes before adjusting the provider.
 |---|---|---|
 | Process-scoped affinity | Header identity remains one UUID per process | Native prompt-cache policy can carry a session key; explicit keys/retention none remain authoritative |
 | Free versus unknown labeling | Stock OMP derives the label from `cost` alone, so the reviewed free tier and an unreviewed id both render as unknown | State the limit; a reviewed paid row still shows per-million prices |
-| Unknown output cap | Stock OMP cannot carry an unknown cap; every row sends a finite one | 32 000 for reviewed rows and 16 384 for unreviewed ids are plugin policy, not backend ceilings |
+| Unknown output cap | Stock OMP cannot carry an unknown cap | The plugin sends no `max_tokens` when no cap is published; 32 000 and 16 384 are local budgets, not backend ceilings |
 | Stock host discovery cache is provider-keyed (about two hours) | Plain `omp models` can show the previous credential's roster until a refresh | `session_start` forces an online refresh; the extension's own cache is identity-scoped |
 | Reviewed enrichment drift | A price, name, or output policy can lag the vendor page | Re-read the seat catalogue and vendor pages before a release; live membership itself needs no release |
 | Monthly footer | Native whitelist excludes `mistral-vibe` | Keep thin custom footer consuming native reports |

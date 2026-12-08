@@ -103,8 +103,8 @@ The plugin registers no fixed list. It uses the stock OMP `19.4.8` surface:
 
 The reviewed rows in `extensions/lib/catalog.ts` keep price and output policy;
 they are not a membership list. An unreviewed live id is included with zero
-rates, its vendor context when present, a vendor ladder, and the plugin's
-conservative 16 384-token output policy. Stock OMP `19.4.8` ignores a per-row
+rates, its vendor context when present, a vendor ladder, and a 16 384 local
+budget that is not sent as a wire cap. Stock OMP `19.4.8` ignores a per-row
 `pricingStatus`, but its source renders an all-zero rate card as unknown pricing,
 so the new id does not appear free. Status reports the active model count and the
 roster outcome; it never reports the reviewed-table length.
@@ -120,9 +120,9 @@ Stock limits are display and cap limits, not membership limits:
 - A row's price label cannot distinguish free from unknown. The reviewed free
   tier and an unreviewed id both render as unknown on stock OMP; the reviewed
   paid rows render per-million figures.
-- An unknown output cap cannot be expressed. Every row sends a finite policy;
-  32 000 tokens is the plugin's defensive value for a model with no published
-  cap, not a backend fact.
+- An unknown output cap cannot be expressed. The plugin sends no `max_tokens`
+  for a model with no published cap; 32 000 (reviewed) and 16 384 (unreviewed)
+  are local budgets, not backend facts.
 - The host's own model cache is keyed by provider for roughly two hours. Plain
   `omp models` can therefore show the previous credential's roster until a
   refresh; `session_start` forces an online refresh. The extension's own roster
@@ -283,7 +283,8 @@ fixes. Record the coordinator's final scoped checks after integration.
 | Recommend browser sign-in, keep the manual key | Browser sign-in is the official console flow and mints the same long-lived API-key credential, so it removes the refresh path, the rotation loss, and the five-minute credential block without asking the user to create a key first. Manual paste remains for users who already own one. | The browser row is marked recommended; the API-key row stays supported, and both store an `api_key` credential. |
 | Put the risk gate in the extension | OMP's own login warning is read from the built-in provider catalogue and does not apply to a custom provider. | The extension sends the warning itself and requires a typed answer (`yes`/`1`, `2`, `3`); a refusal stores nothing and opens nothing. |
 | Preserve the captured client shape exactly | The seat-versus-API decision is measured on the request shape, not on the credential type or the editor. | The metadata, user agent, affinity, tenant headers, and compat flags are billing-critical and must not be simplified. |
-| Live membership with reviewed enrichment | Vibe's declared model-catalog schema lacks prices and output caps, while the seat is the only authority on which ids a credential may run. | `models: []` plus discovery makes the roster authoritative; reviewed rows keep price/output policy and the labelled fallback. An unreviewed id is included with zero rates, vendor context when present, and the 32k output policy; stock renders zero rates as unknown. |
+| Live membership with reviewed enrichment | Vibe's declared model-catalog schema lacks prices and output caps, while the seat is the only authority on which ids a credential may run. | `models: []` plus discovery makes the roster authoritative; reviewed rows keep price/output policy and the labelled fallback. An unreviewed id is included with zero rates, vendor context when present, and a 16 384 local budget that is not sent as a
+  wire cap; stock renders zero rates as unknown. |
 | Selected-credential tenant headers | Provider-scoped stream receives the exact request key and prepared native options. | Remove stale model/caller tenant copies and add only that identity's explicit tenant; retain process affinity and native cache policy. |
 | Resolve the tenant before spending the refresh token | OMP persists the rotated pair only after the handler returns; the refresh token is single-use. | A discovery failure aborts before the token POST and leaves one sign-in as recovery. |
 | Keep the proxy as a separate package | The extension serves OMP; the proxy serves clients that cannot load an extension. | No shared import, no shared credential store, two independently discovered rosters, one reviewed-table contract test. |
@@ -535,9 +536,8 @@ What still needs attention:
 
 - **Display limits on stock OMP.** Free versus unknown cannot be distinguished
   per row, and an unknown output cap cannot be expressed. The reviewed free
-  tier also renders unknown, and every row sends a finite cap; 32k is the reviewed
-  policy, 16k the conservative policy for unreviewed ids, and neither is a
-  backend fact.
+  tier also renders unknown. Only a published cap is sent; 32k and 16k are local
+  budgets, not backend facts.
 - **Host model cache.** The stock host caches a discovery result under the
   provider id for roughly two hours. Plain `omp models` can show the previous
   credential's roster until a refresh; `session_start` forces an online refresh,

@@ -141,8 +141,8 @@ omp models mistral-vibe
 | `mistral-vibe/deepseek-v4-1-flash-1017` | low, high, max | `none` |
 
 The table lists the reviewed ids. An id the seat returns outside it is listed
-too, with the vendor's own context and ladder, zero rates, and the 32k output
-policy; stock OMP renders that zero card as unknown pricing rather than free. A
+too, with the vendor's own context and ladder, zero rates, and a 16k local
+budget, but sends no wire cap; stock OMP renders that zero card as unknown pricing rather than free. A
 401 or a successful empty roster leaves no models; a network or parse failure
 falls back to the last roster for the same
 profile, endpoint, credential, and tenant, or to the reviewed rows labelled as

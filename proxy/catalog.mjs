@@ -7,7 +7,6 @@
  */
 
 export const CATALOG_CREATED = 1_700_000_000;
-const DEFAULT_MAX_OUTPUT = 32_000;
 
 export const CATALOG = [
   {
@@ -85,14 +84,12 @@ const MODEL_ALIASES = new Map([
 ]);
 
 /**
- * The output cap a request may send. A reviewed row without a vendor ceiling
- * keeps the CLI's defensive 32k policy; a live row with no reviewed price has
- * no cap to assert, so the field is omitted rather than invented.
+ * The vendor-published output cap, when one exists. A model without a published
+ * ceiling has no cap to assert; requests omit `max_tokens` and let the API apply
+ * its own limit.
  */
 export function effectiveMaxOutput(model) {
-  if (!model) return undefined;
-  if (model.maxOutput !== undefined) return model.maxOutput;
-  return model.pricingStatus === 'unknown' ? undefined : DEFAULT_MAX_OUTPUT;
+  return model?.maxOutput;
 }
 
 export function findModel(id, models = CATALOG) {

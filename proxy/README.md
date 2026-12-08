@@ -324,7 +324,7 @@ response always names the canonical seat id.
 
 The table below is reviewed policy, not the expected roster:
 
-| Model | Context | Max out | Vision | `reasoning_effort` | in / cached / out |
+| Model | Context | Local budget | Vision | `reasoning_effort` | in / cached / out |
 |---|---|---|---|---|---|
 | `mistral-large-4-0` | 1,048,576 | 32k | yes | low, medium, high | 0.70 / 0.07 / 2.10 |
 | `mistral-medium-latest` | 262,144 | 32k | yes | none, high | 1.50 / 0.15 / 7.50 |
@@ -336,6 +336,9 @@ The table below is reviewed policy, not the expected roster:
 Context values follow a filtered local cached catalogue read, not a live
 backend-limit test. Cached metadata may be stale; explicit compaction thresholds
 and their generic default are documented in [docs/models.md](../docs/models.md).
+The budget column is local planning policy. Upstream, only a published cap is
+sent; a row without one sends no `max_tokens`, and `/v1/models` omits
+`max_output_tokens` for it.
 
 The 32k value is output policy: Large 4, Medium 3.5, and the free-tier id have
 no published output cap in the recorded sources. It is not a measured backend
