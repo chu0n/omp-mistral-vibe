@@ -26,7 +26,7 @@ if (packed.name !== pkg.name || packed.version !== pkg.version) {
 }
 
 const files = new Set(packed.files.map((file) => file.path));
-const missing = ["LICENSE", "README.md", "package.json", "assets/mistral-logo.txt", "extensions/index.ts"]
+const missing = ["LICENSE", "README.md", "package.json", "CHANGELOG.md", "assets/mistral-logo.txt", "extensions/index.ts"]
   .filter((path) => !files.has(path));
 if (missing.length > 0) throw new Error(`missing from the tarball: ${missing.join(", ")}`);
 
@@ -42,7 +42,8 @@ for (const path of walk(join(root, "extensions"))) {
 
 const allowed = (path) =>
   path === "package.json" || path === "README.md" || path === "LICENSE" ||
-  path === "assets/mistral-logo.txt" || path.startsWith("extensions/");
+  path === "CHANGELOG.md" || path === "assets/mistral-logo.txt" ||
+  path.startsWith("extensions/");
 const extra = [...files].filter((path) => !allowed(path));
 if (extra.length > 0) throw new Error(`unexpected files in the tarball: ${extra.join(", ")}`);
 

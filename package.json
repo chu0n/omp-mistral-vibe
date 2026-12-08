@@ -23,7 +23,8 @@
   ],
   "files": [
     "extensions",
-    "assets/mistral-logo.txt"
+    "assets/mistral-logo.txt",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "test": "bun test",
