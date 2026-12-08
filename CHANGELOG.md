@@ -5,6 +5,23 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Dated measurements
 behind these entries live in [docs/evidence.md](docs/evidence.md).
 
+## [Unreleased]
+
+Local changes on `dev`; no release commit or npm publication yet.
+
+### Changed
+
+- Tenant discovery pages ten times at 100 workspaces and refuses a pinned
+  workspace that is not accessible, instead of billing the first workspace.
+  — [`2ee5ed9`](https://github.com/chu0n/omp-mistral-vibe/commit/2ee5ed9c18)
+- The request wire now matches Vibe 3.2.1: no implicit `max_tokens`, no
+  `prompt_cache_key`, no `stream_options`, `parallel_tool_calls` only with tools,
+  and the host session id in `x-affinity`. An unread catalogue row gets Vibe's
+  262,144 context fallback. The proxy follows the same cap and cache rules.
+  — [`c54166f`](https://github.com/chu0n/omp-mistral-vibe/commit/c54166fa3c)
+- Evidence and host docs record the source-runtime checks, mock capture, live
+  capture, and post-fix paid turn. — [`8973881`](https://github.com/chu0n/omp-mistral-vibe/commit/89738817d6)
+
 ## [0.2.2] - 2026-12-08
 
 Commit: [`3eebd5e`](https://github.com/chu0n/omp-mistral-vibe/commit/3eebd5eb34cb47c2329c1ea51b6ac408e1ecfcab)
