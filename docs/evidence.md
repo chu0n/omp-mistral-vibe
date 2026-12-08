@@ -69,6 +69,7 @@ result describes one account on one day.
 | H4 | An auth rejection is a tombstone, never membership; a later transport failure serves the reviewed floor | [R19](#r19-live-roster-tombstones-2026-12-09) | Measured, Verified in code |
 | H5 | A model row carries the vendor's thinking ladder and no alias map; OMP rounds an unserved level itself | [R21](#r21-no-effort-map-2026-12-09) | Verified in code, Measured |
 | H6 | A successful empty roster is marked; an unmarked empty file from an older version is not membership | [R22](#r22-empty-roster-and-ladder-hardening-2026-12-09) | Verified in code |
+| H7 | An all-malformed catalogue is a failed fetch, and a projected row carries no planning state from its template | [R23](#r23-schema-drift-and-row-hygiene-2026-12-09) | Verified in code |
 
 ## R1 Billing attribution
 
@@ -537,7 +538,6 @@ discovery and host cancellation.
 |---|---|---|
 | Will the host pass request or session context to a header function? | Nothing extra is needed for affinity, which uses the provider seam; a header context would let other values follow a session | a host API change plus a mock-provider test |
 | Does the client shape keep reaching the seat after further vendor changes? | it is the reason the provider exists | repeat the dated control monthly and after any vendor notice |
-| What is the effective stream watchdog when the host setting is `-1`? | a guide cannot name a fixed default | a stalled-stream test with timing |
 
 Unresolved scopes, recorded so they are not read as acceptance: a real non-Vibe
 key refusal (only mocked and unit-tested); a real in-flight account switch or
@@ -651,6 +651,27 @@ parses to an empty list, which is marked as a real empty answer. A vendor schema
 drift would therefore empty the picker until the next successful fetch rather than
 show the reviewed floor. The two cases are indistinguishable from the response
 shape, and the behaviour is unchanged from `0.3.1`.
+
+## R23 Schema drift and row hygiene, 2026-12-09
+
+Third pass over the same change set, reading the host source rather than guessing.
+
+| Defect | Consequence | Fix and proof |
+|---|---|---|
+| A catalogue where every row is unreadable parsed to `[]`, which was published as a real empty answer | A vendor field rename would empty the picker until the next good fetch | `parseCataloguePayload` returns `null` when every row is malformed, so the fetch fails into the reviewed floor; a valid but ineligible row still yields a real empty roster. Tests: `[null, {id:""}]` → `null`; `capabilities:null` → `[]`; live fetch → six reviewed ids and `fallback-reviewed` |
+| The projected row spread the template row whole, so a host-built bootstrap row could lend its `tokenizer`, cache policy, extended window, or header hooks to every live model | Latent: the audit called it out as harmless only while the bootstrap row carries none of them | The projection deletes those fields after the spread; a test feeds a template carrying all of them and asserts the projected rows do not |
+| The open question about `providers.streamIdleTimeoutSeconds = -1` | The guide could not name a default | `timeoutSecondsToMs` in the host's `settings-stream-fn.ts` returns `undefined` for a negative value, so `-1` installs no idle watchdog. Recorded and the guide now says so; no provider change |
+
+| Check | Result | Method |
+|---|---|---|
+| Bun suite | 344 pass, 0 fail, 955 assertions | `bun test` |
+| Per-file isolation | 30, 4, 11, 24, 102 pass; 0 fail each | `bun test tests/<file>.test.ts` |
+| Proxy | 173 pass, 0 fail | `npm run test:proxy` |
+| Package | PASS, 16 files, 168 569 bytes | `npm run check:pack` |
+
+Remaining open: the host does not pass a cancellation signal to discovery; the
+non-Vibe key refusal is still only mocked; vendor attribution is measured, not
+guaranteed. None of these is reachable from the extension on a stock host.
 
 ## Provenance and prior art
 

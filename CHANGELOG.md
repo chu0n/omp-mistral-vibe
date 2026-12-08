@@ -23,6 +23,10 @@ counts and acceptance matrices are not repeated here.
   ladder is sorted, so an unexpected value cannot reach the wire.
 - Roster writes are atomic and the roster size is capped, so a second process
   never reads a half-written file and a runaway payload cannot grow it.
+- A catalogue whose every row is unreadable is treated as a failed fetch and
+  keeps the reviewed rows, instead of being published as an empty roster.
+- A projected model row no longer inherits the template's tokenizer, cache
+  policy, extended window, or header hooks.
 
 ## [0.3.1] - 2026-12-09
 

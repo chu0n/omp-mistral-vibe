@@ -1982,12 +1982,15 @@ test("a live catalogue payload is parsed at the boundary", () => {
   });
 });
 
-test("a malformed live entry is skipped, an ineligible one is dropped", () => {
-  expect(parseCataloguePayload({ models: [null] })).toEqual([]);
-  expect(parseCataloguePayload({ models: [{ id: "bad id", label: "Bad" }] })).toEqual([]);
-  expect(parseCataloguePayload({ models: [liveEntry({ label: "" })] })).toEqual([]);
-  expect(parseCataloguePayload({ models: [liveEntry({ max_context_length: "huge" })] })).toEqual([]);
-  expect(parseCataloguePayload({ models: [liveEntry({ capabilities: "yes" })] })).toEqual([]);
+test("a malformed row is skipped, and only an all-malformed payload fails", () => {
+  // Every row unreadable is schema drift: the fetch fails and the reviewed
+  // floor stands in, rather than publishing an empty roster.
+  expect(parseCataloguePayload({ models: [null] })).toBeNull();
+  expect(parseCataloguePayload({ models: [{ id: "bad id", label: "Bad" }] })).toBeNull();
+  expect(parseCataloguePayload({ models: [liveEntry({ label: "" })] })).toBeNull();
+  expect(parseCataloguePayload({ models: [liveEntry({ max_context_length: "huge" })] })).toBeNull();
+  expect(parseCataloguePayload({ models: [liveEntry({ capabilities: "yes" })] })).toBeNull();
+  // Valid row, not runnable here: an empty roster, not a failure.
   expect(parseCataloguePayload({ models: [liveEntry({ capabilities: null })] })).toEqual([]);
   expect(
     parseCataloguePayload({
@@ -2504,6 +2507,42 @@ test("a roster write is atomic and a runaway payload is capped", async () => {
   const models = Array.from({ length: 300 }, (_, index) => liveEntry({ id: `model-${index}`, label: `Model ${index}` }));
   const parsed = parseCataloguePayload({ models });
   expect(parsed).toHaveLength(256);
+});
+
+test("a catalogue whose rows are all unreadable is a failure, not an empty answer", async () => {
+  expect(parseCataloguePayload({ models: [null, { id: "" }] })).toBeNull();
+  const fallback = await fetchLiveCatalogue("key-schema-drift", {}, catalogueResponse({ models: [null] }));
+  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+});
+
+test("a projected row does not inherit the template's planning state", async () => {
+  const provider = await withLiveModels("1", () => createPlanProvider());
+  const template = {
+    ...bootstrapRow(),
+    tokenizer: "o200k",
+    promptCache: { read: 1 },
+    promptCacheConfig: {},
+    maxContextWindow: 2_000_000,
+    omitMaxOutputTokens: true,
+    headers: { "x-other": "1" },
+    resolveHeaders: () => ({ "x-other": "1" }),
+  };
+  const projected = provider.oauth.modifyModels!([template], apiKeyCredential("key-template"));
+  expect(projected.length).toBeGreaterThan(0);
+  for (const row of projected) {
+    for (const key of [
+      "tokenizer",
+      "promptCache",
+      "promptCacheConfig",
+      "maxContextWindow",
+      "omitMaxOutputTokens",
+      "headers",
+      "resolveHeaders",
+    ]) {
+      expect(row).not.toHaveProperty(key);
+    }
+  }
 });
 
 test("the declared ladder keeps OMP's vocabulary in ascending order", () => {

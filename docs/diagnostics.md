@@ -231,7 +231,7 @@ investigation in the wrong direction.
 | Deadline | Where it is set | Default | What it bounds |
 |---|---|---|---|
 | Provider request deadline | `MISTRAL_VIBE_HTTP_TIMEOUT_MS` | 15 000 ms | Each API call the provider makes: OIDC discovery, device polls, the token POST, tenant discovery, budget reads, and doctor probes. Browser sign-in uses its own 30-second console deadline |
-| Stream watchdog | `providers.streamIdleTimeoutSeconds`, an OMP setting | `-1` | How long a chat stream may stay silent before OMP aborts it |
+| Stream watchdog | `providers.streamIdleTimeoutSeconds`, an OMP setting | `-1` | How long a chat stream may stay silent before OMP aborts it. A negative value disables the idle watchdog (`settings-stream-fn.ts` maps it to no timer), so `-1` means no host abort at all |
 
 A provider call that outlives its deadline fails as if the network were down:
 `doctor` prints `unreachable`, a sign-in reports a failure, a refresh ends in the

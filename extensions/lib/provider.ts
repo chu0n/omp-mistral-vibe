@@ -174,8 +174,24 @@ export function projectLiveModels<T extends ModelRow>(models: T[], credentials: 
   const configs = usable
     ? catalogueFromLive(scoped!.entries, vibeMetadata()).models
     : reviewedCatalogue(vibeMetadata()).models;
-  const rows = configs.map((config) =>
-    ({
+  // The template is the host-built bootstrap row. Its per-model planning state
+  // belongs to that row, so a copy must not carry another model's tokenizer,
+  // cache policy, extended window, or header hooks.
+  const inherited = [
+    "tokenizer",
+    "promptCache",
+    "promptCacheConfig",
+    "maxContextWindow",
+    "contextWindowAuthoritative",
+    "longContextWindowUncapped",
+    "omitMaxOutputTokens",
+    "headers",
+    "resolveHeaders",
+    "imageCountBudget",
+    "snapcompactShape",
+  ] as const;
+  const rows = configs.map((config) => {
+    const row: Record<string, unknown> = {
       ...template,
       id: config.id,
       name: config.name,
@@ -187,8 +203,10 @@ export function projectLiveModels<T extends ModelRow>(models: T[], credentials: 
       reasoning: config.reasoning,
       thinking: config.thinking,
       compatConfig: config.compat,
-    }) as T,
-  );
+    };
+    for (const key of inherited) delete row[key];
+    return row as T;
+  });
   const live = projectPlanModels(rows);
   // modifyModels receives and must return the whole provider catalog. Replace
   // this provider's block in place; every other provider's rows pass through.

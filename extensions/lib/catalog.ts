@@ -338,13 +338,17 @@ export function parseCataloguePayload(payload: unknown): LiveCatalogueEntry[] | 
   const rawModels = (payload as Record<string, unknown>).models;
   if (!Array.isArray(rawModels)) return null;
   const entries: LiveCatalogueEntry[] = [];
+  let malformed = 0;
   for (const raw of rawModels) {
     const result = classifyLiveEntry(raw);
     // Vibe's own schema tolerates one bad entry: skip it, keep the roster.
-    // Only a top-level shape failure is a failed catalogue.
     if (result.kind === "entry") entries.push(result.entry);
+    else if (result.kind === "malformed") malformed += 1;
     if (entries.length >= MAX_ROSTER_ENTRIES) break;
   }
+  // Every row unreadable is a schema change, not a vendor saying "no models":
+  // fail the fetch so the reviewed floor stands in instead of an empty picker.
+  if (rawModels.length > 0 && entries.length === 0 && malformed === rawModels.length) return null;
   return entries;
 }
 
