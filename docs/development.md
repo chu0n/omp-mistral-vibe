@@ -22,7 +22,7 @@ unit test compares their catalogues.
 
 | Requirement | Detail |
 |---|---|
-| OMP | Current checkout tested on `19.4.8`: joined offline host/TUI controls, browser login, and six live model turns with meter comparisons. Older `19.4.4`, `19.4.1`, and `19.4.2` observations remain historical; see [evidence.md](evidence.md). |
+| OMP | Current checkout tested on `19.4.8`: joined offline host/TUI controls, browser login, and six live model turns with meter comparisons. Live membership uses `models: []` plus `fetchDynamicModels`; per-row unknown pricing and nullable limits need the host contract in [omp.md](omp.md#authoritative-catalogue-contract), which is not in a published release. Older `19.4.4`, `19.4.1`, and `19.4.2` observations remain historical; see [evidence.md](evidence.md). |
 | Bun | Runs the extension suite and the capture proxy; OMP loads the extension itself |
 | Node.js | `20.10` or newer for `proxy/`; the entry point refuses an older runtime |
 | Dependencies | None in either package; no build step |
@@ -111,8 +111,9 @@ directory described in [proxy/README.md](../proxy/README.md).
 
 | Path | Contents |
 |---|---|
-| `extensions/index.ts` | Provider stream/usage registration, login entry, thin footer lifecycle, `/mistral-vibe`; no global request hook or independent quota timer |
-| `extensions/lib/provider.ts` | Catalogue, model projection, client identity block, header function, thinking clamp, and the login entry |
+| `extensions/index.ts` | Provider stream/usage registration, login entry, thin footer lifecycle, `/mistral-vibe`; capability flags read before discovery; no global request hook or independent quota timer |
+| `extensions/lib/provider.ts` | Provider record, model projection, client identity block, header function, discovery callback, and the login entry |
+| `extensions/lib/catalog.ts` | Live membership: fetch, boundary validation, reviewed enrichment, unknown-price rows, identity-scoped roster cache, and the failure policy |
 | `extensions/lib/request.ts` | Per-call payload rewrite, turn classifier, `reasoning_content` removal |
 | `extensions/lib/native.ts` | Provider-scoped wrapper: selected tenant headers, composed payload callback, single delegation to the public OpenAI adapter |
 | `extensions/lib/usage.ts` | Credential-scoped native usage projection; host-owned request sharing/cache, informational API/PAYG counters |
@@ -122,6 +123,7 @@ directory described in [proxy/README.md](../proxy/README.md).
 | `extensions/lib/http.ts` | One deadline for every outbound call the extension makes |
 | `extensions/lib/branding.ts` | Reads the wordmark from `assets/` |
 | `proxy/` | Standalone OpenAI-compatible server, its tests, and its own `package.json` |
+| `proxy/roster.mjs` | Proxy live roster: catalogue fetch, identity-scoped cache, reviewed fallback, and lookup |
 | `proxy/test/` | Proxy suite under `node --test` |
 | `scripts/capture-proxy.ts` | Evidence tool: mock or forward the wire |
 | `tests/unit.test.ts` | Extension suite under `bun test` |
@@ -137,7 +139,8 @@ directory described in [proxy/README.md](../proxy/README.md).
 | `bun test` | The extension suite and every proxy test file | Nothing; offline |
 | `cd proxy && node --test test/` | The proxy on the runtime it ships on | Nothing; offline |
 | `omp plugin doctor` | The linked package parses; manifest, version, and health | Nothing; offline |
-| `omp models mistral-vibe` | Every catalogue id with context, cap, and ladder | A stored credential |
+| `omp models mistral-vibe` | The credential's live roster with reviewed context, cap, and ladder | A stored credential |
+| `/mistral-vibe status` | The active roster source and count, including withheld ids | A stored credential |
 | `/mistral-vibe doctor` | Live budget and model probes, status codes only | A signed-in credential |
 
 `bun test` discovers the proxy files, so a proxy edit fails at the root. The
@@ -155,30 +158,38 @@ to credentials, base URL, or shaping.
 
 Take the id, context window, and vision flag from the live seat catalogue; the
 ladder from the vendor model card; the price from the vendor page. Add the
-`CATALOG` entry in `extensions/lib/provider.ts` with `maxOutput` where
-published, and mirror it in `proxy/catalog.mjs`, which has no discovery. The
-parity test in `tests/unit.test.ts` fails until both tables agree.
+`REVIEWED_CATALOG` entry in `extensions/lib/catalog.ts` with `maxOutput` where
+published, and mirror it in `proxy/catalog.mjs`. The parity test in
+`tests/unit.test.ts` fails until both reviewed tables agree. Membership needs no
+edit: the id already appears from discovery, and the reviewed row adds price,
+name, and output policy.
 
 Cover registration, ladder, clamp, and price in `tests/unit.test.ts`, and the
-mirror in the proxy suite. `PLAN_MODEL_COUNT` reads the catalogue length, so no
-literal count is edited. Add the row to [models.md](models.md) and the ledger row
-to [evidence.md](evidence.md).
+mirror in the proxy suite. `REVIEWED_MODEL_COUNT` tracks the enrichment table for
+tests; report active roster membership from the host's model list, never as a
+literal. Add the row to [models.md](models.md) and the ledger row to
+[evidence.md](evidence.md).
 
 ### Changing a price
 
-Three edits: the extension `CATALOG`, `proxy/catalog.mjs`, and
+Three edits: the extension `REVIEWED_CATALOG`, `proxy/catalog.mjs`, and
 [models.md](models.md). Then amend the ledger row with its read date. Every
-record carries four rates and `cacheWrite` is zero for every catalogue id. A
-paid id must not end up with four zero rates, or OMP labels it free.
+record carries four rates and `cacheWrite` is zero for every reviewed id. A
+reviewed paid id must not end up with four zero rates, or OMP labels it free.
+An unreviewed live id carries no rates at all and is labelled `unknown` by a
+patched host.
 
 ### Changing a reasoning ladder
 
-Edit the extension's `reasoning` array and the proxy's mirror. `thinkingFor()`
-clamps other levels through `LEVEL_ORDER`; `thinking.efforts` omits `none`,
-which OMP sends as `off`, and the clamp maps it to `none` only where the model
-accepts it. A documented ladder is the source; an undocumented one stays open
-until a live call accepts every level. Extend the clamp tests and
-[models.md](models.md).
+Edit the extension's `reasoning` array and the proxy's mirror. Live requests
+clamp through the active row's ladder (`effortForLadder()`); `thinkingFor()` is
+the reviewed fallback. `thinking.efforts` omits `none`, which OMP sends as
+`off`, and the clamp maps it to `none` only where the model accepts it. A
+documented ladder is the source; an undocumented one stays open until a live
+call accepts every level. Extend the clamp tests and
+[models.md](models.md). A vendor-declared live ladder reaches the picker without
+a table edit when the host preserves it; a reviewed row still wins for a
+reviewed id.
 
 ### Verifying a catalogue change and the host patch
 

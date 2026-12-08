@@ -270,11 +270,10 @@ cd proxy && node --test test/
 omp plugin doctor
 ```
 
-Last reported state: the implementation worker reports `bun test` and the proxy
-suite passing, and `omp plugin doctor` reports zero errors in the test profile —
-compare the error count, not the total, which includes every installed plugin. A
-joined rerun after the catalogue changes is still pending; counts and their class
-are in [docs/evidence.md](docs/evidence.md).
+Last verified state: `bun test` (288 tests) and the proxy suite (162 tests) pass,
+and `omp plugin doctor` reports zero errors in the test profile — compare the
+error count, not the total, which includes every installed plugin. The built-host
+catalogue acceptance and dates are in [docs/evidence.md](docs/evidence.md).
 
 ```text
 extensions/          provider registration, commands, request shaping, auth

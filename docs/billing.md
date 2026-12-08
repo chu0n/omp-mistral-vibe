@@ -241,7 +241,8 @@ credential slot, so models, quota, and tenant state stay on one provider.
 
 All three pass the same risk gate before any browser or network action: a prompt
 that names the Mistral terms and the account risk, then a separate prompt for the
-method. Only a typed `yes` accepts the risk. The host's own risk label is catalogue-only and cannot be set by an
+method. Only a typed `yes` accepts the risk. The host's own risk label comes from
+its built-in provider catalogue and cannot be set by an
 extension, so the extension sends the prompt itself.
 
 ### The API-key credential
