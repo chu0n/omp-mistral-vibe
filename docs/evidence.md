@@ -488,7 +488,19 @@ in R7 and R9. No registry dist-tag state is recorded here: a moving tag is not
 proof of what a local checkout contains. The release entries themselves are in
 [CHANGELOG.md](../CHANGELOG.md).
 
-## R16 Open questions
+## R16 Lean-up hardening, 2026-12-09
+
+| Change | Result | Method |
+|---|---|---|
+| Native login, tenant, control-plane bounds, dead host-cache hook | 322 Bun pass, 0 fail, 827 assertions | `bun test`; focused native/auth run |
+| Proxy rotation, workspace pins, request-local roster, seat guard, bounds | 173 Node pass, 0 fail | `node --test proxy/test/...`; `npm run test:proxy` |
+| Package and docs | 15 files, 137,528 bytes; 21 to 12 docs, 9,781 to 4,489 lines; 0 missing links, 0 broken anchors | `npm run check:pack`; Python relative-link and anchor check |
+
+These are offline and local checks. No paid prompt, live billing, real
+credential exchange, hosted CI matrix, or fresh TUI capture was run for this
+round. Stock-host catalogue limits and vendor policy remain as recorded above.
+
+## R17 Open questions
 
 | Question | Why it matters | What would settle it |
 |---|---|---|

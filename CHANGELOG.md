@@ -6,6 +6,22 @@ All notable changes are documented here. The format follows
 results behind these entries live in [docs/evidence.md](docs/evidence.md); suite
 counts and acceptance matrices are not repeated here.
 
+## [Unreleased]
+
+### Changed
+
+- Consolidated the reader-facing documentation to one page per task and one
+  evidence ledger. — [`5cf2fca`](https://github.com/chu0n/omp-mistral-vibe/commit/5cf2fca8ac11e921df9e70c3a0f3c81819d10dc4)
+
+### Fixed
+
+- Native login honors `Retry-After` seconds and dates, request and usage tenant
+  binding prefers the standard workspace IDs, control-plane JSON is bounded, and
+  the unused host-cache hook is gone. — [`eeea985`](https://github.com/chu0n/omp-mistral-vibe/commit/eeea9855fb3c9ded04a426e4ebb00e916f07f2a8)
+- Proxy refresh no longer replays a rotating grant, workspace pins fail closed,
+  roster lookup stays request-local, seat allowance is checked before storage,
+  and control-plane JSON is bounded. — [`5ef815f`](https://github.com/chu0n/omp-mistral-vibe/commit/5ef815f419b707b4f06db93b3dd16afb050b01fb)
+
 ## [0.2.3] - 2026-12-08
 
 Commit: [`a034c0c`](https://github.com/chu0n/omp-mistral-vibe/commit/a034c0c5c1ea0889aaabca96fc76fcb3a7516cf6)
@@ -151,7 +167,7 @@ provider hooks.
   listing can show the previous credential's roster until a refresh.
 - Real in-flight account switching, multi-process rotation, and an
   interactive-keyring race remain untested and are listed in
-  [docs/evidence.md](docs/evidence.md#r16-open-questions).
+  [docs/evidence.md](docs/evidence.md#r17-open-questions).
 
 ### Upgrade
 
