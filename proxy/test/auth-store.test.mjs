@@ -605,6 +605,30 @@ test('quota failures keep rejected, unavailable and missing-seat apart', async (
   );
 });
 
+test('a stored credential without an expiry asks for login instead of burning the grant', async (t) => {
+  const dir = tempDir(t);
+  writeJsonAtomic(credentialPath(dir), {
+    kind: 'oidc',
+    idToken: idToken({ sub: 'user-1', exp: 9_999 }),
+    refreshToken: 'refresh-old',
+    refreshGeneration: 1,
+    subject: 'user-1',
+  });
+  let tokenCalls = 0;
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith('/token')) tokenCalls += 1;
+    throw new Error(`unexpected request to ${String(url)}`);
+  };
+  const manager = new CredentialManager({
+    config: managerConfig(dir),
+    fetchImpl,
+    logger: nullLogger(),
+    now: () => 1_000,
+  });
+  await assert.rejects(() => manager.ensure(), (error) => error.code === 'credential_invalid');
+  assert.equal(tokenCalls, 0);
+});
+
 test('concurrent requests refresh once and persist the rotation', async (t) => {
   const dir = tempDir(t);
   const expired = {

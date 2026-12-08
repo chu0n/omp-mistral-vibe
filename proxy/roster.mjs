@@ -134,12 +134,17 @@ export function parseCatalogue(payload) {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null;
   if (!Array.isArray(payload.models)) return null;
   const entries = [];
+  let malformed = 0;
   for (const raw of payload.models) {
     const result = classifyVendorEntry(raw);
-    // Vibe's schema skips one bad entry; only a top-level shape failure is a
-    // failed catalogue. A valid but unrunnable row is merely ineligible.
+    // Vibe's schema skips one bad entry; a valid but unrunnable row is merely
+    // ineligible and still a real answer.
     if (result.kind === 'entry') entries.push(result.entry);
+    else if (result.kind === 'malformed') malformed += 1;
   }
+  // Every row unreadable is schema drift, not "no models": fail the fetch so
+  // the cached or reviewed roster stands in instead of caching an empty one.
+  if (payload.models.length > 0 && entries.length === 0 && malformed === payload.models.length) return null;
   return entries;
 }
 

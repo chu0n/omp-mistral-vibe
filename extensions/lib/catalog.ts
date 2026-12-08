@@ -428,6 +428,8 @@ export function reviewedCatalogue(extraBody: Record<string, unknown> = {}): Cata
 interface StoredRoster {
   at: number;
   entries: LiveCatalogueEntry[];
+  /** When the attempt that wrote this file started; orders attempts across processes. */
+  startedAt?: number;
   /** An auth rejection is a tombstone, never membership. */
   rejected?: boolean;
   /** The vendor answered with no ids; distinct from a legacy empty file. */
@@ -473,16 +475,32 @@ function readRoster(path: string): StoredRoster | undefined {
   }
 }
 
+type RosterWrite = "written" | "stale" | "failed";
+
+/** The attempt stamp already on disk, or 0 for a file written before stamps. */
+function storedStamp(path: string): number {
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<StoredRoster>;
+    return typeof parsed.startedAt === "number" && Number.isFinite(parsed.startedAt) ? parsed.startedAt : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function writeRoster(
   path: string,
   entries: readonly LiveCatalogueEntry[],
-  flags: { rejected?: boolean; empty?: boolean } = {},
-): boolean {
+  flags: { rejected?: boolean; empty?: boolean; startedAt: number },
+): RosterWrite {
   try {
+    // Another process shares this scope. An attempt that started earlier must
+    // not replace the file a later attempt owns, even if it lands last.
+    if (storedStamp(path) > flags.startedAt) return "stale";
     mkdirSync(dirname(path), { recursive: true });
     const stored: StoredRoster = {
       at: Date.now(),
       entries: entries.slice(0, MAX_ROSTER_ENTRIES),
+      startedAt: flags.startedAt,
       ...(flags.rejected ? { rejected: true } : {}),
       ...(flags.empty ? { empty: true } : {}),
     };
@@ -490,10 +508,10 @@ function writeRoster(
     const temp = `${path}.${process.pid}.tmp`;
     writeFileSync(temp, JSON.stringify(stored), { mode: 0o600 });
     renameSync(temp, path);
-    return true;
+    return "written";
   } catch {
     // A live roster is valid even when the convenience cache is unwritable.
-    return false;
+    return "failed";
   }
 }
 
@@ -501,15 +519,22 @@ function writeRoster(
  * Only a newer attempt may replace a roster another attempt already wrote for
  * this scope; a slow older reply must not resurrect ids the newer one retired.
  */
-function publishRoster(path: string, order: number, entries: readonly LiveCatalogueEntry[]): void {
+function publishRoster(
+  path: string,
+  order: number,
+  entries: readonly LiveCatalogueEntry[],
+  startedAt: number,
+): void {
   if (order <= (rosterWrites.get(path) ?? 0)) return;
   rosterWrites.set(path, order);
-  if (writeRoster(path, entries, { empty: entries.length === 0 })) retiredRosters.delete(path);
-  else retiredRosters.add(path);
+  const result = writeRoster(path, entries, { empty: entries.length === 0, startedAt });
+  if (result === "written") retiredRosters.delete(path);
+  else if (result === "failed") retiredRosters.add(path);
+  // "stale": a later attempt in another process owns the file; leave it alone.
 }
 
 /** A rejected credential must not keep showing models on a later failure. */
-function retireRoster(path: string, order: number): void {
+function retireRoster(path: string, order: number, startedAt: number): void {
   const written = rosterWrites.get(path) ?? 0;
   // A newer attempt's success is fresher evidence than this rejection.
   if (order < written) return;
@@ -517,8 +542,10 @@ function retireRoster(path: string, order: number): void {
   // resurrect the rejected account's ids. If the cache is unwritable, keep the
   // retirement in memory so this process still refuses the stale roster.
   rosterWrites.set(path, Math.max(written, order));
-  retiredRosters.add(path);
-  if (writeRoster(path, [], { rejected: true })) retiredRosters.delete(path);
+  const result = writeRoster(path, [], { rejected: true, startedAt });
+  if (result === "written") retiredRosters.delete(path);
+  else if (result === "failed") retiredRosters.add(path);
+  // "stale": this rejection started before a later attempt; that file wins.
 }
 
 /**
@@ -636,6 +663,8 @@ export async function fetchLiveCatalogue(
   if (tenant) Object.assign(headers, planHeaders(tenant));
   const rosterOrder = (rosterAttempts.get(cachePath) ?? 0) + 1;
   rosterAttempts.set(cachePath, rosterOrder);
+  // Attempt start, not write time: the file must know which evidence is newer.
+  const startedAt = Date.now();
 
   let response: Response;
   try {
@@ -650,7 +679,7 @@ export async function fetchLiveCatalogue(
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel().catch(() => {});
     signal?.throwIfAborted();
-    retireRoster(cachePath, rosterOrder);
+    retireRoster(cachePath, rosterOrder, startedAt);
     const empty: CatalogueSnapshot = { models: [], ids: [] };
     setStatus(generation, "auth-rejected", empty, `HTTP ${response.status}`);
     return [];
@@ -686,7 +715,7 @@ export async function fetchLiveCatalogue(
 
   const snapshot = catalogueFromLive(entries, extraBody);
   signal?.throwIfAborted();
-  publishRoster(cachePath, rosterOrder, entries);
+  publishRoster(cachePath, rosterOrder, entries, startedAt);
   signal?.throwIfAborted();
   setStatus(generation, snapshot.models.length > 0 ? "live" : "empty", snapshot, undefined, Date.now());
   return snapshot.models;

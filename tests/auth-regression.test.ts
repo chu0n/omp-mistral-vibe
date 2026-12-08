@@ -159,6 +159,17 @@ test("refresh pages workspace discovery and honors a pinned workspace", async ()
   expect(offsets).toEqual([0, 100]);
 });
 
+test("refresh without exp or expires_in keeps a one-hour lifetime", async () => {
+  const send = transport();
+  const before = Date.now();
+  const next = await refreshPlan({ access: "synthetic-no-exp", refresh: "synthetic-refresh", expires: 1 }, undefined, send);
+  const hours = (next.expires - before) / 3_600_000;
+  // The default token response carries no exp claim and no expires_in; a zero
+  // default would make every later call refresh again and spend the grant.
+  expect(hours).toBeGreaterThan(0.99);
+  expect(hours).toBeLessThan(1.01);
+});
+
 test("refresh refuses an inaccessible pinned workspace instead of billing another", async () => {
   process.env.VIBE_CLI_OIDC_WORKSPACE_ID = "ws-missing";
   const send = transport((url) => url.includes("/users/me/workspaces")

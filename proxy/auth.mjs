@@ -602,6 +602,12 @@ export class CredentialManager {
     if (record.kind === 'api_key') {
       return { kind: 'key', bearer: record.apiKey, tenant: undefined };
     }
+    if (!Number.isFinite(record.expiresAt)) {
+      // Refreshing a record with no expiry would spend the single-use grant on
+      // every request; make the damaged store a clear re-login instead.
+      this.#needsLogin = true;
+      throw new AuthError('credential_invalid', 'The stored credential has no expiry. Run `mistral-vibe-proxy login` again.', { status: 401 });
+    }
     if (record.expiresAt - this.#now() > REFRESH_SKEW_MS) {
       const tenant = record.tenant ?? (await this.#discoverTenant(record));
       return { kind: 'oidc', bearer: record.idToken, tenant };

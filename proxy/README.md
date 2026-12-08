@@ -234,8 +234,9 @@ export ANTHROPIC_API_KEY=<client token>
 ```
 
 Client tools, tool results, images, thinking levels, and streaming are translated.
-Server tools and documents are not implemented; `stop_sequences`, `top_p`, and
-Anthropic `metadata` are dropped.
+Server tools and documents are not implemented; `stop_sequences`, `top_k`, and
+`top_p` are rejected with `unsupported_parameter` instead of being dropped
+silently, and Anthropic `metadata` is dropped.
 
 `GET /v1/models` returns the OpenAI list by default and the Anthropic `ModelInfo`
 list when the request carries `anthropic-version`; the same header selects the
@@ -412,9 +413,10 @@ repository root has [`.env.example`](../.env.example) with placeholders; copy it
 - Responses state is not stored. `previous_response_id`, `conversation`,
   `background`, `item_reference`, file inputs, built-in tools, and structured
   `text.format` are rejected.
-- Anthropic server tools and documents are rejected; `stop_sequences`, `top_p`,
-  and Anthropic `metadata` are dropped. A Responses `top_p` is dropped and returned
-  as `null`. Images inside a tool result are flattened to text.
+- Anthropic server tools and documents are rejected; `stop_sequences`, `top_k`,
+  and `top_p` are rejected too, and Anthropic `metadata` is dropped. A Responses
+  `top_p` is dropped and returned as `null`. Images inside a tool result are
+  flattened to text.
 - `count_tokens` is a character-based estimate with a conservative divisor. It is
   not an exact Mistral tokenizer and has no billing effect.
 - Message objects keep `role`, `content`, `tool_calls`, and `tool_call_id`.

@@ -184,8 +184,14 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
       return { status: "completed", subject: tokens.subject, tokens };
     }
     return { status: "timeout", detail: "device approval did not finish in time" };
-  } catch {
-    return { status: "failed", detail: options.signal?.aborted ? "sign-in cancelled" : "device sign-in failed" };
+  } catch (error) {
+    // Tell the user which step died; an aborted flow is not a failure of ours.
+    const detail = options.signal?.aborted
+      ? "sign-in cancelled"
+      : error instanceof Error && error.message !== ""
+        ? error.message
+        : "device sign-in failed";
+    return { status: "failed", detail };
   }
 }
 

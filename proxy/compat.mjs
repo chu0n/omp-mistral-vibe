@@ -478,6 +478,24 @@ export function anthropicToChat(request) {
   if (typeof request.temperature === 'number') payload.temperature = request.temperature;
   if (Array.isArray(request.tools)) payload.tools = anthropicToolsToChat(request.tools);
   if (request.tool_choice !== undefined) anthropicToolChoice(request.tool_choice, payload);
+  if (request.stop_sequences !== undefined && request.stop_sequences !== null) {
+    throw new CompatError('stop_sequences is not supported by this proxy.', {
+      code: 'unsupported_parameter',
+      param: 'stop_sequences',
+    });
+  }
+  if (request.top_k !== undefined && request.top_k !== null) {
+    throw new CompatError('top_k is not supported by this proxy.', {
+      code: 'unsupported_parameter',
+      param: 'top_k',
+    });
+  }
+  if (request.top_p !== undefined && request.top_p !== null) {
+    throw new CompatError('top_p is not supported by this proxy.', {
+      code: 'unsupported_parameter',
+      param: 'top_p',
+    });
+  }
   const effort = anthropicEffort(request);
   if (effort !== undefined) payload.reasoning_effort = effort;
   return payload;

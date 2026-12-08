@@ -51,9 +51,10 @@ test('the proxy catalogue parser separates failure from an empty roster', () => 
   assert.equal(entries[1].contextWindow, 200_000);
   assert.equal(entries[1].reasoning, undefined);
 
-  assert.deepEqual(parseCatalogue({ models: [null] }), []);
-  assert.deepEqual(parseCatalogue({ models: [{ id: 'bad id', label: 'Bad' }] }), []);
-  assert.deepEqual(parseCatalogue({ models: [live({ max_context_length: 'huge' })] }), []);
+  // Every row unreadable is schema drift, not a vendor saying "no models".
+  assert.equal(parseCatalogue({ models: [null] }), null);
+  assert.equal(parseCatalogue({ models: [{ id: 'bad id', label: 'Bad' }] }), null);
+  assert.equal(parseCatalogue({ models: [live({ max_context_length: 'huge' })] }), null);
   assert.deepEqual(
     parseCatalogue({ models: [null, live({ id: 'kept', label: 'Kept' })] }).map((entry) => entry.id),
     ['kept'],
@@ -510,7 +511,7 @@ test('a legitimately empty stored roster stays empty', async (t) => {
   assert.equal(failing.status().outcome, 'fallback-live');
 });
 
-test('a malformed live row is skipped and the roster can be empty', async (t) => {
+test('a catalogue whose rows are all unreadable falls back and caches nothing', async (t) => {
   const dir = workspace(t);
   const roster = createRoster({
     upstream: 'https://api.example/v1',
@@ -519,8 +520,11 @@ test('a malformed live row is skipped and the roster can be empty', async (t) =>
     fetchImpl: async () => json({ models: [null] }),
   });
   await roster.ensureFresh();
-  assert.deepEqual(roster.list(), []);
-  assert.equal(roster.status().outcome, 'empty');
+  // Schema drift is a failed fetch, not a vendor saying "no models".
+  assert.deepEqual(roster.list().map((model) => model.id), reviewedModels().map((model) => model.id));
+  assert.equal(roster.status().outcome, 'reviewed');
+  assert.equal(roster.status().detail, 'not a catalogue');
+  assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith('model-catalog.')), []);
 });
 
 test('a valid roster with only unrunnable rows is a successful empty roster', async (t) => {

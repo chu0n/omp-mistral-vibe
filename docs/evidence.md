@@ -71,6 +71,7 @@ result describes one account on one day.
 | H6 | A successful empty roster is marked; an unmarked empty file from an older version is not membership | [R22](#r22-empty-roster-and-ladder-hardening-2026-12-09) | Verified in code |
 | H7 | An all-malformed catalogue is a failed fetch, and a projected row carries no planning state from its template | [R23](#r23-schema-drift-and-row-hygiene-2026-12-09) | Verified in code |
 | H8 | OMP caps runtime discovery at 15 s but forwards no signal; the plugin finishes inside that budget, and a bad bearer is refused with a real `401` | [R24](#r24-host-discovery-budget-2026-12-09) | Verified in code, Measured |
+| H9 | Roster writes are ordered by attempt start across processes; a proxy catalogue with every row unreadable is a failed fetch; unsupported Anthropic parameters are rejected rather than dropped | [R25](#r25-whole-code-review-fixes-2026-12-09) | Verified in code |
 
 ## R1 Billing attribution
 
@@ -690,6 +691,34 @@ luck.
 What remains outside the extension: OMP's wrapper still cannot abort a fetch that
 ignores its signal, and the vendor's attribution stays a measured behaviour. The
 non-Vibe *valid* key case still needs a real second credential and was not run.
+
+## R25 Whole-code review fixes, 2026-12-09
+
+An independent whole-codebase review (free seat, different model from the author)
+found no blockers or majors and seven minor items. Six were defects, one a test
+gap; all were fixed and pinned.
+
+| Finding | Consequence | Fix and proof |
+|---|---|---|
+| The proxy parsed a catalogue whose every row was unreadable as a successful empty roster and cached it | Clients saw zero models for the cache TTL | `parseCatalogue` returns `null` for an all-malformed payload, so `fallback()` serves the cached or reviewed rows. Test: reviewed ids, outcome `reviewed`, detail `not a catalogue`, no cache file written |
+| Roster ordering was per-process, so an in-flight success could overwrite another process's tombstone | A revoked credential's ids could reappear until the next fetch | The stored roster carries `startedAt` (attempt start, not write time); `writeRoster` refuses a file stamped later. Tests: a late success with an older stamp leaves the file untouched |
+| Anthropic `stop_sequences`, `top_k`, and `top_p` were dropped during conversion, before the dropped-field log | A client relying on them got different output with no error | Rejected with `unsupported_parameter`, like the other unsupported fields; null/absent stay accepted. Tests cover the rejections |
+| Device login collapsed every failure into `device sign-in failed` | The user could not tell which step died | The caught message becomes the detail; an aborted flow still reads `sign-in cancelled`. Test with a failing discovery |
+| Proxy credential record without a finite `expiresAt` refreshed on every request | One single-use grant per request | `ensure()` raises `credential_invalid` and asks for login. Test: no token call |
+| Refresh with no `exp` claim and no `expires_in` stored an expiry of "now" | Every later call refreshed again and burned the grant chain | The default is 3600 s, matching the device path. Test: default token response gives a one-hour lifetime |
+| No proxy test covered the all-malformed path | The divergence from the extension was untested | Covered by the parser and roster tests above |
+
+| Check | Result | Method |
+|---|---|---|
+| Bun suite | 349 pass, 0 fail, 960 assertions | `bun test` |
+| Per-file isolation | 31, 4, 11, 24, 104 pass; 0 fail each | `bun test tests/<file>.test.ts` |
+| Proxy | 175 pass, 0 fail | `npm run test:proxy` |
+| Package | PASS, 16 files, 172 076 bytes | `npm run check:pack` |
+
+Remaining accepted limits are unchanged: the host forwards no discovery abort
+signal (the plugin finishes at 12 s), vendor attribution is measured, a valid
+non-Vibe key has not been tried, and the proxy's official-SDK coverage would need
+a dependency this project does not take.
 
 ## Provenance and prior art
 

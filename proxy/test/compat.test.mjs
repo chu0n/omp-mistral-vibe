@@ -419,6 +419,15 @@ test('Anthropic rejects a non-positive max_tokens instead of using the 32k defau
   );
 });
 
+test('Anthropic rejects stop_sequences and top_k instead of dropping them silently', () => {
+  const base = { model: 'mistral-large-4-0', max_tokens: 32, messages: [{ role: 'user', content: 'hi' }] };
+  assert.throws(() => anthropicToChat({ ...base, stop_sequences: ['END'] }), /stop_sequences is not supported/);
+  assert.throws(() => anthropicToChat({ ...base, top_k: 5 }), /top_k is not supported/);
+  assert.throws(() => anthropicToChat({ ...base, top_p: 0.5 }), /top_p is not supported/);
+  // Absent and null stay accepted: clients send null for "unset".
+  assert.doesNotThrow(() => anthropicToChat({ ...base, stop_sequences: null, top_k: null, top_p: null }));
+});
+
 // Keep the parser helper used above honest about named SSE frames.
 test('named SSE frames carry both event and data lines', async () => {
   const { formatNamedSse } = await import('../compat.mjs');

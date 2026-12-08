@@ -2545,6 +2545,37 @@ test("a projected row does not inherit the template's planning state", async () 
   }
 });
 
+test("an attempt that started before another process's roster cannot replace it", async () => {
+  const realNow = Date.now;
+  const base = realNow();
+  try {
+    // Another process, with a later start, owns the file.
+    Date.now = () => base + 60_000;
+    await fetchLiveCatalogue("key-cross-process", {}, catalogueResponse({ models: [liveEntry({ id: "kept", label: "Kept" })] }));
+    const file = readdirSync(cacheDir).find(
+      (name) => name.startsWith("catalog.json.") && readFileSync(join(cacheDir, name), "utf8").includes('"kept"'),
+    )!;
+    resetCatalogueState();
+
+    // This process started earlier: its late success must not overwrite.
+    Date.now = () => base;
+    await fetchLiveCatalogue("key-cross-process", {}, catalogueResponse({ models: [liveEntry({ id: "late", label: "Late" })] }));
+    const stored = JSON.parse(readFileSync(join(cacheDir, file), "utf8"));
+    expect(stored.entries.map((entry: { id: string }) => entry.id)).toEqual(["kept"]);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("device login reports which step failed", async () => {
+  const send = (async () => {
+    throw new Error("synthetic discovery down");
+  }) as unknown as typeof fetch;
+  const result = await startDeviceLogin({ fetch: send });
+  expect(result.status).toBe("failed");
+  expect(result.detail).toBe("synthetic discovery down");
+});
+
 test("the declared ladder keeps OMP's vocabulary in ascending order", () => {
   const payload = {
     models: [

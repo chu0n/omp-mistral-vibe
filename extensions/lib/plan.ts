@@ -567,7 +567,7 @@ export async function refreshPlan(
   }
   const expires = millis(
     expiryOf(payload.id_token) ??
-      Math.floor(Date.now() / 1_000) + Number(payload.expires_in ?? 0),
+      Math.floor(Date.now() / 1_000) + (Number.isFinite(Number(payload.expires_in)) ? Number(payload.expires_in) : 3_600),
   );
   signal?.throwIfAborted();
   writeTenant(tenant, payload.id_token);

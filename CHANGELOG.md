@@ -31,6 +31,13 @@ counts and acceptance matrices are not repeated here.
   request is cancelled instead of outliving the host's timer.
 - Before a credential exists the single bootstrap row is labelled
   `Mistral Vibe (sign in)` instead of pretending to be a model.
+- A roster write is ordered by attempt start, so a late reply from one process
+  cannot overwrite another process's newer roster or rejection.
+- The proxy treats a catalogue whose every row is unreadable as a failed fetch
+  instead of caching an empty roster, rejects Anthropic `stop_sequences`,
+  `top_k`, and `top_p` with `unsupported_parameter` instead of dropping them,
+  asks for a new login when a stored credential has no expiry, keeps a one-hour
+  lifetime when a refresh omits `exp`, and surfaces the failing device-login step.
 
 ## [0.3.1] - 2026-12-09
 
