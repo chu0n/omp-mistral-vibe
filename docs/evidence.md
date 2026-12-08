@@ -510,7 +510,7 @@ recorded above.
 | Unreviewed null limits | Modifier returns null planning caps/context; unit projection with a synthetic unreviewed row | `bun test` |
 | Existing API-key credential | Modifier is skipped, so the free row remains unknown until an OAuth-shaped re-login | Host source and the stored credential type |
 | Live opt-in with bootstrap | `MISTRAL_VIBE_LIVE_MODELS=1` plus loopback failure returned the six reviewed rows; free row `free`; sentinel absent | Isolated profile; `MISTRAL_VIBE_BASE=http://127.0.0.1:1/v1` |
-| Offline suite after the projection | 324 Bun pass, 838 assertions; 173 proxy pass | `bun test`; `npm run test:proxy` |
+| Offline suite after the projection | 324 Bun pass, 840 assertions; 173 proxy pass | `bun test`; `npm run test:proxy` |
 
 The isolated test profile imported a synthetic OAuth credential through the
 supported `omp auth import` path; no real token, network call, or inference was
