@@ -19,9 +19,7 @@ import { release } from "node:os";
 import {
   PLAN_BASE_URL,
   PLAN_PROVIDER_ID,
-  cachedTenantForAccess,
   loginPlan,
-  profileCacheScope,
   planBaseUrl,
   rememberCredentialTenant,
   refreshPlan,
@@ -69,10 +67,6 @@ interface PlanProviderConfig {
   headers: Record<string, string>;
   models: PlanModelConfig[];
   oauth: PlanOAuthConfig;
-  /** Host namespaces its model cache by provider + base URL + this scope. */
-  dynamicModelsCacheScope?:
-    | string
-    | ((apiKey: string | undefined) => string | undefined | Promise<string | undefined>);
   fetchDynamicModels?: (
     apiKey: string | undefined,
     context?: CatalogueDiscoveryContext,
@@ -156,8 +150,6 @@ export function createPlanProvider(nativeStream?: Parameters<typeof createPlanSt
     models: [],
     fetchDynamicModels: (apiKey, context) =>
       fetchLiveCatalogue(apiKey, vibeMetadata(), fetch, context?.signal),
-    // Pure identity callback; the host uses it for every cache read.
-    dynamicModelsCacheScope: (apiKey) => catalogueCacheScope(apiKey),
     oauth: {
       name: "Mistral Vibe",
       // Support both host callback signatures without changing the login entry.
@@ -166,38 +158,20 @@ export function createPlanProvider(nativeStream?: Parameters<typeof createPlanSt
         return identifyCredential(credentials);
       },
       refreshToken: async (credentials, signal) => identifyCredential(await refreshPlan(credentials, signal)) as PlanCredentials,
-      // Both plans authenticate with the `access` value: an OIDC id token or a
-      // Vibe API key. The API key stays inside OMP's OAuth credential store.
       // Record only this selected access token's tenant; never ambient state.
-      // Host-normalized OAuth rows may carry only the standard org/project ids.
+      // Standard org/project ids win over the custom shadow, so a host-updated
+      // workspace cannot disagree with the stream's request headers.
       getApiKey: (credentials) => {
         const tenant = credentials.mode === "api_key"
           ? undefined
-          : credentials.tenant ?? (
-              typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
-                ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
-                : undefined
-            );
+          : typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
+            ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
+            : credentials.tenant;
         rememberCredentialTenant(credentials.access, tenant);
         return credentials.access;
       },
     },
   };
-}
-
-/** Stable discovery-cache identity; the host hashes it again and never logs it. */
-export function catalogueCacheScope(apiKey: string | undefined): string | undefined {
-  if (typeof apiKey !== "string" || apiKey === "") return undefined;
-  const tenant = cachedTenantForAccess(apiKey);
-  return createHash("sha256")
-    .update(JSON.stringify([
-      profileCacheScope(),
-      planBaseUrl(),
-      apiKey,
-      tenant?.organizationId,
-      tenant?.workspaceId,
-    ]))
-    .digest("hex");
 }
 
 /** Standard host identity exists only for the OAuth device credential. */

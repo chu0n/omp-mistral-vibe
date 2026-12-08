@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { browserSignIn, resolveConsoleOrigin } from "./browser-signin.js";
 import { expiryOf, oidcEndpoints, oidcSettings, startDeviceLogin } from "./device-auth.js";
-import { boundedSignal } from "./http.js";
+import { boundedSignal, readBoundedJson } from "./http.js";
 
 export const PLAN_PROVIDER_ID = "mistral-vibe";
 export const PLAN_BASE_URL = "https://api.mistral.ai/v1";
@@ -160,11 +160,6 @@ function profileDir(): string {
 
 function scope(): string {
   return JSON.stringify([profileDir(), planBaseUrl()]);
-}
-
-/** A secret-free profile identity for host-side cache namespacing. */
-export function profileCacheScope(): string {
-  return createHash("sha256").update(profileDir()).digest("hex");
 }
 
 /** Only digests reach disk; neither credentials nor unbound legacy records are stored. */
@@ -551,7 +546,7 @@ export async function refreshPlan(
     }).toString(),
     signal,
   );
-  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  const payload = (await readBoundedJson(response).catch(() => ({}))) as Record<string, unknown>;
   signal?.throwIfAborted();
   if ((response.ok || response.status === 400 || response.status === 401) && payload?.error === "invalid_grant") {
     throw new OAuthInvalidGrantError();
@@ -601,7 +596,7 @@ export async function refreshQuota(
     ]);
     signal?.throwIfAborted();
     if (!response.ok) return undefined;
-    const budget = (await response.json()) as {
+    const budget = (await readBoundedJson(response)) as {
       vibe_budget?: Record<string, unknown>;
       api_budget?: Record<string, unknown>;
     };
@@ -658,7 +653,7 @@ async function planNameOf(
       signal: boundedSignal(signal),
     });
     if (!response.ok) return undefined;
-    const body = (await response.json()) as { plan_name?: unknown };
+    const body = (await readBoundedJson(response)) as { plan_name?: unknown };
     return typeof body.plan_name === "string" && body.plan_name.trim() !== ""
       ? body.plan_name.trim()
       : undefined;
@@ -706,7 +701,7 @@ async function discoverTenant(idToken: string, doFetch: typeof fetch, signal?: A
     if (!response.ok) {
       throw new Error(`Vibe workspace discovery failed (HTTP ${response.status})`);
     }
-    const payload = (await response.json()) as { workspaces?: Array<Record<string, unknown>> };
+    const payload = (await readBoundedJson(response)) as { workspaces?: Array<Record<string, unknown>> };
     signal?.throwIfAborted();
     const workspaces = Array.isArray(payload.workspaces) ? payload.workspaces : [];
     first ??= workspaces.find((w) => typeof w.id === "string" && typeof w.organization_id === "string");

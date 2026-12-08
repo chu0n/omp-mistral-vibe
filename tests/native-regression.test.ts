@@ -109,6 +109,46 @@ test("native wrapper delegates once, composes onPayload, and keeps each selected
   expect(tenantForAccess("plain-key")).toBeUndefined();
 });
 
+test("conflicting tenant fields bind native requests and usage to the standard workspace", async () => {
+  const provider = createPlanProvider();
+  const access = "oauth-conflict";
+  const stale = { organizationId: "old-org", workspaceId: "old-ws" };
+  provider.oauth.getApiKey?.({
+    access, refresh: "r", expires: 1, tenant: stale,
+    orgId: tenantA.organizationId, projectId: tenantA.workspaceId,
+  });
+  expect(tenantForAccess(access)).toEqual(tenantA);
+
+  const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
+  const native: typeof streamOpenAICompletions = (...args) => {
+    captured.push(args);
+    return {} as AssistantMessageEventStream;
+  };
+  const model = {
+    ...reviewedCatalogue().models[0]!, provider: PLAN_PROVIDER_ID, api: "openai-completions",
+    baseUrl: "http://127.0.0.1/v1", headers: provider.headers,
+  } as Parameters<typeof native>[0];
+  createPlanStream(native)(model, { messages: [] }, { apiKey: access, sessionId: "conflict-session" });
+  expect(captured[0]![2]?.headers?.["x-external-organization-id"]).toBe(tenantA.organizationId);
+  expect(captured[0]![2]?.headers?.["x-external-workspace-id"]).toBe(tenantA.workspaceId);
+
+  const seen: Headers[] = [];
+  const report = await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID,
+    credential: {
+      type: "oauth", accessToken: access,
+      orgId: tenantA.organizationId, projectId: tenantA.workspaceId,
+    },
+  }, { fetch: usageFetch(false, seen) });
+  expect(report?.limits[0].scope).toMatchObject({
+    orgId: tenantA.organizationId, projectId: tenantA.workspaceId,
+  });
+  for (const header of seen) {
+    expect(header.get("x-external-organization-id")).toBe(tenantA.organizationId);
+    expect(header.get("x-external-workspace-id")).toBe(tenantA.workspaceId);
+  }
+});
+
 function usageFetch(payg: unknown, seen: Headers[]) {
   return (async (input: string | URL | Request, init?: RequestInit) => {
     seen.push(new Headers(init?.headers));

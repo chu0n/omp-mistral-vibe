@@ -9,7 +9,7 @@
  */
 
 import { setTimeout as delay } from "node:timers/promises";
-import { boundedSignal } from "./http.js";
+import { boundedSignal, readBoundedJson } from "./http.js";
 
 const DEFAULT_ISSUER = "https://auth.mistral.ai";
 const DEFAULT_CLIENT_ID = "829da7e7-628f-4795-829a-8cca609c76d4";
@@ -105,7 +105,7 @@ export async function oidcEndpoints(
     throw lastError instanceof Error ? lastError : new Error("OIDC discovery unreachable");
   }
   if (!response.ok) throw new Error(`OIDC discovery failed (HTTP ${response.status})`);
-  const payload = (await response.json()) as {
+  const payload = (await readBoundedJson(response)) as {
     device_authorization_endpoint?: unknown;
     token_endpoint?: unknown;
   };
@@ -202,7 +202,7 @@ async function postForm(
     body: new URLSearchParams(fields).toString(),
     signal: boundedSignal(signal),
   });
-  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  const payload = (await readBoundedJson(response).catch(() => ({}))) as Record<string, unknown>;
   signal?.throwIfAborted();
   return { response, payload };
 }

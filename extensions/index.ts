@@ -22,15 +22,6 @@ import { privacyMode } from "./lib/request.js";
 import { boundedSignal, httpTimeoutMs } from "./lib/http.js";
 import { withLogo } from "./lib/branding.js";
 
-/** OMP's session id, the identity the CLI would put in the metadata. */
-function sessionIdOf(ctx: { sessionManager?: { getSessionId?: () => string } }): string {
-  try {
-    return ctx.sessionManager?.getSessionId?.() ?? planSessionId();
-  } catch {
-    return planSessionId();
-  }
-}
-
 interface StatusUi {
   setStatus?: (key: string, text: string | undefined) => void;
   notify?: (message: string, type?: "info" | "warning" | "error") => void;

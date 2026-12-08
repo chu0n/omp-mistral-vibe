@@ -18,6 +18,17 @@ const tenant = { organizationId: "synthetic-org", workspaceId: "synthetic-worksp
 const budget = { vibe_budget: { usage_percentage: 12, initial_budget: 100 } };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
+/** Abort during the body read, the point the bounded control-plane reader reaches. */
+function abortingJson(controller: AbortController, body: unknown): Response {
+  return new Response(new ReadableStream({
+    start(stream) {
+      controller.abort(new Error("synthetic cancellation"));
+      stream.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+      stream.close();
+    },
+  }), { headers: { "content-type": "application/json" } });
+}
+
 beforeEach(() => {
   saved = envKeys.map((key) => process.env[key]);
   root = mkdtempSync(join(import.meta.dir, "auth-fixture-"));
@@ -71,12 +82,7 @@ for (const method of ["api_key", "browser", "device_code"] satisfies LoginMethod
           else sawSubscription = true;
         }
         if (!url.endsWith(`/billing/${finalResponse}`)) return undefined;
-        const response = json(finalResponse === "budget" ? budget : { plan_name: "synthetic-plan" });
-        response.json = async () => {
-          controller.abort(new Error("synthetic cancellation"));
-          return finalResponse === "budget" ? budget : { plan_name: "synthetic-plan" };
-        };
-        return response;
+        return abortingJson(controller, finalResponse === "budget" ? budget : { plan_name: "synthetic-plan" });
       });
       await expect(loginPlan({ signal: controller.signal, onAuth() {},
         onPrompt: async (prompt) => prompt.riskAcknowledgement ? "yes" : method === "api_key" ? "synthetic-key" : "",
@@ -258,11 +264,7 @@ test("refresh cancellation during budget validation never spends rotating token"
   const controller = new AbortController();
   let tokenCalls = 0;
   const send = transport((url) => {
-    if (url.endsWith("/billing/budget")) {
-      const response = json(budget);
-      response.json = async () => { controller.abort(new Error("synthetic cancellation")); return budget; };
-      return response;
-    }
+    if (url.endsWith("/billing/budget")) return abortingJson(controller, budget);
     if (url.endsWith("/token")) tokenCalls += 1;
     return undefined;
   });
@@ -275,9 +277,7 @@ test("browser exchange never returns a key after response-body cancellation", as
   const controller = new AbortController();
   await expect(browserSignIn({ signal: controller.signal, onAuth() {}, fetch: transport((url) => {
     if (!url.endsWith("/exchange")) return undefined;
-    const response = json({ api_key: "synthetic-key" });
-    response.json = async () => { controller.abort(new Error("synthetic cancellation")); return { api_key: "synthetic-key" }; };
-    return response;
+    return abortingJson(controller, { api_key: "synthetic-key" });
   }) })).rejects.toThrow("synthetic cancellation");
 });
 
@@ -296,12 +296,7 @@ test("refresh never returns rotated credentials after response-body cancellation
   const controller = new AbortController();
   const send = transport((url) => {
     if (!url.endsWith("/token")) return undefined;
-    const response = json({});
-    response.json = async () => {
-      controller.abort(new Error("synthetic cancellation"));
-      return { id_token: "synthetic-rotated-access", refresh_token: "synthetic-rotated-refresh" };
-    };
-    return response;
+    return abortingJson(controller, { id_token: "synthetic-rotated-access", refresh_token: "synthetic-rotated-refresh" });
   });
   await expect(refreshPlan({ access: "synthetic-access", refresh: "synthetic-refresh", expires: 1, tenant }, controller.signal, send)).rejects.toThrow("synthetic cancellation");
   expect(tenantForAccess("synthetic-rotated-access")).toBeUndefined();

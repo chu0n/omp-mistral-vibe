@@ -10,6 +10,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { readBoundedJson } from "./http.js";
 
 const DEFAULT_CONSOLE_ORIGIN = "https://console.mistral.ai";
 const API_PATH = "/api";
@@ -101,7 +102,7 @@ async function requestJson(
   }
   let payload: unknown;
   try {
-    payload = await response.json();
+    payload = await readBoundedJson(response);
   } catch {
     payload = undefined;
   }
@@ -110,11 +111,14 @@ async function requestJson(
 }
 
 function retryAfterMs(headers: Headers, floorMs: number): number {
-  const milliseconds = Number(headers.get("retry-after-ms"));
-  if (Number.isFinite(milliseconds) && milliseconds >= 0) {
-    return Math.min(Math.max(milliseconds, floorMs), MAX_RETRY_AFTER_MS);
+  const milliseconds = headers.get("retry-after-ms")?.trim();
+  if (milliseconds) {
+    const value = Number(milliseconds);
+    if (Number.isFinite(value) && value >= 0) {
+      return Math.min(Math.max(value, floorMs), MAX_RETRY_AFTER_MS);
+    }
   }
-  const raw = headers.get("retry-after");
+  const raw = headers.get("retry-after")?.trim();
   if (raw) {
     const seconds = Number(raw);
     const date = Date.parse(raw);

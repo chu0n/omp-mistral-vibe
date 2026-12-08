@@ -26,7 +26,7 @@ import { browserSignIn, resolveConsoleOrigin } from "../extensions/lib/browser-s
 import { shapeRequestBody } from "../extensions/lib/request.js";
 import { expiryOf, oidcEndpoints, startDeviceLogin } from "../extensions/lib/device-auth.js";
 import { logoText } from "../extensions/lib/branding.js";
-import { boundedSignal } from "../extensions/lib/http.js";
+import { boundedSignal, MAX_CONTROL_PLANE_JSON_BYTES, readBoundedJson } from "../extensions/lib/http.js";
 import {
   LOGIN_TEXT,
   loginPlan,
@@ -303,6 +303,49 @@ test("browser sign-in rides out transient polls, honors Retry-After, and explain
     now: () => now,
     sleep: async () => {},
   })).rejects.toThrow("workspace can't be used for Mistral Vibe");
+});
+
+test("browser sign-in parses Retry-After seconds and dates, ignoring absent or invalid headers", async () => {
+  const now = Date.now();
+  const cases: Array<{ headers: Record<string, string>; wait: number }> = [
+    { headers: { "retry-after": "20" }, wait: 20_000 },
+    { headers: { "retry-after": new Date(now + 3_600_000).toUTCString() }, wait: 30_000 },
+    { headers: { "retry-after-ms": "5000", "retry-after": "20" }, wait: 5_000 },
+    { headers: { "retry-after-ms": "", "retry-after": "20" }, wait: 20_000 },
+    { headers: { "retry-after": "0" }, wait: 3_000 },
+    { headers: {}, wait: 3_000 },
+    { headers: { "retry-after": "later" }, wait: 3_000 },
+  ];
+  for (const { headers, wait } of cases) {
+    let polls = 0;
+    const waits: number[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/vibe/sign-in")) {
+        return json({
+          process_id: "proc-1",
+          sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
+          poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
+          expires_at: new Date(now + 60_000).toISOString(),
+        });
+      }
+      if (url.endsWith("/proc-1")) {
+        polls += 1;
+        return polls === 1
+          ? new Response("{}", { status: 429, headers })
+          : json({ status: "completed", exchange_token: "xt-1" });
+      }
+      if (url.endsWith("/exchange")) return json({ api_key: "key-1" });
+      throw new Error(`unexpected request: ${url}`);
+    }) as unknown as typeof fetch;
+
+    await browserSignIn({
+      onAuth: () => {},
+      now: () => now,
+      sleep: async (milliseconds) => { waits.push(milliseconds); },
+    });
+    expect(waits).toEqual([wait]);
+  }
 });
 
 test("a 5xx during the device poll is retried instead of ending the grant", async () => {
@@ -1574,6 +1617,26 @@ test("outbound calls carry a deadline", async () => {
   expect(signal.aborted).toBe(true);
 });
 
+test("control-plane JSON is rejected past the byte cap before parsing", async () => {
+  const body = new TextEncoder().encode(JSON.stringify({ padding: "x".repeat(MAX_CONTROL_PLANE_JSON_BYTES) }));
+  const oversized = () => new Response(new ReadableStream({
+    start(stream) {
+      stream.enqueue(body);
+      stream.close();
+    },
+  }), { headers: { "content-type": "application/json" } });
+
+  await expect(readBoundedJson(oversized())).rejects.toThrow("exceeds");
+
+  let opened = false;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    if (String(input).endsWith("/vibe/sign-in")) return oversized();
+    throw new Error(`unexpected request: ${String(input)}`);
+  }) as unknown as typeof fetch;
+  await expect(browserSignIn({ onAuth: () => { opened = true; } })).rejects.toThrow("no process id");
+  expect(opened).toBe(false);
+});
+
 test("refresh does not replay a rate-limited rotating token and still caches discovery", async () => {
   const issuer = `https://issuer-${Math.random().toString(16).slice(2)}.test`;
   process.env.VIBE_CLI_OIDC_ISSUER = issuer;
@@ -2053,19 +2116,6 @@ test("a cancelled rejection retires nothing", async () => {
   expect(fallback.map((row) => row.id)).toEqual(["mistral-large-4-0"]);
 });
 
-test("the cache scope is identity only", () => {
-  const plain = createPlanProvider();
-  const scope = plain.dynamicModelsCacheScope;
-  expect(typeof scope).toBe("function");
-  if (typeof scope !== "function") return;
-  expect(scope("key-a")).toMatch(/^[0-9a-f]{64}$/);
-  expect(scope("key-a")).not.toBe(scope("key-b"));
-  expect(scope(undefined)).toBeUndefined();
-
-  const unknown = [{ id: "brand-new-model", name: "Brand New", contextWindow: 200_000, vision: false }];
-  expect(catalogueFromLive(unknown).models[0]?.pricingStatus).toBe("unknown");
-});
-
 test("the provider hook forwards the host abort signal", async () => {
   const provider = createPlanProvider();
   const controller = new AbortController();
@@ -2229,26 +2279,6 @@ test("a legitimately empty stored roster stays empty", async () => {
   const fallback = await fetchLiveCatalogue("key-empty-cache", {}, catalogueResponse({ error: "down" }, 500));
   expect(fallback).toEqual([]);
   expect(catalogueStatus()).toMatchObject({ outcome: "fallback-live", detail: "HTTP 500" });
-});
-
-test("the cache scope follows endpoint and workspace", () => {
-  const base = process.env.MISTRAL_VIBE_BASE;
-  try {
-    process.env.MISTRAL_VIBE_BASE = "http://127.0.0.1:1/v1";
-    const first = createPlanProvider().dynamicModelsCacheScope as (key: string) => string;
-    const endpointA = first("scope-key");
-    process.env.MISTRAL_VIBE_BASE = "http://127.0.0.1:2/v1";
-    const endpointB = first("scope-key");
-    expect(endpointA).not.toBe(endpointB);
-
-    rememberCredentialTenant("scope-key", { organizationId: "org-a", workspaceId: "ws-a" });
-    const workspaceA = first("scope-key");
-    rememberCredentialTenant("scope-key", { organizationId: "org-b", workspaceId: "ws-b" });
-    expect(first("scope-key")).not.toBe(workspaceA);
-  } finally {
-    if (base === undefined) delete process.env.MISTRAL_VIBE_BASE;
-    else process.env.MISTRAL_VIBE_BASE = base;
-  }
 });
 
 test("a live fetch reports success, empty, and failure distinctly", async () => {

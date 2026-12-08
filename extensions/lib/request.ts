@@ -3,7 +3,7 @@
  *
  * OMP merges `extraBody` into every request, so those fields are identical for
  * the whole process. The CLI varies them per call — `message_id` grows with
- * each user turn, `call_type` flips on tool round trips (docs/protocol/requests.md),
+ * each user turn, `call_type` flips on tool round trips (docs/protocol.md),
  * `reasoning_effort` follows the model's own levels and `session_id` is the
  * editor session. This module rewrites exactly those fields as the request
  * leaves. The transcript decides the turn: OMP's `turn_start` fires per model
