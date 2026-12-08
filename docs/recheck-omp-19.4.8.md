@@ -1,8 +1,11 @@
 # Recheck: OMP 19.4.8 changelog triage
 
-**Status: reopened on 2026-12-08, with joined offline fixes and live catalogue/
-billing checks verified. Authoritative catalogue adoption, real account/refresh
-races, invalid-level rejection, and interactive keyring races remain open.**
+**Status: reopened on 2026-12-08, with joined offline fixes, live catalogue/
+billing checks, and a built-host catalogue acceptance verified. Dynamic
+membership, honest unknown pricing, nullable limits, and credential-scoped
+discovery pass on the retained pinned host patch; no published OMP release
+carries it, so stock hosts stay fail-closed. Real account/refresh races,
+invalid-level rejection, and interactive keyring races remain open.**
 
 The original pass read the upstream changelogs for OMP `19.4.6`, `19.4.7` and
 `19.4.8`, grepped the installed binaries, and floated the idea that the static
@@ -18,7 +21,7 @@ Dated evidence rows live in [evidence.md](evidence.md#omp-1948-recheck).
 |---|---|---|
 | F1 — `model_length` stop mapping | Reproduced | `19.4.8` reports `length`; `19.4.5` reports an error for the same stub |
 | F2 — `mistral-large-4` ladder | vendorDocumented, not runtimeReproduced | Vendor statement names `low`, `medium`, `high`; rejection status is untested |
-| F3 — `fetchDynamicModels` | Reopened; host capability reproduced | Rich cost/thinking/output metadata survives; static and dynamic rows form a union |
+| F3 — `fetchDynamicModels` | Closed for membership and the built-host per-row contract; stock host fail-closed | Live roster authoritative, empty-versus-failure distinct, retirement and credential scope proven on a built patched host; unchanged Scoop `19.4.8` withholds unpriced ids |
 | F4 — invalid `models.yml` entry | Recorded runtime control | The bad model is skipped; the provider's valid model, URL, key and headers survive |
 | F5 — status usage after a switch | Reopened; model-switch negative retained | A model-only test did not clear `setStatus`; in-flight account switching is unresolved |
 | F6 — failed refresh vs a rotated credential | Reopened; source claim corrected | Broker fix differs from local semantic JSON CAS; generic lost-rotation risk remains |
@@ -96,19 +99,51 @@ and the earlier rows still appeared. With a dead port and a fresh provider id,
 the hook logged `ECONNREFUSED`, the command still succeeded, and the static row
 remained. The lead is reproduced.
 
-**Correction and reopened decision.** OMP's dynamic callback returns
+**Correction and resolution.** OMP's dynamic callback returns
 `ProviderModelConfig`, which carries `cost`, `thinking`, and `maxTokens`.
 The coordinator's installed `19.4.8` host control preserved rich dynamic prices
 and thinking. It also retained a retired static row after both nonempty and
 empty successful live responses. Static-plus-dynamic is a union, not a
-failure-only fallback.
+failure-only fallback, and that remains a **stock-host** result.
 
-Vibe's `/model-catalog?surface=vibe-code` declared schema supplies reasoning,
-context, vision, tools, and requirements, not prices or output caps.
-Adoption therefore needs reviewed enrichment and retirement policy. Unknown
-`pricingStatus` is still not forwarded by the host projection, so an unknown
-price cannot honestly be made "free". These are audited constraints; pending
-plugin catalogue changes require their own joined result.
+The extension no longer supplies static rows: it registers `models: []` with
+`fetchDynamicModels`, so a successful live roster is the whole membership and
+the union cannot retain a retired id. The reviewed table in
+`extensions/lib/catalog.ts` supplies names, prices, output policy, and the
+labelled cold-start fallback.
+
+That leaves one precise dependency instead of an open adoption question:
+
+- A reviewable success is not an error. A successful empty roster is empty; a
+  failure reads the identity-scoped last-good roster, then the reviewed rows.
+- `401`/`403` empties the roster rather than preserving stale models.
+- An unreviewed live id needs per-row `pricingStatus` and a nullable output cap.
+  Stock `19.4.8` drops both, so the extension withholds such an id and counts it
+  in `/mistral-vibe status`; it never registers zero rates.
+- The discovery attempt needs a cancellable `{apiKey, baseUrl, signal}` context
+  and a cache namespace scoped to provider, endpoint, credential, and workspace.
+
+The host patch over pinned `19.4.8` (`72d16a4…`) adds those fields, a
+`dynamicModelsCacheScope` option, an explicit immutable
+`pi.capabilities.modelCatalog` advertisement, and fail-closed handling when an
+opted-in scope is absent. It is retained as
+[`host-patches/omp-19.4.8-dynamic-catalogue.patch`](../host-patches/omp-19.4.8-dynamic-catalogue.patch);
+no published release or installed binary carries it.
+
+**Built-host acceptance.** A build of that patch (318 MiB `dist/omp.exe`,
+`--version` `omp/19.4.8`) passed the coordinator's controls on an isolated
+profile and loopback catalogue: a seven-id live roster with free/fixed/unknown
+per-row status and null context/output on the novel id; a malformed payload fell
+back to the last-good roster; a successful empty roster was authoritative and a
+later failure kept it empty; a smaller roster retired omitted ids and kept live
+context; with the upstream stopped, the same key reused its scoped roster while
+a second key saw only the reviewed fallback. The identical catalogue on stock
+Scoop `19.4.8` withheld the novel id, so fail-closed behavior is intact. **F3 is
+closed for the membership, fallback, and per-row contract on that built host;
+unchanged stock `19.4.8` remains fail-closed.** See
+[omp.md](omp.md#authoritative-catalogue-contract),
+[the joined evidence](evidence.md#dynamic-catalogue-joined-acceptance-2026-12-08),
+and [models.md](models.md).
 
 ## F4 — an invalid `models.yml` entry is skipped alone
 
@@ -211,7 +246,7 @@ the reverse is also true. No code change; the provider id stays `mistral-vibe`.
 | Does the live API answer `400` for Large 4 `minimal` or `xhigh`? | The vendor page says the values are not accepted; no status code was recorded | one live call per value, with owner approval |
 | Does an account switch during a usage refresh clear this provider's row? | Only one account was available; the row uses `setStatus`, not the fixed usage segment | a second credential in a disposable profile |
 | Does the broker fix hold on a real two-session rotation race? | No broker is configured here | a disposable broker and a synthetic OAuth provider |
-| Should and how should `fetchDynamicModels` be adopted? | Rich rows work, but static union retains retired ids; vendor schema omits prices/caps; unknown `pricingStatus` is not forwarded | reviewed enrichment/retirement policy and plugin-specific mapping tests |
+| Should and how should `fetchDynamicModels` be adopted? | Resolved for this provider: `models: []` plus discovery, with the reviewed table as enrichment/fallback; a built patched host passed discovery, retirement, empty-vs-failure, unknown-price, null-limit, and A→B/restart cache controls. Stock Scoop `19.4.8` still withholds unreviewed ids | re-run on a newer host build; no further adoption decision is open for this checkout |
 | Does an interactive keyring prompt still stall a start? | Source ordering and Windows negatives are not a race reproduction | controlled interactive-keyring race, without real credentials |
 
 ## Additional audited constraints
@@ -232,7 +267,9 @@ The native worker now reports provider-scoped stream/usage integration and a
 thin custom footer without the independent poller; 74 scoped synthetic tests
 passed. Auth's final report records 21 scoped regressions passed. These are
 worker-reported results, not coordinator-installed-host or joined verification.
-Static roster/unknown pricing/scoped discovery, monthly rendering,
+Per-row unknown pricing, null limits, and scoped discovery are now addressed by
+the pinned host patch rather than left as an open design; its built acceptance
+is still owed. Monthly rendering,
 informational/PAYG limits, and immediate idle logout remain host constraints.
 
 Vibe's footer denominator is its compaction threshold, not its hard context
@@ -260,9 +297,21 @@ synthetic runtime keys, and loopback only. The linked real test profile's
 errors. Exact methods are recorded in
 [the joined evidence](evidence.md#joined-offline-acceptance-2026-12-08).
 
-F3 remains a deliberate static-membership decision: the host union, unknown
-pricing, and discovery-context limits prevent safe authoritative adoption.
-F5's synthetic stale-result guards and display controls are covered; real
+F3's membership and fallback contract is implemented: `models: []` plus
+`fetchDynamicModels`, successful-empty distinct from failure, malformed versus
+ineligible roster entries, and the identity-scoped last-good roster ahead of the
+reviewed fallback. The coordinator reran the final suites
+(`bun test` 288, Node proxy 162) and drove a built patched host through live
+membership, retirement, empty-versus-failure, per-row free/fixed/unknown pricing,
+null limits, and A→B/restart cache isolation; the identical catalogue on stock
+Scoop `19.4.8` withheld the novel id. The stock host's remaining limits are
+precise — per-row `pricingStatus`, explicit null caps, and a scoped discovery
+cache — and the patch is retained at
+[`host-patches/omp-19.4.8-dynamic-catalogue.patch`](../host-patches/omp-19.4.8-dynamic-catalogue.patch),
+not installed or published. F3 is closed for the built-host contract;
+unchanged Scoop `19.4.8` stays fail-closed.
+F5's synthetic stale-result guards and display controls
+are covered; real
 in-flight account switching remains open. F6's semantic-CAS correction and
 single-attempt rotating POST do not reproduce a multi-process rotation race.
 F7 still needs an interactive keyring/platform control. F8 remains skipped.
@@ -271,7 +320,8 @@ No live owner gate was silently replaced by a stub result.
 Later owner-approved live checks on all six catalogue ids returned `live-ok`.
 For each observed window, the USD 150 seat meter increased and the exhausted
 USD 15 API meter stayed unchanged. This renews the shaped-request billing
-measurement, not F2's invalid-level rejection or F3's authoritative discovery.
+measurement on the checkout that ran it; it does not test dynamic membership,
+F2's invalid-level rejection, or the host patch.
 See [the live evidence](evidence.md#paid-catalogue-and-billing-recheck-2026-12-08).
 
 The subsequent [sequential-review follow-up](evidence.md#sequential-vibe-review-follow-up-2026-12-08)
@@ -318,8 +368,10 @@ plugin's login entry uses `-e <checkout>/extensions/index.ts` as well.
   pattern per version.
 - The `omp-dev` symlink points at a Windows path through Git Bash; keep
   `plugin link`/`unlink` in Git Bash so the link target stays `I:/...`.
-- A dynamic roster is cached. A second run with a dead endpoint can still list
-  the earlier rows and skip the hook; use a fresh provider id to test a failure.
+- A dynamic roster is cached. On stock `19.4.8` the cache is keyed by provider
+  alone, so a second run with a dead endpoint can still list the earlier rows and
+  skip the hook; use a fresh provider id to test a failure. The patched host keys
+  it by provider, base URL, and scope, and fails closed when the scope is absent.
 
 ## String counts
 

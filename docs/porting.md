@@ -45,7 +45,7 @@ evidence.
   a replacement for the shape.
 - Not a wrapper around the Vibe CLI. The device grant uses the same public OIDC
   client, so the CLI does not have to be installed.
-- Not a general Mistral client. The catalogue is the seat's ids with the
+- Not a general Mistral client. Membership is the seat's live roster, with the
   seat's context windows, not the whole public model list.
 - Not a guarantee against vendor change. Seat billing is a measured property of
   the request shape at capture time. Mistral's notice makes third-party harness
@@ -68,7 +68,8 @@ the proxy's job rather than the host's.
 | Request-body hook (inspect and rewrite each payload) | Per-call `metadata`, `reasoning_effort`, `temperature`, `prompt_cache_key`, and removal of host-added fields. | The body is static for the process: `message_id` and `call_type` freeze, and a host-added `store` or `thinking` is rejected with `422`. |
 | OAuth device grant with refresh | Sign-in without a redirect URI, and rotation before expiry. | Sign-in becomes manual and the refresh token is never traded; a lost rotation is unrecoverable. |
 | Session id access | `metadata.session_id`, `prompt_cache_key`, and the transcript's user-message count. | Falls back to one process id: the session no longer survives resume in the metadata and the cache hint stops tracking the session. |
-| Model catalogue with prices | The four `cost` rates are what stop the host printing **free**. | Every model renders as free and the host's spend meter is meaningless. |
+| Model catalogue with prices | The four `cost` rates are what stop the host printing **free**. | Every reviewed model renders as free and the host's spend meter is meaningless. |
+| Dynamic catalogue membership | A discovery callback with the resolved key and a cancellable signal, an endpoint/credential-scoped cache namespace, and per-row unknown pricing plus nullable limits. | Without discovery a host shows a stale fixed list. Without the scoped cache, one identity's roster can appear under another. Without per-row state, an unknown id is either shown at zero or must be withheld. |
 | Streaming (SSE) | The API answers as an event stream with typed content parts. | A buffered host still completes turns but shows nothing until the end; a host that flattens parts to a string loses or mangles reasoning. |
 | Header resolution per request | Lets `x-affinity` equal the session id and the tenant headers follow a later login. | Without request context the function can still track tenant changes, but affinity stays per process: send `prompt_cache_key` instead. |
 
@@ -336,8 +337,8 @@ Accepted values are per model:
 | `deepseek-v4-1-flash-1017` | not documented; `none`, `low`, `high`, `max` accepted live | not documented |
 
 A host picker is usually wider than any single model's ladder, so clamp in two
-places: a static per-model map for the picker, and a per-call rewrite as the
-guard. The order is:
+places: the active row's per-model ladder for the picker, and a per-call rewrite
+as the guard. The order is:
 
 1. Order the levels `none < minimal < low < medium < high < xhigh < max`.
 2. Exact match wins.
@@ -559,8 +560,8 @@ moved, `api_budget` flat.
   the point of use so tests can set it after import. Never read a secret from the
   environment when the host has a credential store.
 - **No hardcoding.** The claimed CLI version, the base URL, the OIDC settings, and
-  the prices are all inputs. Prices live in one table; model ids come from the
-  catalogue.
+  the reviewed prices are all inputs. Prices live in one enriched table; model
+  membership comes from the seat's catalogue.
 - **No child process.** No shell, no spawning the CLI, no local callback server.
   The device grant removes the need for all three.
 - **No duplicate credentials.** The provider never copies a token into its own
@@ -577,7 +578,7 @@ moved, `api_budget` flat.
 | Treating the metadata block as telemetry | It is the billing shape, not analytics; removing it moves the turn to the API allowance | Keep every billing key; turn telemetry off where it actually lives, in the host or the CLI |
 | Replaying a host's `reasoning_content` | Mistral has no such field and answers `422` on replay | Strip it; replay reasoning as a `ThinkChunk` with its signature |
 | Hardcoding a session id, or never rotating it | The metadata stops tracking resumes; `message_id` never grows | Read the host session id and the outgoing transcript per call; count user messages and read the last role |
-| Assuming a discovery hook will supply the catalogue | `fetchDynamicModels` does fire for an extension provider, but a live row carries no price or reasoning ladder | Ship a static catalogue table; treat discovery as an optional refresh with a merge and a mapping test |
+| Assuming a discovery hook alone supplies a usable catalogue | `fetchDynamicModels` supplies membership; a live row carries no price, and a host may drop unknown pricing and null caps | Treat discovery as membership, keep reviewed price/output policy, and withhold or mark unknown an id the table lacks. A host that cannot carry unknown state must not register zero rates |
 | Treating cached input as free | Cached input bills at the cached rate, not at zero | Price `cacheRead` and let the host meter it |
 | Assuming a refresh always succeeds | A rotation whose response is lost invalidates the old token with no recovery | Retry only 5xx, 429, and network errors; fail 4xx fast, and tell the user to sign in again |
 | Copying the metadata but not the user agent | The seat decision covers the whole client shape | Reproduce every field; remove none without a meter check |
@@ -598,13 +599,15 @@ shape to copy.
 | Dialects | OpenAI Chat Completions through OMP | Chat Completions, legacy completions, Responses, and Anthropic Messages |
 | Affinity | Per-process `x-affinity`; native cache policy preserves session defaults, explicit keys, and retention none | Per-conversation affinity from session header, metadata, or transcript hash |
 | Refresh ordering | Tenant and convenience quota before single-attempt rotating POST; no async validation after rotation | Persists rotated pair before tenant discovery |
-| Catalogue | The models, with prices and ladders | The same rows, checked against the extension by a unit test |
+| Catalogue | Live membership with reviewed prices, ladders, and output policy; unknown ids need the host's per-row pricing and nullable limits | Live roster from the same endpoint, with its own reviewed policy table and an identity-scoped cache |
 | Process model | No child process, no local socket | One local Node process, loopback by default |
 
 The OMP extension is the better fit when the host can load it: no second
 process, no localhost hop, and OMP's own credential store. The proxy is the
 fallback for every other client, and it is also the concrete answer to the
-affinity row, because it sees the whole request. Tested with OMP 19.4.4.
+affinity row, because it sees the whole request. The extension was tested with
+OMP 19.4.8; the per-row catalogue contract it now relies on is a pinned patch,
+not a published host feature.
 
 ## What remains unmeasured
 

@@ -1,30 +1,46 @@
 # Models, prices, and reasoning
 
-The extension and standalone proxy maintain matching model tables. OMP
-`19.4.8` can also call `fetchDynamicModels` for an extension provider, and its
-`ProviderModelConfig` carries `cost`, `thinking`, and `maxTokens`. Those are
-host capabilities, not fields guaranteed by a vendor roster.
+The extension and the standalone proxy both treat the seat's live roster as
+membership and the reviewed table below as enrichment. Vibe `3.2.1` answers
+`/model-catalog?surface=vibe-code` with the ids the signed-in credential may
+run; an id a successful response omits is gone, and an empty successful
+response is an empty picker rather than a failure. The reviewed rows carry what
+that schema does not — prices, output policy, display names, and fallback
+ladders — and they are the labelled cold-start fallback when no live roster has
+been seen.
 
-Vibe `3.2.1` reads `/model-catalog?surface=vibe-code`, whose declared schema
-includes reasoning levels, context, vision, tools, and requirements, but not
-prices or output caps. A live roster therefore still needs reviewed price and
-output policies. Supplying both static and dynamic rows creates a union: static
-ids omitted by a successful live response survive, even when that response is
-empty. See [evidence.md](evidence.md#omp-1948-recheck) for the audit controls;
-they do not verify any pending plugin discovery change.
+| Attempt outcome | Active membership |
+|---|---|
+| Successful response with ids | Exactly those ids; a reviewed id keeps its reviewed price, name, and output policy |
+| Successful empty response | No models. It is not an error and does not resurrect the reviewed rows |
+| `401` or `403` | No models: a revoked credential must not keep showing a roster |
+| Network, HTTP, or parse failure | The identity-scoped last-good roster; with none, the reviewed rows labelled as fallback |
 
-Static membership remains deliberate. Authoritative live retirement needs host
-support to suppress static overlays after successful discovery, carry unknown
-pricing through cache/registry/UI without substituting free costs, and expose
-cancellable endpoint/credential/workspace-scoped discovery context. No dynamic
-poller or guessed prices/output caps bypasses those blockers.
+Rosters are scoped to profile, endpoint, credential, and tenant, and an attempt
+captures that identity before its first await. A login or workspace change that
+lands mid-flight therefore cannot publish or persist the reply under another
+identity.
+
+Vibe's declared schema supplies reasoning levels, context windows, vision, and
+tool requirements, not prices or output caps. Reviewed enrichment is what keeps
+a paid model from rendering as free. Unknown live ids are never guessed: an id
+with no reviewed row is listed with the vendor's own context and ladder,
+`pricingStatus: unknown`, and no invented output cap — when the host preserves
+per-row pricing state and nullable limits. Stock OMP `19.4.8` drops both, so
+there such an id is withheld and counted in `/mistral-vibe status` instead of
+being registered at zero. A built host carrying the retained
+[`host-patches/omp-19.4.8-dynamic-catalogue.patch`](../host-patches/omp-19.4.8-dynamic-catalogue.patch)
+was measured listing such an id with `unknown` pricing and null context/output;
+the host contract and its opt-in behavior are in
+[omp.md](omp.md#authoritative-catalogue-contract), and the dated controls are in
+[evidence.md](evidence.md#dynamic-catalogue-joined-acceptance-2026-12-08).
 
 Prices are USD per million tokens and are Mistral's list prices for the same
 tokens on the API. The seat bills as a subscription, so these numbers are not an
 invoice; they exist so the host's cost readout reports a real figure instead of
 "free".
 
-## The catalogue
+## The reviewed rows
 
 | Wire id | Display name | Context | Max output | Vision | Reasoning levels | Input | Cached | Output |
 |---|---|---|---|---|---|---|---|---|
@@ -51,6 +67,18 @@ Three properties of the table are deliberate:
 - The reasoning column lists the values the model accepts on the wire. It is not
   the same as the levels the picker shows.
 
+The table is policy data, not a membership list. A reviewed id that the live
+catalogue omits is not registered; a live id that the table omits is registered
+with unknown pricing and no invented cap where the host supports that, and
+withheld with a diagnostic where it does not.
+
+Roster validity has two failure kinds. A malformed entry — bad id, label, or
+capability types, or a non-numeric advertised context — means the payload is not
+a trusted catalogue, so the attempt falls back. A valid but ineligible entry —
+no tool calls, another provider, or a plan lock — is skipped, so a successful
+roster can legitimately be empty. A corrupt stored roster is treated as absent
+rather than silently shrinking the model list.
+
 ## How models are addressed
 
 OMP registers the provider as `mistral-vibe`, so each model is addressed as
@@ -60,41 +88,52 @@ provider prefix before lookup, so `mistral-vibe/mistral-large-4-0` and
 `mistral-large-4-0` both resolve. The proxy also accepts a small set of public
 aliases — `mistral-large`, `mistral-large-4`, `mistral-large-latest`,
 `mistral-medium`, `mistral-medium-3.5`, `glm-5.3`, `glm-5.3-flash`,
-`deepseek-v4.1-flash` — and always answers with the canonical seat id.
+`deepseek-v4.1-flash` — and always answers with the canonical seat id. An alias
+resolves only while its target is in the active roster.
 
 ## Where the table lives
 
 | Symbol | File | Role |
 |---|---|---|
-| `CATALOG` | `extensions/lib/provider.ts` | one row per model: `id`, `name`, `contextWindow`, `vision`, `cost`, `reasoning`, optional `maxOutput` |
-| `MAX_TOKENS` | `extensions/lib/provider.ts` | the 32000 fallback for rows without `maxOutput` |
-| `modelConfig()` | `extensions/lib/provider.ts` | projects a row into the host's model shape: `vision` to `input`, `maxOutput ?? MAX_TOKENS` to `maxTokens`, cost, and the thinking ladder |
-| `CATALOG` | `proxy/catalog.mjs` | the same rows for the standalone proxy, with prices in the proxy's own field names and the public aliases above |
+| `REVIEWED_CATALOG` | `extensions/lib/catalog.ts` | one reviewed row per known model: `id`, `name`, `contextWindow`, `vision`, `cost`, `reasoning`, optional `maxOutput` |
+| `modelConfig()` | `extensions/lib/catalog.ts` | projects a reviewed row, plus any live facts, into the host's model shape |
+| `unpricedModelConfig()` | `extensions/lib/catalog.ts` | projects a live id with `pricingStatus: unknown`, a `null` output cap, and vendor context/ladder |
+| `catalogueFromLive()` | `extensions/lib/catalog.ts` | applies membership: reviewed ids keep reviewed policy, unreviewed ids are included only where the host preserves unknown state |
+| `REVIEWED_MODEL_COUNT` | `extensions/lib/catalog.ts` | enrichment length for tests and documentation; never reported as live membership |
+| `CATALOG` | `proxy/catalog.mjs` | the same reviewed rows as offline policy data, with the public aliases above |
+| `createRoster()` | `proxy/roster.mjs` | the proxy's live roster: fetch, identity-scoped cache, reviewed fallback, and lookup |
 
-The two copies are maintained by hand. They are not independent in practice: the
-provider suite compares the proxy catalogue with the extension catalogue row by
-row — id, name, context window, vision flag, ladder, effective output cap and all
-four prices — so a one-sided edit fails the suite instead of shipping two
-different catalogues.
+The two reviewed tables are maintained by hand. The provider suite compares the
+proxy table with the extension table row by row — id, name, context window,
+vision flag, ladder, effective output cap and all four prices — so a one-sided
+edit fails the suite. Live membership is separate: both packages fetch it
+independently and neither imports the other.
 
 ## What the host shows
 
-`cost` has four rates: input, output, cache read, cache write. OMP decides the
-label from those rates alone:
+`cost` has four rates: input, output, cache read, cache write. On a stock host
+OMP decides the label from those rates alone:
 
 | Condition | Rendering |
 |---|---|
 | All four rates are zero | `free` |
 | Any rate is non-zero | `$in/out` on the model row; `$in/out per M` in the detail panel |
 
-`pricingStatus` (`free`, `included`, and so on) is catalogue-only: the host never
-copies it to an extension model, so an extension cannot label a model "included"
-or "free tier". Zero rates are the only way to render as free, and non-zero rates
-are the only way not to.
+Stock OMP `19.4.8` reads `pricingStatus` only from its own catalogue and never
+copies it to an extension row, so an extension cannot label a model "included"
+or "free tier", and an unpriced live id would render as free. That is why the
+extension withholds an unreviewed id on such a host rather than registering
+zero rates.
 
-The maintenance consequence is direct: every paid id needs a non-zero `input` and
-`output`. A catalogue of zero rates renders every model as free and leaves the
-cost readout at zero while the seat continues to consume budget.
+A host carrying the catalogue patch forwards `pricingStatus` per row and
+preserves an explicit `null` limit. Then a reviewed paid row renders a
+per-million figure, the reviewed free tier renders `free`, and an unreviewed id
+renders `unknown` instead of `free` while its request carries no invented output
+cap. See [omp.md](omp.md#authoritative-catalogue-contract).
+
+The maintenance consequence is direct: every reviewed paid id needs a non-zero
+`input` and `output`. Zero rates render as free, and a live id has no reviewed
+price until its row is added.
 
 ## Context and output limits
 
@@ -106,14 +145,17 @@ cost readout at zero while the seat continues to consume budget.
 | `zai-glm-5-3-flash` | 128000 | 128000 |
 | `zai-glm-5-3-flash-vibe-free` | none | 32000 |
 | `deepseek-v4-1-flash-1017` | 128000 | 128000 |
+| Any unreviewed live id | unknown | none; the host omits the field |
 
 The value travels as `max_tokens`, a field the official CLI never sends and OMP
-always does. Treat 32000 as a defensive value for any id without a published
-ceiling, not as a per-model finding.
+always does. Treat 32000 as a defensive value for a reviewed id without a
+published ceiling, not as a per-model finding. An unreviewed id carries `null`,
+and the patched host omits the wire cap instead of substituting a default.
 
-The proxy sends `max_tokens` from the same table unless the client sets
-`max_tokens` or `max_completion_tokens`, which takes precedence and must be a
-positive integer.
+The proxy applies the same rule through `effectiveMaxOutput()`: a reviewed row
+without a published cap keeps 32000, an unreviewed row returns `undefined`, and
+`/v1/models` then omits `max_output_tokens` for it. A client `max_tokens` or
+`max_completion_tokens` still wins over the table.
 
 ### Context window versus compaction threshold
 
@@ -288,16 +330,22 @@ two cannot disagree.
 none < minimal < low < medium < high < xhigh < max
 ```
 
-`thinkingFor(modelId, level)` behaves as follows:
+`thinkingFor(modelId, level)` is the reviewed fallback: it reads the reviewed
+row for a model id and clamps against its ladder. A live request never uses it,
+because the provider stream passes the active row's own ladder to
+`effortForLadder()`:
 
 ```text
-entry = the catalogue row for modelId; undefined if the id is unknown
-if level == "off": return "none" if the entry accepts it, else undefined
-if the entry accepts level: return level
+entry = the row's live ladder, else the reviewed row for modelId
+if level == "off": return "none" if the ladder accepts it, else undefined
+if the ladder accepts level: return level
 wanted = position of level in LEVEL_ORDER, or -1 when unknown
 return the accepted level with the smallest rank distance;
        on a tie, the higher-ranked accepted level
 ```
+
+The ladder travels per request from the prepared model row, so a discovery for a
+different credential cannot change an in-flight turn's clamp.
 
 Three properties follow from the rule:
 
@@ -395,7 +443,7 @@ The stream format belongs to [protocol.md](protocol.md).
    catalogue as the CLI caches it confirms the id, window, vision flag and
    ladder, and records no output cap. Keep the URL and the date for the record in
    [evidence.md](evidence.md); they do not belong in the catalogue.
-2. Edit the `CATALOG` row in `extensions/lib/provider.ts`: `cost.input`,
+2. Edit the `REVIEWED_CATALOG` row in `extensions/lib/catalog.ts`: `cost.input`,
    `cost.cacheRead` and `cost.output` in USD per million, and `contextWindow` in
    tokens. Add `maxOutput` only when the vendor publishes a cap; delete it when a
    cap is withdrawn. Leave `cacheWrite` at 0.
@@ -405,29 +453,32 @@ The stream format belongs to [protocol.md](protocol.md).
    release.
 5. Update the tests. The provider suite asserts the four rates of Large 4, the
    output rate of Medium 3.5, the `maxTokens` of GLM 5.3, the zero input of the
-   free tier, and that every other id is priced above zero. It also compares the
-   proxy catalogue with the extension catalogue row by row. A price edit without
-   a test edit leaves the suite red or, worse, green on stale numbers.
+   free tier, and that every other reviewed id is priced above zero. It also
+   compares the proxy table with the extension table row by row. A price edit
+   without a test edit leaves the suite red or, worse, green on stale numbers.
 6. Run both suites: `bun test` from the repository root, and `node --test
    proxy/test/` from `proxy/`.
 7. Check what the host displays. The model detail prints `$in/out per M`; a
-   factor-of-a-million error is the usual cause of a wrong panel. Model rows are
-   projected at registration, so restart OMP after editing the catalogue.
+   factor-of-a-million error is the usual cause of a wrong panel. Reviewed rows
+   are projected from discovery, so restart OMP after editing the table.
 
 ### Adding a model
 
-The same loop, plus three checks: confirm the id appears in the seat catalogue as
-the CLI caches it, add its `reasoning` ladder from the model card, and extend the
-picker and clamp expectations. The proxy's `/v1/models` output and alias map must
-gain the same id.
+A live id needs no code change to be usable when the host supports unknown
+pricing: it appears with `unknown` and no invented cap. Adding a reviewed row is
+how an id gains a price, a display name, and an exact output policy. The loop is
+the same, plus three checks: confirm the id appears in the seat catalogue as the
+CLI caches it, add its `reasoning` ladder from the model card, and extend the
+picker and clamp expectations. The proxy's alias map gains a public name only if
+the vendor publishes one.
 
 ### Adding or changing a ladder
 
 1. Read the accepted values from the model card. Do not copy a neighbouring
    model's ladder; the sets are not uniform.
-2. Add or edit the `reasoning` array on the `CATALOG` row. Omit `none` unless the
-   vendor accepts it. The clamp ranks by `LEVEL_ORDER`, not by array position, but
-   the picker lists `thinking.efforts` in array order.
+2. Add or edit the `reasoning` array on the `REVIEWED_CATALOG` row. Omit `none`
+   unless the vendor accepts it. The clamp ranks by `LEVEL_ORDER`, not by array
+   position, but the picker lists `thinking.efforts` in array order.
 3. Extend the provider suite: one exact pass-through per accepted level, one
    adjacent clamp per boundary, the `off` outcome, and the `effortMap` of one
    representative model.
@@ -450,11 +501,12 @@ Re-test after any ladder or clamp change:
 | Item | Source | Class |
 |---|---|---|
 | Context windows and explicit compaction thresholds | Coordinator's filtered local cached catalogue metadata read, 2026-12-08; two catalogues agree | Verified in code — localCachedMetadata; may be stale, not live enforcement |
+| Live membership, empty-vs-failure, and reviewed fallback policy | `extensions/lib/catalog.ts` and `proxy/roster.mjs`, read 2026-12-08 | Verified in code — source read; runtime acceptance by the coordinator's acceptance run |
 | Wire ids and vision flags | Earlier `GET /v1/models` seat capture | Measured, historical |
 | Reasoning ladders | vendor model cards; the cached catalogue is consistent with them | Documented |
 | Input, cached and output prices | vendor price list and model cards, read 2026-12-03 | Documented |
 | Output caps | vendor model cards, read 2026-12-03; the catalogue cache records none | Documented |
-| Free-only rendering, catalogue-only `pricingStatus` | host binary | Verified in code |
+| Free-only rendering on stock hosts; per-row pricing and nullable limits on the patched host | host binary and pinned host patch source | Verified in code |
 | Cached-rate ratios | vendor documentation; values derived from list prices | Documented |
 | Typed thinking parts and the compat key | live stream and host behaviour | Measured, undocumented |
 
@@ -475,8 +527,14 @@ uncertain:
 - `compat.mistralReasoningContentParts` is undocumented and could change without
   a release note; a missing flag shows up as absent thinking text, not as an
   error.
-- The catalogue is static. A model that the seat withdraws stays visible in a
-  released build until the table is edited and shipped.
+- Membership follows the seat, so an id the seat withdraws leaves the picker at
+  the next discovery. Reviewed prices and ladders for the ids that remain are a
+  dated snapshot until the table is edited; an unreviewed live id shows unknown
+  pricing until a row is added.
+- An unreviewed live id may arrive without a context window. Both packages keep
+  it and send unknown: the extension uses `null` context and output, and the
+  proxy reports `contextWindow: null` with no `max_output_tokens`. The fix is
+  worker-reported; a coordinator runtime check is still owed.
 
 ## Related documents
 

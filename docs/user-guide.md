@@ -28,7 +28,7 @@ The wordmark from `assets/` is printed above `status`, `quota`, and `doctor`. Co
 
 | Field | Meaning |
 |---|---|
-| `Provider` | `mistral-vibe` and the number of published models. |
+| `Provider` | `mistral-vibe`, the active roster count, and where that roster came from (`live`, `live, cached`, `live, empty`, `cached live roster`, `reviewed fallback`, `catalogue auth rejected`, `no credential`, `discovery not run`), plus withheld details and a `host cache not credential-scoped` note on a stock host. |
 | `Endpoint` | The active API base. |
 | `Billing` | The Vibe seat: percentage used, amount used, and budget. |
 | `API budget` | The API allowance and its cap. This is a guard, not a target. |
@@ -121,7 +121,11 @@ The OIDC overrides apply only to the experimental device grant; they move the de
 
 ## Models and thinking
 
-The provider publishes the seat's models under the `mistral-vibe/` prefix. List them with:
+The provider publishes the seat's current models under the `mistral-vibe/`
+prefix. Membership comes from the seat at discovery time, not from a fixed list:
+a model the seat withdraws stops appearing, and a new one appears without a
+plugin release. Reviewed rows add prices, display names, and output policy.
+List them with:
 
 ```sh
 omp models mistral-vibe
@@ -135,6 +139,14 @@ omp models mistral-vibe
 | `mistral-vibe/zai-glm-5-3-flash` | low, high, max | No field |
 | `mistral-vibe/zai-glm-5-3-flash-vibe-free` | low, high, max | No field |
 | `mistral-vibe/deepseek-v4-1-flash-1017` | low, high, max | `none` |
+
+The table lists the reviewed ids. An id the seat returns outside it is listed
+with the vendor's own context and ladder, unknown pricing, and no output cap
+when the host preserves that state; on stock OMP `19.4.8` it is withheld and
+`/mistral-vibe status` counts it. A 401 or a successful empty roster leaves no
+models; a network or parse failure falls back to the last roster for the same
+profile, endpoint, credential, and tenant, or to the reviewed rows labelled as
+fallback. [docs/models.md](models.md) owns the rules.
 
 `mistral-medium-latest` is labelled deprecated in the seat catalogue. Its wire ladder also accepts `none`, which is the disabled state rather than a picker level.
 
@@ -199,7 +211,9 @@ Credentials live in OMP's credential store. The tenant, meter, and status-bar ca
 | `No API key found for mistral-vibe` | Wait for OMP's five-minute block to clear, or sign in again if it persists. | [diagnostics.md](diagnostics.md) |
 | `doctor` reports `unreachable` | Check the network, a local proxy, and the 15-second deadline. | [diagnostics.md](diagnostics.md) |
 | Thinking text is missing | Check the chosen level and OMP's typed-thinking support. | [models.md](models.md), [diagnostics.md](diagnostics.md) |
-| A paid model shows as free | Its price rates are all zero; report it rather than relying on the spend display. | [models.md](models.md) |
+| A paid model shows as free | Its reviewed rates are all zero, or the host has no per-row pricing support | Report it; check `/mistral-vibe status` for the roster source. | [models.md](models.md) |
+| A model vanished from the picker | The seat omitted it from a successful live roster | Expected; verify with `/mistral-vibe status`. | [models.md](models.md) |
+| The status reports withheld ids | Stock host lacks per-row pricing, so an unreviewed id cannot be shown honestly | Use a patched host or add a reviewed row; the id is not registered at zero. | [omp.md](omp.md#authoritative-catalogue-contract) |
 | A turn stalls or is slow | Compare the gap profile and OMP's stream watchdog. | [diagnostics.md](diagnostics.md) |
 
 For the request contract, component map, or OMP extension surface, continue with [protocol.md](protocol.md), [architecture.md](architecture.md), or [omp.md](omp.md).

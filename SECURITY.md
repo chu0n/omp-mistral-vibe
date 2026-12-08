@@ -69,17 +69,21 @@ official client, that another harness may be treated as unexpected traffic,
 that the account can be limited, suspended, or closed, and that usage still
 counts against the plan. It requires a typed answer: `yes` or `1` for the
 browser, `2` for an API key, `3` for the device grant. A blank answer or `no`
-stores nothing. The extension sends this prompt itself because the host's own warning
-is catalogue-only and does not apply to a custom provider.
+stores nothing. The extension sends this prompt itself because the host's own
+warning is read from the built-in provider catalogue and does not apply to a
+custom provider.
 
 OMP persists the credential in its own credential store. The extension never
-writes a credential file and never prints or logs the value. It writes three
+writes a credential file and never prints or logs the value. It writes four
 local caches, all requested with mode `0600` and none containing a token:
 
 - The tenant cache: the organization and workspace identifiers used in the
   request headers. Only the device-grant fallback uses it; browser and API-key
   credentials read the meters without it.
 - The quota cache: the last seat and API meter reading.
+- The live-roster cache: the last successful model catalogue for one profile,
+  endpoint, credential, and tenant. Model facts only; the identity appears as a
+  filename digest.
 - The status-display preference file: the chosen bar form and context toggle.
 
 The API-key path is long-lived. The key is accepted only after `GET /models`
@@ -186,7 +190,8 @@ identifier appears only as an eight-character prefix in `login`, `status`, and
 the proxy-status payload. No token is printed.
 
 The proxy writes logs to standard error in text or JSON form. The client token,
-the static key, and the OIDC credential are not log fields. A debug log can
+the static key, and the OIDC credential are not log fields. A roster refresh logs
+its outcome and counts, never the body or a credential. A debug log can
 still reveal request paths, model ids, and timing; treat it as operational
 metadata, not as anonymous data.
 
@@ -288,14 +293,21 @@ than relying on strict mode.
 - **Capture proxy.** The capture tool forwards credentials and logs request
   metadata. It is a debugging instrument, not a production gateway. Never expose
   it beyond loopback, and never leave it in the path of normal traffic.
-- **Local caches.** The tenant, quota, and display caches contain account
-  metadata but no token. The proxy credential files contain tokens and are
+- **Local caches.** The tenant, quota, roster, and display caches contain account
+  metadata but no token. The roster cache is a live model catalogue for the
+  identity that fetched it; it is never shared across credentials, workspaces, or
+  endpoints. The proxy credential files contain tokens and are
   protected by file mode and the per-user directory. On Windows the POSIX mode
   is advisory; access follows the directory ACL.
-- **Static catalogue.** Model ids, prices, and ladders are maintained by hand.
-  A wrong value misreports cost or makes a model unavailable; it does not grant
-  access. A wrong base URL is a credential-leak path, which is why the base
-  override is treated as a trust boundary.
+- **Model roster and reviewed policy.** Membership and the model catalogue are
+  fetched over TLS from the configured API base, validated at the boundary, and
+  never written into a log with account identifiers. Reviewed ids, prices, and
+  ladders are maintained by hand; a wrong value misreports cost or makes a model
+  unavailable; it does not grant access. An unreviewed live id is included only
+  with explicit unknown pricing and no invented limit, and only on a host that
+  preserves that state; otherwise it is withheld. A wrong base URL is a
+  credential-leak path, which is why the base override is treated as a trust
+  boundary.
 
 ## Dependencies and review surface
 
@@ -316,10 +328,13 @@ The review surface is small enough to inspect directly:
 
 - `extensions/lib/provider.ts` and `extensions/lib/request.ts` for the client
   identity, headers, and the per-call rewrite.
+- `extensions/lib/catalog.ts` for live roster fetch, boundary validation,
+  enrichment, unknown-price rows, and the identity-scoped cache.
 - `extensions/lib/plan.ts` and `extensions/lib/device-auth.ts` for the device
   grant, refresh, tenant discovery, and the credential lifecycle.
 - `proxy/auth.mjs`, `proxy/store.mjs`, and `proxy/main.mjs` for the proxy
   credential, static-key validation, and startup checks.
+- `proxy/roster.mjs` for the proxy's independent roster and its cache scope.
 - `proxy/server.mjs` and `proxy/shape.mjs` for the exposure guards and the
   upstream body.
 - `scripts/capture-proxy.ts` for the redaction rules.

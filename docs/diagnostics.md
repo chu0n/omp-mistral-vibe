@@ -4,8 +4,8 @@ A failing turn has one of four causes, and each leaves a different trace. The
 credential layer fails with a `401` or with `No API key found for mistral-vibe`.
 The billing layer fails with a `402` while the credential is fine. The transport
 layer fails with `unreachable`, a deadline, or an aborted stream. The catalogue
-layer fails quietly: a model that is absent, priced at zero, or missing its
-thinking text.
+layer fails quietly: a model that is absent, withheld, priced at zero, or
+missing its thinking text.
 
 This page orders the checks for those layers, lists the failures that recur, and
 describes how to capture evidence a maintainer can act on without seeing a
@@ -354,16 +354,23 @@ that name is the fastest way to repair a drift.
 | Thinking appears for part of the answer only | A host that expects a string in `delta.content` drops the mixed list that closes reasoning and starts the text | Accept both a list and a string; the stream moves through three phases |
 | The thinking picker offers a rejected level | Model effort mapping or final prepared-payload clamp is wrong | Check the reviewed ladder and actual request effort; do not replace utility effort with session picker state |
 | `off` still produces reasoning | The model has no `none` level, so `off` omits `reasoning_effort` and the server default applies | Expected for the models whose ladder starts at `low` |
-| A model disappears from `omp models` | The id is missing from the catalogue, the plugin is not linked, or no credential exists | Re-link, sign in, restart |
-| A client of the standalone proxy receives `model_not_found` | The requested id is not one of the six and matches no public alias | Use a seat id; the error lists the available ids |
+| A model disappears from `omp models` | A successful live roster omitted it, the plugin is not linked, or no credential exists | Check `/mistral-vibe status`; re-link or sign in if the roster source is not live |
+| `/mistral-vibe status` says `live, empty` | The seat returned a successful empty roster for this credential | Expected; it is not a network failure and does not fall back |
+| `/mistral-vibe status` says `reviewed fallback` or `cached live roster` | Discovery failed and the last usable roster is in use | Read the status detail and [evidence.md](evidence.md#omp-1948-recheck); fix connectivity or the credential |
+| A malformed catalogue response hides every live row | One malformed entry invalidates the payload by design | Treat the detail as a vendor or proxy fault; the reviewed fallback is the safe state |
+| A corrupt roster cache is ignored | The stored snapshot failed validation and is treated as absent | Expected; the next success rewrites it. Do not hand-edit the cache |
+| A live id is missing and the status names withheld ids | The stock host lacks per-row pricing, so an unreviewed id cannot be shown honestly | Use a host carrying the catalogue patch; the id is withheld rather than shown at zero |
+| A client of the standalone proxy receives `model_not_found` | The requested id is not in the active roster and matches no public alias | Read `/v1/models`; the error lists the available ids |
 
-OMP `19.4.8` calls `fetchDynamicModels` for extension providers and preserves
-dynamic cost, thinking, and output caps. Vibe's declared model-catalog schema
-does not supply prices or output caps, so adoption needs explicit enrichment
-and mapping checks. Supplying static and dynamic rows does not remove retired
-static ids: the host unions them, even after successful nonempty or empty live
-responses. See [models.md](models.md) for catalogue and compaction policy,
-and [evidence.md](evidence.md#omp-1948-recheck) for the audit controls.
+Membership is the seat's live roster. OMP `19.4.8` calls `fetchDynamicModels`,
+and the provider registers `models: []`, so a reviewed row the seat omits is not
+listed and a live id the table omits is included with unknown pricing where the
+host preserves it. Vibe's declared model-catalog schema does not supply prices
+or output caps, so reviewed enrichment stays; unknown ids are never registered
+at zero. Stock `19.4.8` does not forward per-row pricing status or nullable
+limits, so there an unreviewed id is withheld and counted. The host contract and
+its opt-in behavior are in [omp.md](omp.md#authoritative-catalogue-contract);
+reviewed price and compaction policy is in [models.md](models.md).
 
 OMP also hides OAuth providers until a credential exists for them. `No models
 matching "mistral-vibe"` before the first sign-in is expected; the same message

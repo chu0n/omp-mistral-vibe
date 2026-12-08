@@ -24,11 +24,11 @@ every body from an allowlist rather than forwarding what a client sent.
 | `POST` chat, legacy completion, Responses, and Anthropic model routes | Embeddings, OCR, audio, files, batches |
 | Streaming and non-streaming for all four chat dialects | Server-side Responses state, exact tokenizer, built-in server tools |
 | Approximate Anthropic `count_tokens` and Anthropic model shapes | Billing or accounting from the estimate |
-| `GET /v1/models` and one model by id | Model discovery beyond the static catalogue |
+| `GET /v1/models` and one model by id | Reading the CLI's credential store or another account's roster |
+| Live seat roster with reviewed prices, ladders, and aliases | Model discovery beyond the seat's own catalogue |
 | `GET /healthz`, `/v1/proxy/status`, `/v1/proxy/quota` | Management UI, usage history, multi-account pools |
-| Seat models with ladders, prices, and aliases | Sharing a seat between people, resale, per-client quotas |
 | Browser-minted Vibe key, one static Vibe key, or the experimental OIDC device grant | Reading the CLI's credential store, keyring integration |
-| One credential, one local operator | A second upstream endpoint or credential store |
+| One credential, one local operator | A second upstream endpoint or credential store, sharing a seat between people, resale, per-client quotas |
 
 ## Relationship to the extension
 
@@ -39,10 +39,12 @@ read `~/.omp`, does not import `extensions/`, and serves the upstream wire ids
 Renaming the provider changes nothing here, and signing in to the proxy does not
 sign OMP in, or the reverse.
 
-`catalog.mjs` is a copy of the table in `extensions/lib/provider.ts`, including
-prices. The two are maintained by hand, with no shared module, and the unit
-suite checks that every proxy row matches the extension row for name, context,
-vision, ladder, output cap, and price. A model change touches both tables.
+`catalog.mjs` holds the reviewed policy rows mirrored from
+`extensions/lib/catalog.ts`, including prices. The two are maintained by hand,
+with no shared module, and the unit suite checks that every proxy reviewed row
+matches the extension reviewed row for name, context, vision, ladder, output
+cap, and price. Membership is separate: `roster.mjs` fetches the seat catalogue
+at startup and on request, so neither table decides what is live.
 
 ## Module map
 
@@ -54,7 +56,8 @@ vision, ladder, output cap, and price. A model change touches both tables.
 | `compat.mjs` | Legacy, Responses, and Anthropic request conversion; response objects; named SSE writers | `completionRequestToChat`, `responsesToChat`, `anthropicToChat`, `createTextCompletionStream`, `createResponsesStream`, `createAnthropicStream` |
 | `auth.mjs` | Browser sign-in, OIDC discovery and fallback, refresh, tenant discovery, credential manager | `CredentialManager`, `browserSignIn`, `startDeviceLogin`, `AuthError` |
 | `store.mjs` | Data directory, atomic writes, lock file, worktree guard | `writeJsonAtomic`, `withLock`, `StoreError` |
-| `catalog.mjs` | The catalogue: ids, context, vision, ladders, maximum output, prices | `CATALOG`, `findModel`, `modelListPayload` |
+| `catalog.mjs` | Reviewed policy rows: ids, context, vision, ladders, maximum output, prices; offline lookup helpers | `CATALOG`, `findModel`, `modelListPayload`, `effectiveMaxOutput` |
+| `roster.mjs` | Live membership: catalogue fetch, boundary validation, reviewed enrichment, unknown rows, identity-scoped cache, reviewed fallback | `createRoster`, `createReviewedRoster`, `parseCatalogue`, `modelsFromCatalogue` |
 | `shape.mjs` | Allowlist, message whitelist, metadata block, turn identity, effort clamp | `shapeRequest`, `clampEffort`, `ShapeError` |
 | `translate.mjs` | SSE parser, typed-part translation, usage, non-stream assembly | `translateChunk`, `createSseParser` |
 | `log.mjs` | Structured logging and last-gate redaction | `createLogger`, `fingerprint` |
@@ -97,9 +100,10 @@ flowchart LR
 8. `compat.mjs` converts a legacy completion, Responses, or Anthropic body into
    the same chat payload, or rejects a field that needs state the proxy does not
    keep.
-9. The model id is resolved case-insensitively against the catalogue, after
-   stripping a provider prefix and applying the public aliases; an unknown id is
-   `404` with the six available ids in the message.
+9. The model id is resolved case-insensitively against the active roster, after
+   stripping a provider prefix and applying the public aliases; an alias resolves
+   only while its target is live, and an unknown id is `404` with the available
+   ids in the message.
 10. The conversation identity is resolved (see [Metadata and turn
     identity](#metadata-and-turn-identity)).
 11. `shapeRequest` rebuilds the body or raises `ShapeError` (`400`).
@@ -226,18 +230,41 @@ it has a durable copy of the replacement.
 
 ## Catalogue
 
-`catalog.mjs` holds the model ids, context windows, vision flags, effort ladders,
-maximum output, and list prices. There is no discovery call. A model without a
-published output cap uses a defensive 32,000 tokens; the others use their cap.
+`roster.mjs` owns membership. At startup and before a model lookup it fetches
+`{upstream}/model-catalog?surface=vibe-code` with the selected credential and
+its tenant headers, inside a 15-second deadline. The response is validated at
+the boundary; a successful empty list is an empty roster, a non-catalogue body
+or a network/HTTP/parse failure is a fallback, and `401`/`403` empties the
+roster. Fallback reads the last cache file for the same upstream, credential,
+and tenant; with none, the reviewed rows stand in. The fetch result is reused for
+15 minutes, and `main.mjs` prints the outcome and model count at startup.
+
+`catalog.mjs` still holds the reviewed policy: ids, context windows, vision
+flags, effort ladders, maximum output, and list prices. A reviewed id keeps that
+policy when it appears live. A live id with no reviewed row is served with the
+vendor's context or `null`, its ladder, `pricing_status: "unknown"`,
+`pricing: null`, and no `max_output_tokens`; nothing is invented.
+`main.mjs models` prints the reviewed rows and says
+plainly that they are offline policy data, not live membership.
 `GET /v1/models` exposes `context_length`, `max_context_length`,
-`max_output_tokens`, `capabilities`, `reasoning_effort`, and `pricing` with
-`unit: "usd_per_million_tokens"`.
+`max_output_tokens` when known, `capabilities`, `reasoning_effort`,
+`pricing`, and `pricing_status`.
+
+Roster validity is split. A malformed entry invalidates the response, so the
+attempt falls back; a valid but ineligible entry is skipped, so a roster may be a
+successful empty one. A corrupt stored snapshot is treated as absent rather than
+silently shrinking. Each refresh captures the credential identity, and adopting a
+different identity invalidates the installed roster before the TTL check; a late
+reply from the previous identity is dropped rather than published. Response
+bodies are read through a 2 MB cap so an oversized catalogue is a failure, not an
+unbounded allocation.
 
 `findModel` strips a leading provider selector (`mistral-vibe/`, `mistral/`, or
 any other prefix before the last slash), lowercases the id, and applies a small
 alias map for public names such as `mistral-large-latest`, `mistral-large-4`,
-`mistral-medium-3.5`, and `glm-5.3`. The list itself still returns only the six
-canonical ids, so a client that discovers models never needs an alias.
+`mistral-medium-3.5`, and `glm-5.3`. The list returns only live canonical ids, so
+a client that discovers models never needs an alias. Aliases do not survive a
+roster change: each resolves against the current set.
 
 Anthropic clients receive a `ModelInfo` object instead when the request carries
 `anthropic-version`; `GET /v1/models` then returns `{data, has_more, first_id,
@@ -439,7 +466,10 @@ no implicit `.env`. The user-facing tables are in
 | Quota probe deadline | 15 seconds, capped by `--timeout-ms`; disabled when that is 0 | `auth.mjs` |
 | Refresh attempts | 3, waiting 400 ms then 800 ms | `auth.mjs` |
 | Lock wait and staleness | 5 seconds, 2 minutes | `store.mjs` |
-| Default max output | 32,000 tokens | `catalog.mjs` |
+| Catalogue fetch deadline | 15 seconds | `roster.mjs` |
+| Catalogue response cap | 2 MB | `roster.mjs` |
+| Catalogue reuse window | 15 minutes | `roster.mjs` |
+| Default max output | 32,000 tokens for reviewed rows without a published cap | `catalog.mjs` |
 | Default body limit | 32 MiB | `config.mjs` |
 | Default idle and request timeouts | 120 seconds each; request deadline also covers capped non-OK error-body reads | `config.mjs` |
 | Default bind | `127.0.0.1:8790` | `config.mjs` |
@@ -459,6 +489,7 @@ can bypass it.
 | OIDC id token and refresh token (experimental) | Credential file, process memory | Acting as the account; the refresh token is single-use |
 | Static Vibe key | Environment, key file, or process memory | Same authority as the token pair |
 | Organization and workspace ids | Credential file, tenant file, request headers | Identify the billed tenant |
+| Model roster cache | Data directory, mode `0600` | Model ids and capabilities for one identity; no token |
 | Conversation content | Process memory and the upstream request | Prompts and answers may be sensitive |
 | Client token | Process memory | Grants use of the proxy, not of the account directly |
 
@@ -597,8 +628,12 @@ stderr if logs must be kept, and treat the result as account-adjacent material.
   the API allowance.
 - On a non-loopback bind without `--public-host`, any `Host` is accepted, since
   the external name is unknown to the process.
-- The catalogue is static. A model the account cannot use still appears, and the
-  upstream error is surfaced rather than filtered.
+- Membership follows the seat's live roster. A reviewed id the seat omits is not
+  served; a live id the table lacks is served with unknown pricing, null context
+  when the vendor is silent, and no output cap. A failed fetch falls back to the
+  identity-scoped cache, then to the reviewed rows, and the startup line names
+  which state is active. A model the account cannot run is surfaced by the
+  upstream error, not pre-filtered.
 - POSIX file modes are advisory on Windows; the per-user directory is the
   boundary.
 - There is no rate limiting. A local process that holds the token can consume
@@ -616,7 +651,8 @@ The suite runs offline with `node --test test/` and needs no credential.
 | File | Covers |
 |---|---|
 | `test/config.test.mjs` | `VIBE_API_KEY` only, ambient `MISTRAL_API_KEY` ignored, non-loopback token rule |
-| `test/shape.test.mjs` | Metadata, privacy, allowlist, message whitelist, clamp, turn identity, catalogue |
+| `test/shape.test.mjs` | Metadata, privacy, allowlist, message whitelist, clamp, turn identity, reviewed catalogue |
+| `test/roster.test.mjs` | Catalogue parsing, empty-versus-failure, malformed-versus-ineligible, corrupt-snapshot fallback, reviewed enrichment, unknown rows with null context, retirement, identity-scoped cache and switch invalidation, restart reuse, listing and request acceptance |
 | `test/translate.test.mjs` | SSE splits and CRLF, typed parts, modes, finish mapping, usage, assembly |
 | `test/compat.test.mjs` | Responses input and tools, Anthropic blocks and tools, response objects, named streams |
 | `test/auth-store.test.mjs` | Atomic writes, modes, lock, browser PKCE and URL validation, device grant, rotation, retry, single-flight, corrupt tenant recovery, quota classification |
@@ -628,11 +664,11 @@ without reaching Mistral.
 
 ### Change procedures
 
-1. A model change edits `CATALOG` in `catalog.mjs` and the same model in
-   `extensions/lib/provider.ts`, then the table in
+1. A reviewed model change edits `CATALOG` in `catalog.mjs` and
+   `REVIEWED_CATALOG` in `extensions/lib/catalog.ts`, then the table in
    [proxy/README.md](../proxy/README.md); the parity test in
    `tests/unit.test.ts` fails until both agree. Extend `test/shape.test.mjs` for
-   the ladder and price.
+   the ladder and price. Membership itself needs no edit: discovery supplies it.
 2. A vendor version change updates `--vibe-version` and its default in
    `config.mjs`; re-measure one turn against `GET /billing/budget` before
    trusting it.

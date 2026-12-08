@@ -8,9 +8,9 @@ clients that cannot load an extension. A third component, the capture proxy, is 
 maintainer tool for recording the wire and is never loaded by a host.
 
 The extension is a normal plugin with no child process, no Python runtime, and no
-keyring slot. Its work is threefold: describe the catalogue to the host, rewrite
-each outgoing body so the request carries the Vibe client shape, and obtain a
-credential the API accepts.
+keyring slot. Its work is threefold: discover the seat's current models and
+enrich them, rewrite each outgoing body so the request carries the Vibe client
+shape, and obtain a credential the API accepts.
 
 This page describes components, the request path, state ownership, and the
 reasoning behind the module split. The wire contract itself is
@@ -35,6 +35,7 @@ flowchart LR
   subgraph EXT["extensions/"]
     IDX["index.ts"]
     PROV["lib/provider.ts"]
+    CAT["lib/catalog.ts"]
     REQ["lib/request.ts"]
     NATIVE["lib/native.ts"]
     METER["lib/usage.ts"]
@@ -46,6 +47,7 @@ flowchart LR
   subgraph STATE["Local state"]
     TEN["tenant cache"]
     QUO["quota cache"]
+    ROS["roster cache"]
     UI["display preferences"]
   end
   API["api.mistral.ai"]
@@ -54,12 +56,17 @@ flowchart LR
   REG -->|provider stream| NATIVE
   IDX -->|ui.setStatus| FOOT
   IDX --> PROV
+  IDX --> CAT
   IDX --> PLAN
   IDX --> BRAND
+  PROV --> CAT
   PROV --> PLAN
+  CAT --> ROS
+  CAT --> API
   NATIVE -->|delegate once| TR
   NATIVE --> REQ
   NATIVE --> PLAN
+  REQ --> CAT
   REG --> METER
   METER --> PLAN
   USAGE --> IDX
@@ -78,11 +85,12 @@ flowchart LR
 
 | Component | Role |
 |---|---|
-| OMP host | Registers the provider, projects each model through its internal allowlist, owns the credential store, the session store, the transport, and the chat stream watchdog. Resolves a provider header function on every request. |
+| OMP host | Registers the provider, projects each model through its internal allowlist, owns the credential store, the session store, the transport, and the chat stream watchdog. Calls `fetchDynamicModels` and resolves a provider header function on every request. |
 | `extensions/index.ts` | Registers the provider stream, usage adapter, login entry, thin footer lifecycle, and `/mistral-vibe`; no global request hook or independent poll timer. |
-| `extensions/lib/provider.ts` | Static description of the client and the catalogue: the metadata block, the header function, the per-model compat flags, the reasoning clamp, and the login entry. |
-| `extensions/lib/request.ts` | The per-call rewrite that a static body block cannot express, including the turn classifier and the `reasoning_content` strip. |
-| `extensions/lib/native.ts` | Composes request payload callbacks, applies selected-credential tenant headers, shapes last, and delegates once to OMP's public OpenAI adapter. |
+| `extensions/lib/provider.ts` | Description of the client and the provider record: the metadata block, the header function, the per-model compat flags, the login entry, and the discovery callback that defers membership to `catalog.ts`. |
+| `extensions/lib/catalog.ts` | Live membership: fetch, boundary validation, reviewed enrichment, unknown-pricing projection, identity-scoped roster cache, and the failure policy behind every outcome. |
+| `extensions/lib/request.ts` | The per-call rewrite that a static body block cannot express, including the turn classifier, the `reasoning_content` strip, and the per-row effort clamp. |
+| `extensions/lib/native.ts` | Composes request payload callbacks, applies selected-credential tenant headers, passes the active row's ladder, shapes last, and delegates once to OMP's public OpenAI adapter. |
 | `extensions/lib/usage.ts` | Reads selected-credential quota with the host fetch/signal and returns scoped native usage reports without treating informational counters as enforcement. |
 | `extensions/lib/plan.ts` | The risk gate and the method menu, the three sign-in flows, refresh, tenant discovery and its cache, quota reads and their cache, and the token-endpoint retry policy. |
 | `extensions/lib/browser-signin.ts` | The official console PKCE flow: URL validation, polling, retry/backoff, and the API-key exchange. |
@@ -91,6 +99,7 @@ flowchart LR
 | `extensions/lib/branding.ts` | Reads the wordmark from `assets/` and prepends it to command output. |
 | Tenant cache | The organization and workspace the request names, mode `0600`. |
 | Quota cache | The last seat and API meters, mode `0600`, no token. |
+| Roster cache | The last successful live catalogue for one profile, endpoint, credential, and tenant; model facts only, no token. |
 | Display preferences | The status-bar form and context-suffix choice, mode `0600`. |
 | `api.mistral.ai` | `https://api.mistral.ai/v1` for chat, models, workspaces, and budget. |
 | `console.mistral.ai` (or `MISTRAL_VIBE_CONSOLE`) | The browser sign-in that mints a long-lived Vibe API key. |
@@ -166,6 +175,10 @@ Ordering that the design depends on:
   The provider-scoped stream receives the exact selected request key, removes
   stale tenant-header copies case-insensitively, and adds only that identity's
   explicit tenant. Plain API keys carry neither tenant header.
+- Discovery captures profile, endpoint, credential, and tenant before its first
+  await; only the newest attempt may publish status; a cancellation writes
+  nothing. A malformed catalogue payload falls back, while valid but ineligible
+  entries are skipped; a missing context or output cap stays explicit `null`.
 - A refresh resolves the selected tenant and convenience quota before the
   rotating token POST. OMP persists only after the handler returns, so the
   extension makes that POST once and performs no asynchronous validation after
@@ -194,7 +207,8 @@ Ordering that the design depends on:
 | File | Responsibility |
 |---|---|
 | `extensions/index.ts` | Registers the provider/login, wires the thin footer lifecycle and credential invalidation, and serves `/mistral-vibe`. |
-| `extensions/lib/provider.ts` | Owns every static description: the catalogue, the model projection, the metadata block, the header function, and the clamp that keeps `reasoning_effort` valid. |
+| `extensions/lib/provider.ts` | Describes the client and the provider record: metadata block, header function, per-model compat flags, the login entry, and the discovery callback. Membership and pricing policy live in `catalog.ts`. |
+| `extensions/lib/catalog.ts` | Owns membership and enrichment: the reviewed table, boundary-validated live entries, unknown-price rows, the identity-scoped roster cache, and the success/failure/`401` policy. |
 | `extensions/lib/request.ts` | Rewrites the per-call fields as the body leaves, strips `reasoning_content`, derives the turn from the transcript, and applies strict privacy mode. |
 | `extensions/lib/native.ts` | Owns provider-scoped delegation, exact selected-tenant headers, and final request shaping without replacing native transport or parsing. |
 | `extensions/lib/usage.ts` | Projects selected-credential quota into native usage; enforced seat limits require explicit `payg === false`. |
@@ -207,11 +221,11 @@ Ordering that the design depends on:
 | `tests/unit.test.ts` | Contract checks for shaping, headers, pricing, and the auth flow. |
 | `proxy/` | Standalone server for non-OMP clients; see its own pages. |
 
-Dependencies point one way. `index.ts` calls the modules; `request.ts` calls
-`provider.ts` for the reasoning clamp; `provider.ts` calls `plan.ts` for headers
-and the base URL; `plan.ts` and `device-auth.ts` take their deadline from
-`http.ts` and import nothing from the provider, so both can be reused unchanged
-by another harness.
+Dependencies point one way. `index.ts` calls the modules; `request.ts` and
+`provider.ts` call `catalog.ts` for the reviewed fallback and the projection;
+`catalog.ts` calls `plan.ts` for the base URL, headers, and the scoped cache path;
+`plan.ts` and `device-auth.ts` take their deadline from `http.ts` and import
+nothing from the provider, so both can be reused unchanged by another harness.
 
 The current state of the suites is recorded in [development.md](development.md) and
 re-checked before release. Commands are in that page.
@@ -224,6 +238,7 @@ re-checked before release. Commands are in that page.
 | Vibe API key, no refresh token | The same credential store, marked as an API-key credential | OMP's agent database under `~/.omp/agent` | Until logout or a new sign-in |
 | Organization and workspace | Extension: selected-credential tenant binding and metadata cache | Identity-suffixed metadata under the active OMP agent directory, mode `0600` | Bound to profile, endpoint, and credential; request headers use the selected token's binding only |
 | Seat and API meters | Extension: quota metadata cache | Identity-suffixed metadata under the active OMP agent directory, mode `0600` | Also bound to organization/workspace; no selected credential means no meter; old unbound files are ignored |
+| Live roster | Extension: catalogue cache | Identity-suffixed metadata file, mode `0600`, model facts only | Bound to profile, endpoint, credential, and tenant; written only after a successful fetch; read only for the matching identity |
 | Status-bar entry | Thin footer consuming host usage reports | Host UI state, key `mistral-vibe` | Startup/turn-end/command reads; no private poll timer; guarded against late repaint; idle logout clears on next read |
 | Display preferences | Extension: preference file | `~/.omp/mistral-vibe-ui.json`, mode `0600` | Until changed by `/mistral-vibe display` |
 | Turn identity | `request.ts`, derived per call | The outgoing `messages` array | None: recomputed every request, so it survives restarts by construction |
@@ -231,10 +246,10 @@ re-checked before release. Commands are in that page.
 | OMP session id | OMP session manager | OMP's session store | The session, across resume |
 | Stream watchdog and host settings | OMP | OMP configuration | Host-owned; extensions cannot write settings |
 
-The tenant cache, the quota cache, and the display preference file are the only
-state the extension writes itself. All three are created `0600`, all three can be
-redirected to another path through an environment variable for tests, and none
-holds a token. The tenant cache is used only by the experimental device-grant credential; a
+The tenant cache, the quota cache, the live-roster cache, and the display
+preference file are the only state the extension writes itself. All are created
+`0600`, all can be redirected to another path through an environment variable for
+tests, and none holds a token. The tenant cache is used only by the experimental device-grant credential; a
 browser-minted or static API key reads the meters without it.
 
 ## Design decisions
@@ -244,7 +259,7 @@ browser-minted or static API key reads the meters without it.
 | No child process, no Python, no keyring slot | The API accepts the minted Vibe API key and the Vibe client shape directly. The device grant remains as an explicit fallback. | The provider reproduces the client identity itself, and any surface the official CLI gains later has to be reimplemented here. |
 | One login entry, gate then method | OMP's list shows one row per OAuth id, and a row per method would put the risk gate behind the host's method screen. | The sheet asks the gate first, then the method list; `MISTRAL_VIBE_METHOD` selects a method for automation, and a host that refuses a prompt falls back to its default. |
 | Provider-scoped stream | Prepared request options carry the selected key and native policy. | Provider headers keep identity/affinity only; wrapper supplies exact selected-tenant headers and delegates once to the public adapter. |
-| Catalogue with reviewed prices and output policy | OMP `19.4.8` dynamic rows carry cost, thinking, and output caps, but Vibe's declared model-catalog schema has no prices or output caps. | Live ids and capabilities still need reviewed enrichment. Host static-plus-dynamic registration is a union, not failure-only fallback; retired static ids survive successful live omission. See [models.md](models.md). |
+| Live membership with reviewed enrichment | The seat's `/model-catalog` is the only authority on which ids a credential may run, while its schema has no prices or output caps. | `models: []` plus discovery make a successful roster authoritative; reviewed rows supply price/output policy and the labelled cold-start fallback. Unknown ids are included only where the host preserves unknown pricing and null limits. See [models.md](models.md). |
 | Shape prepared payload last | Caller effort, callbacks, and native cache policy must remain authoritative. | Compose `onPayload`; no session-picker override, global request hook, or shaper-inserted cache key. |
 | Strip `reasoning_content` from the transcript | The API's assistant schema has no such field and answers `422` to a replayed one. | The shaper edits the caller's messages. Reasoning that the transcript carries as typed parts is untouched. |
 | Transcript-derived turn identity | A turn-start event fires per model call, so it cannot delimit a user turn. | No per-session counter is kept, and a host that trims the transcript yields a different message id. |
@@ -265,7 +280,10 @@ browser-minted or static API key reads the meters without it.
 | `422 extra_forbidden` inside a message | A replayed transcript carried `reasoning_content` | The shaper deletes it from every message before the body leaves. |
 | No thinking text in the host UI | The typed-parts compat key is absent or no longer honoured | Set on every model; verify with a print-thoughts run as described in [diagnostics.md](diagnostics.md). |
 | Slow or stalled turn | Upstream silence beyond the host's stream watchdog | Capture timing, then lower `providers.streamIdleTimeoutSeconds` to force a retry. |
-| A model shows `free` | All four cost rates are zero | Give every paid id its list price; see [models.md](models.md). |
+| A model shows `free` | All four cost rates are zero | Give every reviewed paid id its list price; an unreviewed id needs the host patch, not a zero row; see [models.md](models.md). |
+| A model the seat dropped is still listed | A host-side static overlay survived a successful roster | The extension registers `models: []`; check that the linked build has no static rows left |
+| A live id is missing and the status says withheld | Stock host lacks per-row pricing, so an unreviewed id cannot be shown honestly | Use a host carrying the catalogue patch; the id stays withheld rather than shown at zero |
+| Every model vanishes after a successful empty roster | The seat returned an empty catalogue for this credential | Expected; it is distinct from a network failure, which falls back to the scoped roster |
 | A message id repeats across user turns, or a tool round trip reports `main_call` | The classifier received a trimmed message list | Keep the classifier on the outgoing `messages` array; verify with a two-call capture. |
 | `Decompression error: BrotliDecompressionError` on a proxied turn, answer still arrives | Seen once behind the capture proxy with no compressed upstream body | Retry if output stops; keep the proxy off production traffic. |
 
@@ -291,9 +309,11 @@ ignored, not migrated.
   unread, and no supported path migrates it; one sign-in follows a rename.
 - The host's model projection drops unknown keys silently, so a typo in a
   catalogue key produces a model with missing features rather than an error.
-- Static catalogue edits require a restart. Authoritative live retirement,
-  unknown-price status, and cancellable credential/workspace-scoped discovery
-  remain upstream blockers; static membership is deliberate.
+- On a stock host, per-row pricing status and explicit null limits are dropped,
+  and a discovery cache is keyed by provider alone. The extension therefore
+  withholds unreviewed ids and refreshes online at session start; full behaviour
+  needs the host contract in [omp.md](omp.md#authoritative-catalogue-contract).
+  Reviewed table edits still need a restart or a discovery refresh.
 - The extension wraps provider dispatch but owns no HTTP/SSE parser or session
   store. It delegates once to OMP's public adapter and preserves native policy.
 - The extension cannot write host settings. Where a setting would help, the

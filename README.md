@@ -133,7 +133,7 @@ The request-shape approach is not new. Public projects including `dumbzombies/vi
 - API-key login validated against `GET /v1/models` and the budget endpoint; a key without a Vibe budget is refused.
 - Experimental device-grant login with tenant discovery, confirmed Vibe-budget validation, single-use refresh rotation, and tenant resolution before the token POST.
 - A plan-labelled seat meter read from OMP's native usage cache at session start, after turns, and on commands; OMP owns refresh policy.
-- Every catalogue model with Mistral list prices, per-model context windows, and per-model reasoning levels.
+- The seat's live model roster, enriched with reviewed list prices, per-model context windows, and per-model reasoning levels.
 - Reasoning clamping, so a level the picker offers is always one the model accepts.
 - Typed thinking parts rendered through OMP's `mistralReasoningContentParts` compat flag.
 - Optional strict privacy that drops the machine fingerprint and keeps the billing block.
@@ -143,7 +143,7 @@ The request-shape approach is not new. Public projects including `dumbzombies/vi
 
 | Command | Output |
 |---|---|
-| `/mistral-vibe` or `/mistral-vibe status` | Provider, endpoint, subscription, seat meter, API-allowance guard, reset date, session prefix, metadata mode, thinking note. Paints the status bar. |
+| `/mistral-vibe` or `/mistral-vibe status` | Provider, active model count and roster source, endpoint, subscription, seat meter, API-allowance guard, reset date, session prefix, metadata mode, thinking note. Paints the status bar. |
 | `/mistral-vibe quota` | The plan name and the seat meter, fetched live when possible, otherwise from cache. Paints the status bar. |
 | `/mistral-vibe doctor` | Credential presence plus live probes of the billing and model endpoints. Never prints the token. |
 | `/mistral-vibe display` | The status-bar form, the context setting, the bar style, the icon state, and a preview. |
@@ -165,6 +165,15 @@ The label carries the plan name, read from `/billing/subscription` beside the bu
 
 ## Models
 
+Membership comes from the seat, not from this table. The provider registers no
+static host rows: the model list is what `/model-catalog?surface=vibe-code`
+answers for the signed-in credential at discovery time, so an id the seat drops
+stops being listed, addressable, or accepted. The table below is the reviewed
+enrichment — list prices, display names, output policy, and reasoning levels —
+for the ids known when it was written, and it is also the labelled cold-start
+fallback when no live roster exists yet. [docs/models.md](docs/models.md) owns
+the membership and fallback rules.
+
 | Model | Context | Max out | Vision | Picker levels | USD per M: in · cached · out |
 |---|---|---|---|---|---|
 | `mistral-vibe/mistral-large-4-0` | 1M | 32k¹ | yes | low, medium, high | 0.70 · 0.07 · 2.10 |
@@ -174,9 +183,13 @@ The label carries the plan name, read from `/billing/subscription` beside the bu
 | `mistral-vibe/zai-glm-5-3-flash-vibe-free` | 262k | 32k¹ | yes | low, high, max | 0 (free tier) |
 | `mistral-vibe/deepseek-v4-1-flash-1017` | 1M | 128k | yes | low, high, max | 0.30 · 0.007 · 1.20 |
 
-¹ Mistral publishes no output cap for these ids; the provider keeps a defensive 32k cap.
+¹ These ids publish no output cap; the reviewed row keeps the CLI's defensive
+32k policy. An id with no reviewed row sends no output cap at all rather than
+inventing one.
 
-`mistral-medium-latest` is labelled deprecated in the seat catalogue. Its wire ladder accepts `none` and `high`; the picker offers `high` because `off` is a separate control. The free tier is the only id with zero rates, which is what makes OMP label it free.
+`mistral-medium-latest` is labelled deprecated in the seat catalogue. Its wire ladder accepts `none` and `high`; the picker offers `high` because `off` is a separate control. The free tier is the only reviewed id with zero rates, which is what makes OMP label it free.
+
+A live id outside the table is listed with the vendor's context window and ladder, `pricingStatus: unknown`, and no output cap — never a guessed price or a zero that would render as free. That needs a host that forwards per-row pricing state and nullable limits; on stock OMP `19.4.8` such an id is withheld and counted in `/mistral-vibe status` instead. The requirement and its fail-closed behavior are in [docs/omp.md](docs/omp.md#authoritative-catalogue-contract).
 
 Prices are Mistral's public list rates for the same tokens on the API. The seat bills as a subscription, so these figures exist to keep OMP's spend display meaningful, not to predict an invoice. Full catalogue and update procedure: [docs/models.md](docs/models.md).
 
@@ -223,7 +236,7 @@ The threat model, logging rules, proxy exposure model, and private reporting cha
 
 | Requirement | Detail |
 |---|---|
-| OMP | Current checkout tested on `19.4.8`, including live catalogue and billing checks. Earlier `19.4.4` checks remain historical. `18.14.0` or newer is required for typed thinking parts; that minimum is not a full compatibility test. |
+| OMP | `19.4.8` is the tested host, including live catalogue and billing checks. Live membership needs the dynamic-catalogue surface (`models: []` plus `fetchDynamicModels`). Honest unknown pricing and unknown caps additionally need the per-row host contract described in [docs/omp.md](docs/omp.md#authoritative-catalogue-contract); no published OMP release carries it yet, and an unpatched host withholds unreviewed live ids with a diagnostic. Earlier `19.4.4` checks remain historical. `18.14.0` or newer is required for typed thinking parts; that minimum is not a full compatibility test. |
 | A Mistral account with an active Vibe plan, or a Vibe API key | A key is generated from Code › Vibe CLI; it must expose a Vibe budget. |
 | Bun | Runs the test suite and the capture proxy. OMP loads the TypeScript extension itself. |
 | Node.js `20.10` or newer | Only for the optional standalone proxy. |
@@ -231,7 +244,7 @@ The threat model, logging rules, proxy exposure model, and private reporting cha
 
 There are no runtime dependencies and no build step. The repository holds three pieces: `extensions/` (the OMP provider, its login entry, the request hook, the status meter, and the `/mistral-vibe` command), `proxy/` (the optional standalone server), and `scripts/capture-proxy.ts` (the evidence tool behind the protocol and billing observations).
 
-Scope is one account holder using their own Vibe plan. The model catalogue is static; embeddings, OCR, audio, files, and batches are not implemented. The provider does not bypass billing, share credentials, or replace OMP's session, plugin, or skill systems.
+Scope is one account holder using their own Vibe plan. Model membership is the seat's live roster, enriched with the reviewed prices and policies in [docs/models.md](docs/models.md); embeddings, OCR, audio, files, and batches are not implemented. The provider does not bypass billing, share credentials, or replace OMP's session, plugin, or skill systems.
 
 ## Documentation
 
@@ -257,11 +270,15 @@ cd proxy && node --test test/
 omp plugin doctor
 ```
 
-Current verified state: `bun test` and the proxy suite pass, and `omp plugin doctor` reports zero errors — compare the error count, not the total, which includes every installed plugin. The counts from the last checked run are in [docs/evidence.md](docs/evidence.md).
+Last reported state: the implementation worker reports `bun test` and the proxy
+suite passing, and `omp plugin doctor` reports zero errors in the test profile —
+compare the error count, not the total, which includes every installed plugin. A
+joined rerun after the catalogue changes is still pending; counts and their class
+are in [docs/evidence.md](docs/evidence.md).
 
 ```text
 extensions/          provider registration, commands, request shaping, auth
-extensions/lib/      catalogue, headers, browser sign-in, OIDC fallback, caches, HTTP deadline
+extensions/lib/      live catalogue and reviewed enrichment, headers, browser sign-in, OIDC fallback, caches, HTTP deadline
 assets/              the wordmark printed above commands, and the banner
 scripts/             capture proxy (evidence tool)
 proxy/               optional standalone server and its tests

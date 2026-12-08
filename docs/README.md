@@ -24,7 +24,7 @@ New to the project? Read the [project README](../README.md) first, then getting-
 | Page | Read it when |
 |---|---|
 | [billing.md](billing.md) | You need to know which allowance a turn reaches, how the budget endpoint is read, or how the credential lifecycle works. |
-| [models.md](models.md) | You need the catalogue: wire ids, context windows, output caps, prices, free tier, and reasoning ladders. |
+| [models.md](models.md) | You need the catalogue: live membership, reviewed prices, context windows, output caps, free tier, and reasoning ladders. |
 | [protocol.md](protocol.md) | You need the wire contract: headers, metadata, per-call fields, streaming, and session identity. |
 | [architecture.md](architecture.md) | You need the components, request lifecycle, state ownership, or the reason behind a module boundary. |
 | [omp.md](omp.md) | You need the OMP extension surface this provider relies on, the version matrix, or the upgrade gates. |
@@ -37,7 +37,7 @@ New to the project? Read the [project README](../README.md) first, then getting-
 |---|---|
 | [README.md](../README.md) | You want the project overview, quick start, command and model summaries, or documentation map. |
 | [HANDOFF.md](../HANDOFF.md) | You need the current release state, known caveats, and deferred work. |
-| [recheck-omp-19.4.8.md](recheck-omp-19.4.8.md) | You need the OMP `19.4.6`–`19.4.8` audit: retained controls, corrected source facts, reopened findings, and unresolved runtime verification. |
+| [recheck-omp-19.4.8.md](recheck-omp-19.4.8.md) | You need the OMP `19.4.6`–`19.4.8` audit: retained controls, corrected source facts, F3's catalogue contract, and unresolved runtime verification. |
 | [SECURITY.md](../SECURITY.md) | You need the credential model, logging rules, proxy exposure model, or the private reporting channel. |
 | [LICENSE](../LICENSE) | You need the license terms. |
 

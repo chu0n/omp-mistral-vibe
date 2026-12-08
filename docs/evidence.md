@@ -172,9 +172,9 @@ Additional correction and control rows, all dated from the local date command:
 | Claim | Date | Method | Class |
 |---|---|---|---|
 | Dynamic `ProviderModelConfig` carries cost, thinking, and output cap | 2026-12-08 | cached host `extensibility/extensions/types.ts:2530–2569`; coordinator's `host-probe.ts` exercised installed OMP and retained rich dynamic prices/thinking | Verified in code — sourceVerified and runtimeReproduced host control |
-| Static and dynamic registration is a union, not failure-only fallback | 2026-12-08 | coordinator's installed-host `host-probe.ts`: retired static row survived successful nonempty and empty live rosters | Verified in code — runtimeReproduced host control |
+| Static and dynamic registration is a union on a stock host, not failure-only fallback | 2026-12-08 | coordinator's installed-host `host-probe.ts`: retired static row survived successful nonempty and empty live rosters. A static+dynamic negative; it does not test a provider with no static rows | Verified in code — runtimeReproduced host control |
 | Vibe declares reasoning/context/vision/tools/requirements but no prices/output caps at `/model-catalog?surface=vibe-code` | 2026-12-08 | cached Vibe `_constants.py`, `model_catalog/models.py`, and `config/layers/model_catalog.py` | Verified in code — sourceVerified schema, not a live response |
-| Unknown `pricingStatus` is not forwarded and remains an adoption blocker | 2026-12-08 | cached host extension-model type and projection allowlist; rich dynamic metadata does not add a pricing-status field | Verified in code — sourceVerified |
+| Unknown `pricingStatus` is not forwarded by stock `19.4.8` and blocks unknown-price rows there | 2026-12-08 | cached host extension-model type and projection allowlist; rich dynamic metadata does not add a pricing-status field. The pinned host patch adds the field; see the catalogue contract source read below | Verified in code — sourceVerified, stock host |
 | Extension-native usage is available on OMP `19.4.8` | 2026-12-08 | cached host `ProviderConfig.usage`; coordinator's `usage-probe.ts` used a synthetic adapter in actual installed OMP | Verified in code — sourceVerified and runtimeReproduced host control |
 | Native custom monthly quota rendering has a provider whitelist | 2026-12-08 | cached host `modes/interactive/status-quota.ts:16–24,67–80`: only `alibaba-token-plan`, `cursor`, `opencode-go`; not `mistral-vibe` | Verified in code — sourceVerified |
 | API guard must remain informational; PAYG above 100% must not imply blocked-seat health | 2026-12-08 | audit of separate API/seat meter semantics and Vibe PAYG footer policy; adapter constraint, not a new billing control | Verified in code — sourceVerified policy constraint |
@@ -385,6 +385,62 @@ synthetic strings through the public API in disposable temporary profiles, never
 an external credential-database editor. The earlier live billing evidence still
 describes the earlier checkout, not a renewed guarantee after these corrections.
 
+## Catalogue contract source read 2026-12-08
+
+This documentation pass read the working tree and the pinned host checkout. It
+ran no credential, network, or inference request, and built no host. A source
+read is not a runtime result; the coordinator's acceptance run is still owed.
+
+| Claim | Date | Method | Class |
+|---|---|---|---|
+| The extension registers `models: []` with `fetchDynamicModels` and a discovery cache scope | 2026-12-08 | `extensions/lib/provider.ts` and `extensions/index.ts` read: empty static list; hook passing the resolved key and `context.signal`; `dynamicModelsCacheScope` as pure identity returning a digest of profile, base URL, credential, and tenant; host `capabilities.modelCatalog` read at registration | Verified in code — sourceVerified, no runtime test |
+| Live membership is authoritative, with empty-versus-failure and `401` handling | 2026-12-08 | `extensions/lib/catalog.ts` read: catalogue parser returns `null` for a non-catalogue and `[]` for a successful empty body; a malformed entry invalidates the payload while a valid but ineligible one is skipped; `401`/`403` yields an empty roster; failures read the identity-scoped roster then the reviewed fallback; a generation counter keeps an older attempt from overwriting status; a corrupt stored roster is treated as absent | Verified in code — sourceVerified |
+| Unreviewed live ids carry explicit unknown state and no invented cap | 2026-12-08 | `unpricedModelConfig()`: `pricingStatus: "unknown"`, `maxTokens: null`, `contextWindow: entry.contextWindow ?? null`, vendor ladder; withheld only when the host lacks per-row pricing | Verified in code — sourceVerified |
+| Status reports active membership, not the enrichment length | 2026-12-08 | `extensions/index.ts` `membershipText()`: host model list count plus the catalogue outcome, withheld count, and detail | Verified in code — sourceVerified |
+| The proxy discovers membership independently and scopes its cache | 2026-12-08 | `proxy/roster.mjs`, `proxy/server.mjs` read: fetch at startup and before lookups, 15-minute reuse, cache filename digest of upstream/credential/tenant, identity adoption that invalidates a previous roster before the TTL check, per-identity single-flight, corrupt-snapshot fallback, 2 MB bounded body, reviewed fallback, live lookup for list/detail/request acceptance | Verified in code — sourceVerified, no runtime test |
+| The proxy keeps an unreviewed id with unknown context | 2026-12-08 | `proxy/roster.mjs` `unpricedModel()`: `contextWindow: entry.contextWindow ?? null`, `pricingStatus: "unknown"`, no `maxOutput`; `proxy/test/roster.test.mjs` asserts the null context | Worker-reported test result; coordinator runtime check owed |
+| The canonical host handshake matches the pinned source | 2026-12-08 | `.git/omp-native-audit/host-contract/contract.md` read against `.git/omp-native-audit/host-fix` diffs: three capability flags, per-row pricing, nullable caps, scope-before-read fail-closed semantics, and the listed host tests | Verified in code — source read, no build |
+| The proxy's `models` CLI is labelled offline policy data | 2026-12-08 | `proxy/main.mjs` `runModels()`: prints reviewed rows and "offline policy data, not live membership" | Verified in code — sourceVerified |
+| The host patch is retained as a reproducible unified diff | 2026-12-08 | `host-patches/omp-19.4.8-dynamic-catalogue.patch`: 845 lines, 10 files, no CR bytes; `git apply --check` and a full apply both succeed in a disposable worktree at pinned `72d16a4da381d0a95df762298decd38a9cb060c1` | Verified in code |
+| The host patch adds per-row pricing, null limits, discovery context, and capability flags | 2026-12-08 | Source diff read: `pricingStatus`/`omitMaxOutputTokens` and nullable `contextWindow`/`maxTokens` in `extensions/types.ts`; `dynamicModelsCacheScope` and the second callback argument; a frozen `capabilities.modelCatalog` record in `loader.ts`; hashed cache namespace and fail-closed missing scope in `model-registry.ts`; explicit-null preservation in `custom-models.ts` | Verified in code — sourceVerified and built |
+| Relative documentation file targets and heading anchors exist after the catalogue edits | 2026-12-08 | Python standard-library check over README, HANDOFF, SECURITY, proxy README, and `docs/*.md`: 18 files, 281 relative links, 0 missing targets; 34 fragment references, 0 broken anchors | Verified in code |
+| Catalogue fixes pass the offline suites | 2026-12-08 | Implementation worker report: `bun test` 285 pass, Node proxy 160 pass, 0 failures, after concurrency, abort, body-cap, corrupt-cache, missing-context, and malformed-versus-ineligible fixes | Worker-reported; not joined or coordinator rerun |
+
+The reviewed rows remain the price and output policy. Their presence in the
+extension and proxy tables does not establish membership, and the host patch's
+source presence does not establish built behavior.
+
+## Dynamic catalogue joined acceptance 2026-12-08
+
+The coordinator independently reran every offline suite after the final
+production edits, then built and drove the patched host. No credential value,
+tenant identifier, or meter response was printed or stored by the harness.
+
+| Claim | Date | Command or call and observed result | Class |
+|---|---|---|---|
+| Final offline suites pass | 2026-12-08 | `bun test`: 288 pass, 0 fail, 705 assertions, 10 files, 26.12 seconds. `npm run test:proxy`: 162 pass, 0 fail, 0 skipped, 8.36 seconds | Verified in code |
+| The retained patch applies to the pinned release | 2026-12-08 | `host-patches/omp-19.4.8-dynamic-catalogue.patch` applied with `git apply --check` then `git apply` in a disposable worktree at `72d16a4…`; 10 files changed; 0 CR bytes | Verified in code |
+| The patched host builds and identifies as the pinned release | 2026-12-08 | `bun run --cwd=packages/coding-agent build` produced a 318 MiB `dist/omp.exe`; `dist/omp.exe --version` printed `omp/19.4.8` | Verified in code — runtimeReproduced |
+| Successful live membership is authoritative with per-row price and unknown limits | 2026-12-08 | Isolated temporary HOME/profile, loopback `/model-catalog` with the six reviewed ids plus a synthetic novel id with no context window; `models -e <probe> mistral-vibe --json` listed 7 ids; free row `pricingStatus: "free"`, paid row `"fixed"`, novel row `"unknown"` with `maxTokens: null` and `contextWindow: null` | Measured — synthetic catalogue, no vendor call |
+| A malformed catalogue is a failure, not a retired roster | 2026-12-08 | Loopback `{models:[null]}` after a good roster: `models refresh` returned the previous 7-row roster instead of an empty list | Measured — synthetic catalogue |
+| A successful empty roster is authoritative and failure keeps that empty last-good | 2026-12-08 | Loopback `{models:[]}`: `models refresh` returned 0 rows. A later HTTP 500 returned 0 rows, not the reviewed rows | Measured — synthetic catalogue |
+| A smaller successful roster retires omitted ids | 2026-12-08 | Loopback single reviewed id with `max_context_length: 12345`: list contained exactly that id with context 12345 | Measured — synthetic catalogue |
+| Discovery cache is isolated by credential across restart/offline | 2026-12-08 | With the upstream stopped after caching: key A listed its 7-id roster from cache; key B listed the 6 reviewed fallback ids and never the novel id | Measured — synthetic keys |
+| Stock `19.4.8` remains fail-closed | 2026-12-08 | Same loopback catalogue on the Scoop `omp`: 6 reviewed ids, novel id absent; statuses `fixed` ×5 and `unknown` for the zero-rate row | Measured — stock host |
+
+Harness details: `.git/omp-native-audit/joined/` drove the built executable with
+a disposable HOME, synthetic runtime keys, and loopback only. The probe registers
+the real checkout provider shape, drops `oauth`, and sets the synthetic key; the
+host capability record was observed by the extension. `models -e <file>` was
+required: `-e` is a subcommand flag, not a top-level one. The catalogue payload
+field is `label`, not `name`. The temporary tree was removed afterwards.
+
+The patch is retained at
+[`host-patches/omp-19.4.8-dynamic-catalogue.patch`](../host-patches/omp-19.4.8-dynamic-catalogue.patch)
+with reproduction steps in [omp.md](omp.md#reproducing-the-patched-host). It is
+not installed, published, or part of any OMP release. The Scoop binary remains
+the stock build, where unknown-pricing ids are withheld.
+
 ## Verification snapshot
 
 Recorded on 2026-12-05 with OMP 19.4.4 and Node 20 or newer for the proxy.
@@ -413,7 +469,8 @@ credential and made no seat turn.
 | Will the host pass request or session context to a header function? | would let affinity follow the session instead of the process | a host API change plus a mock-provider test |
 | Does the client shape keep reaching the seat after further vendor changes? | it is the reason the provider exists | repeat the dated control monthly and after any vendor notice |
 | What levels does DeepSeek document? | the offered ladder is an inference | a vendor page, or a per-level rejection test |
-| Can dynamic catalogue adoption preserve honest unknown pricing and retire omitted models? | Rich host rows work, but `pricingStatus` is not forwarded and static-plus-dynamic union keeps retired ids | explicit enrichment/retirement policy and plugin-specific tests |
+| Can a built host carry per-row unknown pricing, null limits, and a scoped discovery cache? | Answered for the built pinned host; no published OMP release carries the patch, so stock hosts still withhold such ids | already measured in [Dynamic catalogue joined acceptance](#dynamic-catalogue-joined-acceptance-2026-12-08); re-measure only on a new host build |
+| Can an installed Scoop `19.4.8` be made to show unknown-priced live ids? | It drops per-row pricing and nullable limits; the extension deliberately withholds those ids there | install a host carrying the patch, or keep the fail-closed behavior |
 | Does the live API answer `400` for `minimal` and `xhigh` on Large 4? | the vendor page says they are not accepted, but no status code is recorded | one call per rejected value |
 | What is the effective stream watchdog when the host setting is `-1`? | a guide cannot name a fixed default without it | a stalled-stream test with timing |
 | Can the capture proxy's streamed response trigger a spurious decode error in the host? | seen once behind the proxy, not in production | a repeat with response encoding recorded |

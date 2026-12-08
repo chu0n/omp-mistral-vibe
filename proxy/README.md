@@ -150,7 +150,9 @@ fallback writes the OIDC pair and its tenant cache:
 | Linux | `$XDG_CONFIG_HOME/mistral-vibe-proxy`, else `~/.config/mistral-vibe-proxy` |
 
 `--data-dir` or `MISTRAL_VIBE_PROXY_HOME` moves it. `serve`, `login`, and
-`logout` refuse a data directory inside a git worktree. `node main.mjs logout`
+`logout` refuse a data directory inside a git worktree. A model-catalogue cache
+file sits beside the credential, named by a digest of upstream, credential, and
+tenant; it holds model facts only and no token. `node main.mjs logout`
 removes the stored credential, either the minted API key or the OIDC pair, and
 the tenant cache; a static key from the environment remains active.
 `node main.mjs status` reports the credential state and the seat meters;
@@ -259,8 +261,8 @@ do not treat it as billable or exact.
 
 ### OMP custom provider
 
-Add a provider to `~/.omp/agent/models.yml`. Discovery fills the six seat
-models, so the ids stay authoritative:
+Add a provider to `~/.omp/agent/models.yml`. Discovery lists the proxy's live
+roster, so the ids stay authoritative:
 
 ```yaml
 providers:
@@ -293,8 +295,8 @@ to exercise those dialects through OMP.
 | `/v1/responses` | `POST` | OpenAI Responses; stream and non-stream; function tools |
 | `/v1/messages` | `POST` | Anthropic Messages; stream and non-stream; client tools |
 | `/v1/messages/count_tokens` | `POST` | Conservative input-token estimate, not exact |
-| `/v1/models` | `GET`, `HEAD` | The six seat models |
-| `/v1/models/<id>` | `GET`, `HEAD` | One model; case-insensitive id and aliases |
+| `/v1/models` | `GET`, `HEAD` | The active live roster |
+| `/v1/models/<id>` | `GET`, `HEAD` | One live model; case-insensitive id and aliases |
 | `/healthz` | `GET`, `HEAD` | Liveness only; no credential detail; no auth |
 | `/v1/proxy/status` | `GET`, `HEAD` | Modes, credential kind, token lifetime, tenant prefix |
 | `/v1/proxy/quota` | `GET`, `HEAD` | Seat and API meters, filtered |
@@ -307,12 +309,20 @@ Every model route also answers without the `/v1` prefix. Nothing else exists:
 no embeddings, OCR, audio, files, batches, server-side Responses state, or
 account pool. Discovery exists only through the `/v1/models` list.
 
-`GET /v1/models` returns ids, context windows, output caps, vision flags,
-`reasoning_effort` ladders, and list prices (USD per million tokens). A
-provider prefix is stripped before lookup, and these public aliases resolve:
+`GET /v1/models` lists the active roster: ids, context windows, output caps when
+known, vision flags, `reasoning_effort` ladders, `pricing_status`, and list
+prices (USD per million tokens). Membership is the seat's live catalogue, fetched
+at startup and refreshed while the process runs; the rows below are the reviewed
+policy used for ids the seat still lists, and the labelled fallback when no roster
+can be fetched. A model the seat omits is not listed and is not accepted. A live
+id outside the table is listed with unknown pricing and no invented output cap.
+A provider prefix is stripped before lookup, and these public aliases resolve:
 `mistral-large`, `mistral-large-4`, `mistral-large-latest`, `mistral-medium`,
 `mistral-medium-3.5`, `glm-5.3`, `glm-5.3-flash`, and
-`deepseek-v4.1-flash`. The response always names the canonical seat id.
+`deepseek-v4.1-flash`. An alias resolves only while its target is live. The
+response always names the canonical seat id.
+
+The table below is reviewed policy, not the expected roster:
 
 | Model | Context | Max out | Vision | `reasoning_effort` | in / cached / out |
 |---|---|---|---|---|---|
@@ -329,8 +339,9 @@ and their generic default are documented in [docs/models.md](../docs/models.md).
 
 The 32k value is output policy: Large 4, Medium 3.5, and the free-tier id have
 no published output cap in the recorded sources. It is not a measured backend
-ceiling. A client `max_tokens` or `max_completion_tokens` wins over the table.
-Context windows are not compaction thresholds; see
+ceiling. A client `max_tokens` or `max_completion_tokens` wins over the table. A
+live id with no reviewed row omits `max_output_tokens` rather than inheriting a
+default, and reports `context_length: null` when the vendor supplies none. Context windows are not compaction thresholds; see
 [docs/models.md](../docs/models.md#context-window-versus-compaction-threshold).
 
 ## Thinking
@@ -370,7 +381,7 @@ requests return `502`, not a successful partial answer.
 | `logout` | Remove the stored credential and tenant cache; a static API key remains active |
 | `status` | Credential state, lifetime where applicable, seat meters |
 | `doctor` | `GET /models` and `GET /billing/budget` with the credential |
-| `models` | Print the model ids and their ladders |
+| `models` | Print the reviewed rows and ladders as offline policy data, not live membership |
 
 ## Flags
 
@@ -473,8 +484,11 @@ exposure model.
   may bill the API allowance.
 - A non-loopback bind without `--public-host` accepts any `Host` header; the
   guard is strict only where the external name is known.
-- The catalogue is static. A model the account cannot use still appears, and
-  the upstream error is surfaced rather than filtered.
+- Membership follows the seat's live roster. A reviewed id the seat omits is not
+  served, a live id the table lacks is served with unknown pricing and no output
+  cap, and a failed fetch falls back to the identity-scoped cache then to the
+  reviewed rows. The startup line names the active state. A model the account
+  cannot run is surfaced by the upstream error.
 - There is no rate limiting and no per-client identity; the client token is one
   shared secret.
 - Logs go to stderr only. There is no file sink and no retention policy.
