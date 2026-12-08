@@ -19,6 +19,8 @@ Local changes on `dev`; no release commit or npm publication yet.
   and the host session id in `x-affinity`. An unread catalogue row gets Vibe's
   262,144 context fallback. The proxy follows the same cap and cache rules.
   — [`c54166f`](https://github.com/chu0n/omp-mistral-vibe/commit/c54166fa3c)
+- The proxy consumes `stream_options` locally instead of sending it upstream,
+  and forwards usage only when the client asks. — [`5454f14`](https://github.com/chu0n/omp-mistral-vibe/commit/5454f14117)
 - Evidence and host docs record the source-runtime checks, mock capture, live
   capture, and post-fix paid turn. — [`8973881`](https://github.com/chu0n/omp-mistral-vibe/commit/89738817d6)
 
