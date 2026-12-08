@@ -348,6 +348,10 @@ Rules that follow from the classes:
   commit. A code change with a stale document is a defect, not a follow-up.
 - New commands, flags, variables, or error messages are documented where a user
   will look for them, not only in the changelog.
+- Every changelog entry opens with its release commit:
+  `Commit: [<short sha>](https://github.com/chu0n/omp-mistral-vibe/commit/<full sha>)`.
+  Keep the version heading and Added/Changed/Fixed structure; the line records
+  provenance, not a second summary.
 
 ## Commits and review
 

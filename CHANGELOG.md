@@ -7,15 +7,16 @@ behind these entries live in [docs/evidence.md](docs/evidence.md).
 
 ## [0.2.1] - 2026-12-08
 
-### Fixed
+Commit: [`b909803`](https://github.com/chu0n/omp-mistral-vibe/commit/b9098030cb7dd40339a43cfd9253220e3353fbef)
 
-- Republished the release because npm recorded `0.2.0` metadata without
-  exposing its tarball; `0.2.0` is not installable and is superseded by this
-  version.
-- Includes the reviewed banner and the logo/trademark attribution in the
-  packaged README.
+### Changed
+
+- Republished so the packaged README carries the reviewed banner and the
+  logo/trademark attribution.
 
 ## [0.2.0] - 2026-12-08
+
+Commit: [`49f8d07`](https://github.com/chu0n/omp-mistral-vibe/commit/49f8d077b63b8be0a601894b89df955b1261177a)
 
 The first release built around the live Vibe seat catalogue and OMP's native
 provider hooks.
@@ -111,22 +112,62 @@ keep working; the first session start fetches the live roster. On a stock
 
 ## [0.1.2] - 2026-12-05
 
-- Rebuilt the README around installation, sign-in, and the first turn.
-- Recorded the released state and the release procedure in the handoff and
-  development docs.
+Commit: [`31964b1`](https://github.com/chu0n/omp-mistral-vibe/commit/31964b1b44e4d5a6e558eb18a7200433e9e555f0)
+
+### Added
+
+- The first README banner and the npm/GitHub/CI/licence badge row.
+- An anchor navigation row and a restructured quick start above the rationale.
+- Documentation for the plan label, framed login prompts, and status-bar
+  switches.
+- The release procedure in `docs/development.md`: tag-driven workflow, version
+  match, trusted publishing, and what a published version means.
+- A handoff updated to the released state.
+
+### Changed
+
+- README rebuilt around installation, sign-in, and the first turn.
+
+### Fixed
+
+- The README no longer sends readers to a checkout-only install when the
+  package is on npm.
 
 ## [0.1.1] - 2026-12-05
 
-- Published tags through GitHub Actions with npm provenance.
-- Documented installation from npm.
+Commit: [`d484d79`](https://github.com/chu0n/omp-mistral-vibe/commit/d484d79138af070877f9cc1330c2ffd0884f26cb)
+
+### Added
+
+- A GitHub Actions release workflow that runs the suite, compares the pushed
+  tag with `package.json`, and publishes through npm trusted publishing with
+  provenance.
+- Registry installation instructions in the README.
+
+### Changed
+
+- The README leads with `omp plugin install omp-mistral-vibe`; the checkout link
+  remains for development.
+- Test counts in the documentation follow the suite.
+
+### Fixed
+
+- Publishing no longer depends on a local npm credential or a one-time code.
 
 ## [0.1.0] - 2026-12-05
 
-- First public release: the Mistral Vibe plan as an OMP provider with reviewed
-  prices, thinking levels, and no child process.
+Commit: [`83c1bb0`](https://github.com/chu0n/omp-mistral-vibe/commit/83c1bb0356ebd5fd8b7fdc17c4b63a26cb9fcd86)
 
-[0.2.1]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.1.2...v0.2.0
-[0.1.2]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.1.1...v0.1.2
-[0.1.1]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.1.0...v0.1.1
+### Added
+
+- Native OMP provider for the Mistral Vibe plan with no child process.
+- Browser, API-key, and device-code sign-in behind one risk gate.
+- Six reviewed models with prices, context windows, and reasoning levels.
+- Seat meter, `/mistral-vibe` command, and typed thinking parts.
+- Standalone proxy and the capture-proxy evidence tool.
+
+[0.2.0]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.1.2...49f8d07
+[0.2.1]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.1.2...v0.2.1
+[0.1.1]: https://github.com/chu0n/omp-mistral-vibe/commit/d484d79
+[0.1.2]: https://github.com/chu0n/omp-mistral-vibe/releases/tag/v0.1.2
 [0.1.0]: https://github.com/chu0n/omp-mistral-vibe/releases/tag/v0.1.0
