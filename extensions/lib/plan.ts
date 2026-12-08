@@ -686,29 +686,42 @@ function millis(epochSeconds: number): number {
   return epochSeconds * 1_000;
 }
 
-/** The tenant the CLI would pick: its env override, else the first workspace. */
+/**
+ * The tenant the CLI would pick: its env override, else the first workspace.
+ * Vibe pages 100 at a time up to ten pages and fails when a pinned workspace is
+ * absent; it never silently bills a different workspace.
+ */
 async function discoverTenant(idToken: string, doFetch: typeof fetch, signal?: AbortSignal): Promise<PlanTenant> {
   signal?.throwIfAborted();
   const organizationId = process.env.VIBE_CLI_OIDC_ORGANIZATION_ID?.trim() ?? "";
   const workspaceId = process.env.VIBE_CLI_OIDC_WORKSPACE_ID?.trim() ?? "";
-  const response = await doFetch(`${planBaseUrl()}/users/me/workspaces?limit=100&offset=0`, {
-    headers: { authorization: `Bearer ${idToken}`, accept: "application/json" },
-    signal: boundedSignal(signal),
-  });
-  if (!response.ok) {
-    throw new Error(`Vibe workspace discovery failed (HTTP ${response.status})`);
+  const headers = { authorization: `Bearer ${idToken}`, accept: "application/json" };
+  let first: Record<string, unknown> | undefined;
+  for (let page = 0; page < 10; page += 1) {
+    signal?.throwIfAborted();
+    const response = await doFetch(
+      `${planBaseUrl()}/users/me/workspaces?limit=100&offset=${page * 100}`,
+      { headers, signal: boundedSignal(signal) },
+    );
+    if (!response.ok) {
+      throw new Error(`Vibe workspace discovery failed (HTTP ${response.status})`);
+    }
+    const payload = (await response.json()) as { workspaces?: Array<Record<string, unknown>> };
+    signal?.throwIfAborted();
+    const workspaces = Array.isArray(payload.workspaces) ? payload.workspaces : [];
+    first ??= workspaces.find((w) => typeof w.id === "string" && typeof w.organization_id === "string");
+    const chosen =
+      (workspaceId && workspaces.find((w) => w.id === workspaceId)) ||
+      (!workspaceId && organizationId &&
+        workspaces.find((w) => w.organization_id === organizationId)) ||
+      (!workspaceId && !organizationId && workspaces[0]);
+    if (chosen) return { organizationId: String(chosen.organization_id), workspaceId: String(chosen.id) };
+    if (workspaces.length < 100) break;
   }
-  const payload = (await response.json()) as { workspaces?: Array<Record<string, unknown>> };
-  signal?.throwIfAborted();
-  const workspaces = payload.workspaces ?? [];
-  const chosen =
-    (workspaceId && workspaces.find((w) => w.id === workspaceId)) ||
-    (organizationId && workspaces.find((w) => w.organization_id === organizationId)) ||
-    workspaces[0];
-  if (typeof chosen?.id !== "string" || typeof chosen?.organization_id !== "string") {
-    throw new Error("Vibe account has no workspace to bill");
-  }
-  return { organizationId: chosen.organization_id, workspaceId: chosen.id };
+  if (workspaceId) throw new Error("Pinned Vibe workspace is not accessible");
+  if (organizationId) throw new Error("No accessible Vibe workspace in the pinned organization");
+  if (first) return { organizationId: String(first.organization_id), workspaceId: String(first.id) };
+  throw new Error("Vibe account has no workspace to bill");
 }
 
 /**

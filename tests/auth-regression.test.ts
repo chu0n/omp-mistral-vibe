@@ -136,6 +136,32 @@ test("host-normalized credentials recover the tenant from standard org and proje
   expect(tenantForAccess(plain)).toBeUndefined();
 });
 
+test("refresh pages workspace discovery and honors a pinned workspace", async () => {
+  process.env.VIBE_CLI_OIDC_WORKSPACE_ID = "ws-page-2";
+  const offsets: number[] = [];
+  const send = transport((url) => {
+    if (!url.includes("/users/me/workspaces")) return undefined;
+    const offset = Number(new URL(url).searchParams.get("offset"));
+    offsets.push(offset);
+    const workspaces = offset === 0
+      ? Array.from({ length: 100 }, (_, index) => ({ id: `ws-${index}`, organization_id: "org-1" }))
+      : [{ id: "ws-page-2", organization_id: "org-2" }];
+    return json({ workspaces });
+  });
+  const next = await refreshPlan({ access: "synthetic-page-old", refresh: "synthetic-refresh", expires: 1 }, undefined, send);
+  expect(next.tenant).toEqual({ organizationId: "org-2", workspaceId: "ws-page-2" });
+  expect(offsets).toEqual([0, 100]);
+});
+
+test("refresh refuses an inaccessible pinned workspace instead of billing another", async () => {
+  process.env.VIBE_CLI_OIDC_WORKSPACE_ID = "ws-missing";
+  const send = transport((url) => url.includes("/users/me/workspaces")
+    ? json({ workspaces: [{ id: "ws-other", organization_id: "org-1" }] })
+    : undefined);
+  await expect(refreshPlan({ access: "synthetic-missing-old", refresh: "synthetic-refresh", expires: 1 }, undefined, send))
+    .rejects.toThrow("Pinned Vibe workspace is not accessible");
+});
+
 test("refresh reuses the credential's standard tenant without workspace discovery", async () => {
   let workspaceCalls = 0;
   const send = transport((url) => {
