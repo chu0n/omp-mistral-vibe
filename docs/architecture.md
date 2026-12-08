@@ -171,7 +171,7 @@ sequenceDiagram
 
 Ordering that the design depends on:
 
-- Provider headers carry only the Vibe user agent and process affinity.
+- Provider headers carry only the Vibe user agent and the request's session affinity.
   The provider-scoped stream receives the exact selected request key, removes
   stale tenant-header copies case-insensitively, and adds only that identity's
   explicit tenant. Plain API keys carry neither tenant header.

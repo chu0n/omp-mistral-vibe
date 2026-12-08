@@ -52,14 +52,14 @@ difference is measured, not documented, and is described in [billing.md](billing
 | `x-external-organization-id` | Authentication (OIDC only) | The organization id |
 | `x-external-workspace-id` | Authentication (OIDC only) | The workspace id |
 | `user-agent` | Seat attribution | `mistral-client-python/Mistral-Vibe/<version>` |
-| `x-affinity` | Seat attribution | One UUID per host process |
+| `x-affinity` | Cache affinity | The host session id, stable across resume |
 | `x-session-id` | None | The host session id; the API ignores it |
 
 `authorization` is added by the host from its credential store, not by the
 extension. Transport headers such as `content-type` and `content-length` belong to
 the host's HTTP client and are not part of this contract.
 
-Provider headers carry the Vibe user agent and process affinity. The
+Provider headers carry the Vibe user agent and the request's session affinity. The
 provider-scoped stream adds tenant headers only from the exact selected
 request key's explicit binding, removing stale model/caller tenant copies first.
 Plain keys carry no tenant. Native adapter authorization and stream parsing
@@ -100,19 +100,21 @@ parallel_tool_calls, reasoning_effort
 | `stream` | `true` | SSE response |
 | `metadata` | The client block | See below |
 | `tools` | Tool definitions | Present when tools ride along |
-| `parallel_tool_calls` | `true` | Pinned statically by the extension |
+| `parallel_tool_calls` | `true` | Only when tools ride along |
 | `reasoning_effort` | Per model | The only reasoning field the API accepts |
 
-The client sends no `max_tokens`, no `stream_options`, and no `store`. Everything
-outside this list reaches the wire because a host added it, and only the fields
-described below survive.
+The client sends no implicit `max_tokens`, no `stream_options`, no
+`prompt_cache_key`, and no `store`. An explicit caller `maxTokens` is the only
+cap that survives. Everything outside this list reaches the wire because a host
+added it, and the shaper removes the known additions.
 
 ### What the host adds
 
 | Field | Added by the host | Accepted | Handling |
 |---|---|---|---|
-| `stream_options.include_usage` | Yes | Yes | Kept; it is how usage arrives |
-| `max_tokens` | Only a published model cap | Yes | The compat block names the field `max_tokens`; policy budgets are not sent |
+| `stream_options.include_usage` | Yes | Yes | Removed before the wire; usage still arrives |
+| `max_tokens` | Host mapping of `maxTokens` | Yes | Removed unless the caller set it explicitly |
+| `prompt_cache_key` | Yes, under native cache policy | Yes | Removed; affinity carries the session |
 | `store: false` | Yes, for unrecognised hosts | No, `422` | `supportsStore: false` suppresses it |
 | `x-session-id` | Header | Ignored | Left in place |
 
@@ -268,34 +270,19 @@ touch them.
 
 `metadata.session_id` is a client-supplied label. The API does not resolve it to a
 server-side object: the conversation travels in `messages`, which every request
-repeats. The only server-side state the label can influence is the prompt cache,
-through `prompt_cache_key`.
+repeats. The label describes the session; `x-affinity` is the value that keeps
+cache routing stable across a resume.
 
 The consequences are worth stating plainly. A wrong session id does not corrupt a
 conversation, and a reused one does not merge two. It changes cache behaviour and
 the shape of the billing evidence, nothing else.
 
-The provider stream uses request/session identity for `metadata.session_id`,
-falling back to its process identity when absent. It does not write
-`prompt_cache_key`: OMP's native cache policy owns session-derived defaults,
-explicit per-request keys, and `cacheRetention: "none"`.
-
-Three values that coincide in the official client diverge here:
-
-| Value | Official client | This project |
-|---|---|---|
-| `metadata.session_id` | The persisted session id | The host session id |
-| `x-affinity` | The same session id | One UUID per process |
-| `prompt_cache_key` | Not sent | Native policy: default session key, explicit request key, or absent under retention none |
-
-Process affinity preserves the captured client identity. Cache policy is separate:
-the shaper must not force a session key over a caller's explicit key or
-retention-none choice.
-
-With several sessions in one process, turn fields follow each request's
-transcript and affinity remains shared. Cache identity follows native policy,
-including explicit caller keys and retention none. No cache-hit-rate consequence
-of interleaving is established by the current synthetic checks.
+The provider stream uses the host session id for `metadata.session_id` and
+`x-affinity`, falling back to its process identity only when no session id is
+available. It sends no `prompt_cache_key`. A resumed session therefore keeps the
+same affinity, matching Vibe 3.2.1. Vibe's headless mode names itself
+`vibe_programmatic`; the extension uses the interactive `vibe_client`, which is
+the mode OMP runs. `call_source` is the billing selector in both.
 
 ## Prompt cache
 
@@ -312,9 +299,8 @@ two-turn session showed the effect directly: the first turn read 0 cached tokens
 from 11 437 prompt tokens, the second read 11 264 cached tokens and sent 266 fresh
 input tokens.
 
-`prompt_cache_key` is a documented hint rather than a guarantee. It is also the
-one place where this project deliberately differs from the captured client
-request, which sends no such field and relies on affinity for the same purpose.
+The cache key is affinity, not a request-body hint: the shaper removes
+`prompt_cache_key`, and Vibe 3.2.1 sends no such field either.
 
 ## SSE framing
 
@@ -429,8 +415,8 @@ Three signals close a stream.
 on the last chunk of the choice. A `tool_calls` finish is what produces the second
 HTTP request of a turn.
 
-Usage is only requested explicitly: the host adds `stream_options.include_usage`
-and the API accepts it. The closing chunk carries `prompt_tokens`,
+The shaper removes the host's `stream_options.include_usage`; Mistral still sends
+usage without it, as the live Vibe and plugin turns show. The closing chunk carries `prompt_tokens`,
 `completion_tokens`, `prompt_tokens_details.cached_tokens`, and
 `completion_tokens_details.reasoning_tokens`. A first turn reports
 `cached_tokens: 0`.
@@ -507,10 +493,7 @@ shown.
   ],
   "temperature": 1,
   "stream": true,
-  "stream_options": { "include_usage": true },
   "reasoning_effort": "high",
-  "parallel_tool_calls": true,
-  "prompt_cache_key": "<session id>",
   "metadata": {
     "agent_entrypoint": "cli",
     "agent_version": "3.2.1",
@@ -521,7 +504,7 @@ shown.
     "os_version": "10.0.26300",
     "version": "3.2.1",
     "terminal_emulator": "windows_terminal",
-    "session_id": "<session id>",
+    "session_id": "<host session id>",
     "call_type": "main_call",
     "call_source": "vibe_code",
     "host_kind": "local",
@@ -530,11 +513,10 @@ shown.
 }
 ```
 
-By default, `max_tokens` is sent only where the vendor publishes a cap (128 000
-for GLM and DeepSeek). The 32 000/16 384 planning defaults are not wire caps.
-The native wrapper uses request-local omission before caller payload hooks;
-explicit caller limits still follow OMP's native output policy, and hook
-replacements survive even when they equal a planning default.
+No implicit `max_tokens` is sent, including on rows with a published vendor
+maximum. The 32 000/16 384 local budgets are planning values only. The native
+wrapper uses request-local omission before caller payload hooks; an explicit
+caller limit survives, and hook replacements still win.
 The metadata members are exactly the values tabulated above; nothing else is added.
 
 ## Re-verifying the contract

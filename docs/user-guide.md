@@ -168,7 +168,7 @@ The provider sends what the Vibe CLI sends, derived from the running host:
 | Data | Default | `MISTRAL_VIBE_PRIVACY=strict` |
 |---|---|---|
 | Bearer token and tenant headers | Sent | Sent |
-| `user-agent`, `x-affinity`, `prompt_cache_key` | Sent | Sent |
+| `user-agent`, `x-affinity` | Sent | Sent |
 | Billing metadata: `client_name`, `call_source`, `call_type`, `session_id`, `message_id`, `host_kind` | Sent | Sent |
 | Machine fields: `os`, `arch`, `os_version`, `terminal_emulator` | Sent | Dropped |
 | Prompt, tool definitions, model id | Sent | Sent |

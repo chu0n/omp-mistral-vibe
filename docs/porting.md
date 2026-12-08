@@ -65,26 +65,19 @@ the proxy's job rather than the host's.
 | Custom base URL per provider | All traffic sits under `{base}`: `/chat/completions`, `/models`, `/billing/budget`. | The seat is unreachable. No workaround; an API-key provider cannot be repointed. |
 | Request headers on every request | `user-agent`, `x-affinity`, and, for OIDC, the two `x-external-*` tenant ids ride on every request. | The id token alone returns `401 Invalid API Key`, or bills the API allowance without the shape. |
 | Bearer injection from a credential store | The bearer is the OIDC id token, refreshed before its roughly fifteen-minute expiry, or a long-lived Vibe API key. | Tokens must be pasted by hand and die mid-session; rotation cannot happen unless the host stores a refresh token or a key. |
-| Request-body hook (inspect and rewrite each payload) | Per-call `metadata`, `reasoning_effort`, `temperature`, `prompt_cache_key`, and removal of host-added fields. | The body is static for the process: `message_id` and `call_type` freeze, and a host-added `store` or `thinking` is rejected with `422`. |
+| Request-body hook (inspect and rewrite each payload) | Per-call `metadata`, `reasoning_effort`, `temperature`, and removal of host-added fields. | The body is static for the process: `message_id` and `call_type` freeze, and a host-added `store` or `thinking` is rejected with `422`. |
 | OAuth device grant with refresh | Sign-in without a redirect URI, and rotation before expiry. | Sign-in becomes manual and the refresh token is never traded; a lost rotation is unrecoverable. |
-| Session id access | `metadata.session_id`, `prompt_cache_key`, and the transcript's user-message count. | Falls back to one process id: the session no longer survives resume in the metadata and the cache hint stops tracking the session. |
+| Session id access | `metadata.session_id`, `x-affinity`, and the transcript's user-message count. | Falls back to one process id: the session no longer survives resume in metadata or affinity. |
 | Model catalogue with prices | Non-zero `cost` rates are what display a per-million figure; a zero-rate extension card shows unknown pricing, never `free`. | A zero-rate card is ambiguous: the host cannot distinguish free from unknown, and paid rows without prices show no figure |
 | Dynamic catalogue membership | A discovery callback with the resolved key, optionally a cancellable signal and a cache hint the extension scopes by profile, endpoint, credential, and workspace. | Without discovery a host shows a stale fixed list; without an identity-scoped local cache one account's roster can leak into another. A host that cannot show a per-row price state or unknown cap renders a zero-rate row as unknown. |
 | Streaming (SSE) | The API answers as an event stream with typed content parts. | A buffered host still completes turns but shows nothing until the end; a host that flattens parts to a string loses or mangles reasoning. |
-| Header resolution per request | Lets `x-affinity` equal the session id and the tenant headers follow a later login. | Without request context the function can still track tenant changes, but affinity stays per process: send `prompt_cache_key` instead. |
+| Header resolution per request | Lets `x-affinity` equal the session id and the tenant headers follow a later login. | Without request context the function can still track tenant changes, but affinity stays per process. |
 
 The affinity row is the general lesson. A host that resolves its header values
-on every request can reflect a login or a tenant change without a restart. What
-such a function usually does not receive is request context, so it cannot see the
-session; `x-affinity` stays one UUID per process and the session id travels in
-`prompt_cache_key`. A host whose header function does receive the request can put
-the session id in the header instead; the standalone proxy in this repository
-takes that route, because it sees the whole request.
-
-A host that resolves a static header object once keeps whatever tenant it saw at
-registration, so a login after startup needs a restart. No behavior change was
-measured from substituting `prompt_cache_key` for a per-session affinity; it is a
-cache-efficiency measure.
+on every request can reflect a login or a tenant change without a restart. If it
+also sees the session id, put that in `x-affinity`; the extension and the
+standalone proxy both do. A host that resolves a static header object once keeps
+whatever tenant it saw at registration, so a login after startup needs a restart.
 
 ## Step 1: Decide where the request is billed
 
@@ -221,19 +214,18 @@ constants, the tenant cache, and the host credential store.
 |---|---|---|
 | `authorization` | `Bearer <id token>` or `Bearer <Vibe key>` | host credential store |
 | `user-agent` | `mistral-client-python/Mistral-Vibe/<vibe version>` | provider constant |
-| `x-affinity` | one UUID per process, or per conversation when the header function receives request context | provider |
+| `x-affinity` | the host session id, or the conversation id in the proxy | native wrapper / proxy |
 | `x-external-organization-id` | the account organization | tenant cache |
 | `x-external-workspace-id` | the billed workspace | tenant cache |
 | `content-type` | `application/json` | provider |
 | `x-session-id` | host addition; Mistral ignores it | host |
 
 The CLI body carries `model`, `messages`, `temperature: 1`, `stream`,
-`metadata`, `tools`, `parallel_tool_calls`, and `reasoning_effort`. It sends no
-`max_tokens`, no `stream_options`, and no `store`. Host additions that the API
-accepts are `max_tokens` and `stream_options.include_usage`; `store` and
-`thinking` are rejected outright. A host that adds fields unconditionally
-therefore needs a switch to suppress them, and a host that cannot suppress them
-cannot serve this API reliably.
+`metadata`, `tools`, `parallel_tool_calls` (only with tools), and
+`reasoning_effort`. It sends no implicit `max_tokens`, no `stream_options`, no
+`prompt_cache_key`, and no `store`. The shaper removes the host's
+`stream_options`, `prompt_cache_key`, and implicit cap; an explicit caller cap
+survives.
 
 Replay adds a third rejected field. `reasoning_content` is not part of
 Mistral's assistant message schema, which carries `content`, `prefix`, `role`,
@@ -255,7 +247,6 @@ are elided.
   "stream": true,
   "parallel_tool_calls": true,
   "reasoning_effort": "high",
-  "prompt_cache_key": "<session id>",
   "metadata": {
     "agent_entrypoint": "cli",
     "agent_version": "3.2.1",
@@ -275,8 +266,7 @@ are elided.
 }
 ```
 
-`prompt_cache_key` is a host-side addition, not a CLI field; Step 7 explains
-when to send it. The metadata fields are derived as follows:
+The metadata fields are derived as follows:
 
 | Field | Value |
 |---|---|
@@ -404,9 +394,9 @@ input for most models, 20 percent for GLM Flash, and about 2 percent for
 DeepSeek; there is no separate cache-write rate, so a `cacheWrite` of zero is
 correct.
 
-Set the output cap from the model card, not from the host default: GLM and
-DeepSeek publish 128000; Large 4, Medium 3.5, and the free-tier id publish none
-and keep a local 32000 budget, sending no `max_tokens` unless the vendor publishes a cap. The filtered
+Set the local planning budget from the model card, but send no implicit cap:
+Vibe 3.2.1 sends no `max_tokens` for Mistral models even when a vendor maximum is
+published. An explicit caller cap is the only one that reaches the wire. The filtered
 cached catalogue records 1,048,576 context for Large 4, GLM 5.3, paid GLM Flash,
 and DeepSeek; 262,144 for Medium 3.5 and free GLM Flash. Cached metadata may be
 stale and does not prove live enforcement. The four large rows explicitly set
@@ -421,86 +411,18 @@ The CLI uses one identity for three purposes: `metadata.session_id`, the
 resume. A port has to decide which of the three it can still provide.
 
 - **Host resolves headers per request with request context.** Set `x-affinity`
-  to the session id and send `prompt_cache_key` as well; both then describe the
-  same session, so the cache hint stays stable across processes.
+  to the session id. This repository's extension and proxy both do.
 - **Host resolves headers per request without context.** Tenant headers follow a
-  login, but affinity cannot: keep `x-affinity` stable per process and send
-  `prompt_cache_key: <session id>` on every call. This is the common case for a
-  provider whose header function receives no request context.
+  login, but affinity cannot; it stays per process.
 - **Host resolves headers once.** The tenant headers are frozen at registration,
   so a login after startup needs a restart, and affinity is per process.
 - **Host has no session id.** Use one process-scoped UUID for both fields. The
-  request stays valid but the metadata stops tracking sessions, and cache reuse
-  across a resumed session is lost.
+  request stays valid but metadata and affinity stop tracking sessions.
 
-`prompt_cache_key` is a documented hint, not a guarantee, and the CLI does not
-send it. The API caches a shared prefix automatically; cached input still bills
-at the cached rate, so a cache hit reduces cost but never makes a call free.
-Session and turn semantics are in [protocol.md](protocol.md).
-
-## Step 8: Verify with the budget endpoint
-
-The budget endpoint answers with the same credential as a chat request: the id
-token plus both tenant headers. A static Vibe key reaches it without the tenant
-headers. It returns two meters:
-
-```bash
-curl -s https://api.mistral.ai/v1/billing/budget \
-  -H "Authorization: Bearer <id token>" \
-  -H "x-external-organization-id: <org id>" \
-  -H "x-external-workspace-id: <workspace id>"
-```
-
-| Field | Meaning | Expected after one seat-billed turn |
-|---|---|---|
-| `vibe_budget.usage_percentage` | seat consumption, percent | increases |
-| `vibe_budget.initial_budget`, `currency`, `reset_at` | seat size and reset date | unchanged |
-| `vibe_budget.payg_enabled` | whether pay-as-you-go backs the seat | unchanged |
-| `api_budget.usage_percentage` | API allowance consumption, percent | **flat** |
-| `api_budget.initial_budget` | API allowance size | unchanged |
-
-Procedure for one verification turn:
-
-1. Read the budget and record both percentages.
-2. Run exactly one turn through the port, with tools enabled so a tool round
-   trip is exercised as well as the main call.
-3. Read the budget again. A seat movement with a flat API meter is the pass
-   condition; a moving API meter means the shape is incomplete.
-4. If the seat meter did not move at all, confirm the request actually reached
-   the API: a request rejected with `422` on `store` or `thinking` does not run.
-
-Both allowances are described as resetting on the first of the month. The seat
-response carries `reset_at`; the API meter carries only its percentage and its
-budget, so its monthly reset is documented rather than observed. A run near a
-reset can show a percentage drop: compare amounts as well as percentages, and
-repeat the check after the reset. Cache the meters at sign-in, on every token
-refresh, and on demand, and never store a token beside them.
-
-## Failure handling
-
-| Symptom | Cause | Handling |
-|---|---|---|
-| `401 Invalid API Key` | id token without the tenant headers | cache the tenant at login and send both headers on every request |
-| `402 billing_api_budget_exhausted` | request lost the client shape and billed the API allowance | restore the `user-agent`, affinity, and metadata block; re-verify with Step 8 |
-| `422 extra_forbidden` at `["body","store"]` | host added `store` | suppress host-added fields with a compat switch |
-| `422 extra_forbidden` at `["body","thinking"]` | a `thinking` field was sent instead of `reasoning_effort` | delete the field in the request hook |
-| `422 extra_forbidden` at `messages[].reasoning_content` | host replayed an OpenAI reasoning field | strip it; replay reasoning as a `ThinkChunk` in `content` with its `signature` |
-| Thinking text missing | typed parts not parsed | enable the host's typed-part parsing or parse in the response hook |
-| Credential refused after an outage | the host blocked the credential because refresh threw | wait for the block to expire, or sign in again |
-| The same refusal indefinitely | refresh token lost after a rotation whose response never arrived | one fresh sign-in; there is no client-side recovery |
-| Stalled turn | upstream silence past the host's idle timeout | capture timing, lower the idle timeout to force a retry, or disable it for long streams |
-
-Token endpoint retries belong in the provider, because a host that treats any
-refresh throw as a credential failure stops serving turns. Retry only what is
-retryable — 5xx, `429`, and network errors — with a short delay between
-attempts, and never retry a 4xx: an `invalid_grant` must fail immediately with a
-message that names the remedy. The reference makes three attempts in total and
-leaves chat retries to the host. Stream behavior and outage reproduction are in
-[diagnostics.md](diagnostics.md).
-
-## Test checklist
-
-### Unit tests
+Vibe 3.2.1 sends no `prompt_cache_key`. The API caches a shared prefix
+automatically; cached input still bills at the cached rate, so a cache hit
+reduces cost but never makes a call free. Session and turn semantics are in
+[protocol.md](protocol.md).
 
 | Assertion |
 |---|
@@ -510,7 +432,7 @@ leaves chat retries to the host. Stream behavior and outage reproduction are in
 | Arch and platform use the CLI's spelling (`x64` to `amd64`, `win32` to `windows`) |
 | Terminal detection follows environment variables, not the platform |
 | The base URL can be overridden for a capture proxy |
-| Shaping deletes `thinking`, sets `temperature: 1`, and sets `prompt_cache_key` to the session id |
+| Shaping deletes `thinking`, sets `temperature: 1`, and sets `x-affinity` to the session id |
 | A replayed assistant message carries no `reasoning_content` |
 | `delta.content` is parsed whether it is a list of parts or a string |
 | The header function re-reads the tenant cache, so a login lands without a restart |
@@ -598,7 +520,7 @@ shape to copy.
 | Sign-in gate | All three methods stop at a typed risk acknowledgement before any network or browser action; a refusal stores nothing | No interactive gate; the startup banner repeats the vendor warning |
 | Key validation | A key is rejected at login unless it exposes a Vibe budget | `serve` refuses a key without a Vibe budget before it binds |
 | Dialects | OpenAI Chat Completions through OMP | Chat Completions, legacy completions, Responses, and Anthropic Messages |
-| Affinity | Per-process `x-affinity`; native cache policy preserves session defaults, explicit keys, and retention none | Per-conversation affinity from session header, metadata, or transcript hash |
+| Affinity | Host session id in `x-affinity` | Per-conversation affinity from session header, metadata, or transcript hash |
 | Refresh ordering | Tenant and convenience quota before single-attempt rotating POST; no async validation after rotation | Persists rotated pair before tenant discovery |
 | Catalogue | Live membership with reviewed prices, ladders, and output policy; an unreviewed id is included with zero rates and a 16k local budget, with no wire cap; stock OMP shows unknown pricing | Live roster from the same endpoint, with its own reviewed policy table and an identity-scoped cache |
 | Process model | No child process, no local socket | One local Node process, loopback by default |

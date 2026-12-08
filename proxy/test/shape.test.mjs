@@ -96,6 +96,19 @@ test('max_completion_tokens becomes max_tokens and temperature defaults to 1', (
   assert.equal(Object.hasOwn(shape({}).body, 'max_tokens'), false);
 });
 
+test('a published model maximum is not sent as a default cap', () => {
+  const glm = findModel('zai-glm-5-3');
+  const shaped = shapeRequest({
+    request: { messages: [{ role: 'user', content: 'hi' }] },
+    model: glm,
+    sessionId: 'session',
+    shape: 'vibe',
+    version: '3.2.1',
+  });
+  assert.equal(Object.hasOwn(shaped.body, 'max_tokens'), false);
+  assert.equal(shaped.body.prompt_cache_key, undefined);
+});
+
 test('parallel_tool_calls appears only with tools', () => {
   const withoutTools = shape({}).body;
   assert.equal(withoutTools.tools, undefined);

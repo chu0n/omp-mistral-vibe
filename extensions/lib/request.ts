@@ -92,6 +92,11 @@ export function shapeRequestBody(
     for (const field of MACHINE_FIELDS) delete metadata[field];
   }
   const shaped: ChatPayload = { ...body, metadata: { ...metadata, ...turn, session_id: sessionId } };
+  // Vibe sends parallel_tool_calls only with tools, and sends neither of these
+  // host-side cache/usage hints.
+  if (!Array.isArray(shaped.tools) || shaped.tools.length === 0) delete shaped.parallel_tool_calls;
+  delete shaped.prompt_cache_key;
+  delete shaped.stream_options;
   // The CLI sends temperature 1 on every Mistral call; OMP leaves it unset.
   if (shaped.temperature === undefined) shaped.temperature = 1;
   // Mistral's Chat Completions field is OpenAI's reasoning_effort; a `thinking`

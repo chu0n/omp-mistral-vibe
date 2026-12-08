@@ -213,8 +213,8 @@ only symptom is missing behaviour. The list below is the stock `19.4.8` surface;
 | `input` | Accepted modalities; `["text", "image"]` marks vision | Per model |
 | `cost` | Four USD-per-million rates: `input`, `output`, `cacheRead`, `cacheWrite` | Reviewed list prices; `cacheWrite` is `0` because there is no cache-write fee |
 | `pricingStatus` | Inert on stock `19.4.8`; the row label comes from `cost` alone | Sent as `free` or `unknown`, never rendered |
-| `contextWindow` | Context budget the host plans against | Vendor value when present; absent means the host default |
-| `maxTokens` | Local planning budget; only a published cap is sent by default. Explicit limits and payload hooks keep native behavior | 128 000 where published, 32 000 for a reviewed id without a cap, 16 384 for an unreviewed id |
+| `contextWindow` | Context budget the host plans against | Vendor value when present; absent uses Vibe's 262,144 guess |
+| `maxTokens` | Local planning budget only; no implicit cap is sent. Explicit caller limits and payload hooks keep native behavior | 128 000 where published, 32 000 for a reviewed id without a cap, 16 384 for an unreviewed id; all omitted on the wire unless explicit |
 | `reasoning` | Capability flag on the record | `true` on every registered row; the ladder comes from `thinking.efforts` |
 | `thinking.mode` | Selects the effort ladder; must be `effort` | Yes |
 | `thinking.efforts` | Levels the picker offers | Per model, with `none` filtered out |
@@ -225,9 +225,8 @@ only symptom is missing behaviour. The list below is the stock `19.4.8` surface;
 | `compat.maxTokensField` | Names the body field carrying the cap | `max_tokens` |
 | `compat.supportsStore` | `false` suppresses the `store` field the host adds for unknown hosts | Yes |
 | `compat.mistralReasoningContentParts` | Enables parsing of typed thinking parts | Yes; undocumented by the host |
-| `compat.extraBody` | Static body fields merged into every request | The metadata block and `parallel_tool_calls` |
+| `compat.extraBody` | Static body fields merged into every request | The metadata block and `parallel_tool_calls`; the shaper removes the latter when no tools ride along |
 | `compat.reasoningEffortMap` | Level map read before `thinking.effortMap` | Declared in the record type, never populated |
-| `compat.supportsPromptCacheKey` | Enables native prompt-cache policy | True on every reviewed model; explicit keys and retention none remain native-owned |
 | `compat.reasoningDisableMode` | Native disabled-reasoning policy | `none-effort` only for Medium and DeepSeek; other models retain omission |
 
 Keys that do nothing here:
@@ -298,7 +297,7 @@ The extension registers `models: []` and `fetchDynamicModels`. Consequences:
 | Malformed live entry | The payload is not a catalogue: the attempt is a failure and fallback applies |
 | Valid but ineligible entry | Skipped (no tool calls, another provider, plan lock); a roster may therefore be a successful empty one |
 | Corrupt stored roster | Treated as absent, so fallback runs rather than a silently shrunken roster |
-| Unreviewed live id | Included with zero rates, its vendor context window when present, its vendor ladder, and a 16 384 local budget; no wire cap. Stock renders the zero card as unknown |
+| Unreviewed live id | Included with zero rates, its vendor context window when present (else 262,144), its vendor ladder, and a 16 384 local budget; no wire cap. Stock renders the zero card as unknown |
 
 `/mistral-vibe status` reports the host registry's active model count and the
 roster outcome (`live`, `live, cached`, `live, empty`, `cached live roster`,
@@ -311,11 +310,11 @@ Three limits belong to the stock host, not the plugin:
 - **Free versus unknown.** A per-row price state cannot be forwarded, so the
   label cannot distinguish a genuinely free row from a row with no reviewed
   price. Both show as unknown.
-- **Unknown catalogue cap.** Public model registration requires a numeric
-  `maxTokens`. The registry keeps its planning default; the native wrapper
-  clears only a synthetic ceiling in a request-local clone and omits implicit
-  output limits through OMP's `omitMaxOutputTokens`. Explicit requests still
-  obey native provider ceilings, not the plugin's 32 000/16 384 placeholders.
+- **Catalogue cap.** Public model registration requires a numeric `maxTokens`.
+  The registry keeps its planning default; the native wrapper clears it in a
+  request-local clone and omits the implicit limit through
+  `omitMaxOutputTokens`. Explicit caller limits still follow native provider
+  policy.
 - **Host model cache.** The host's discovery cache is keyed by provider and
   lives for roughly two hours. Plain `omp models` can show the previous
   credential's roster until a refresh. `session_start` forces an online refresh;
@@ -389,9 +388,8 @@ Payload notes that shaped the implementation:
   turn to the API allowance. Other replacement fields still win; strict privacy
   still removes only the machine fingerprint.
 - Planning budgets stay off the wire through a request-local clone and native
-  `omitMaxOutputTokens`. Rows with a published cap opt into
-  `clampOutputToModelMax`, so a vendor cap is not shortened to OMP's generic
-  64 000 ceiling. Explicit caps on planning rows still follow the host ceiling.
+  `omitMaxOutputTokens`, for every row. An explicit caller cap survives; no
+  published cap is sent implicitly.
 - Transcript-derived turn fields preserve tool-round-trip identity. The shared
   provider seam also exists for native utility calls; joined checks exercised
   ordinary dispatch and three direct utility calls, not every full workflow.
@@ -404,8 +402,8 @@ Payload notes that shaped the implementation:
 
 ## Headers
 
-Provider headers carry the unchanged Vibe user agent and stable process
-`x-affinity`, not a remembered tenant. The provider stream uses exact selected
+Provider headers carry the unchanged Vibe user agent and the request's host
+session id in `x-affinity`, not a remembered tenant. The provider stream uses exact selected
 `options.apiKey` to look up its explicit tenant binding. It removes old
 organization/workspace copies from model and caller headers case-insensitively,
 then adds only the selected credential's tenant. Plain keys have no tenant.
@@ -572,7 +570,6 @@ outcome comes before adjusting the provider.
 
 | Gap | Effect | Workaround |
 |---|---|---|
-| Process-scoped affinity | Header identity remains one UUID per process | Native prompt-cache policy can carry a session key; explicit keys/retention none remain authoritative |
 | Free versus unknown labeling | Stock OMP derives the label from `cost` alone, so the reviewed free tier and an unreviewed id both render as unknown | State the limit; a reviewed paid row still shows per-million prices |
 | Unknown output cap | Public model registration needs a numeric planning budget | Request-local native omission keeps synthetic defaults off the wire; explicit requests use OMP's provider ceiling |
 | Stock host discovery cache is provider-keyed (about two hours) | Plain `omp models` can show the previous credential's roster until a refresh | `session_start` forces an online refresh; the extension's own cache is identity-scoped |

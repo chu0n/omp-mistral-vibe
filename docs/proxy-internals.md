@@ -282,7 +282,7 @@ debug level.
 |---|---|
 | Forwarded | `messages`, `temperature`, `tools`, `tool_choice`, `parallel_tool_calls`, `max_tokens` |
 | Translated | `max_completion_tokens` to `max_tokens`, `reasoning.effort` or `thinking` to `reasoning_effort`, `developer` role to `system` |
-| Replaced | `metadata`, `prompt_cache_key` (vibe shape; dropped in minimal), `stream` (always true upstream), `stream_options` (always include usage) |
+| Replaced | `metadata`, `stream` (always true upstream), `stream_options` (always include usage). No `prompt_cache_key`. |
 | Dropped | `store`, `n: 1`, unknown keys |
 | Rejected | `n` other than 1, `response_format`, `logprobs`, `top_logprobs` |
 
@@ -293,10 +293,9 @@ Message objects are whitelisted to `role`, `content`, `tool_calls`, and
 `422`, so a replayed transcript cannot smuggle it through.
 
 `temperature` keeps a finite client value and defaults to `1`, the value the CLI
-sends. A client `max_tokens` (or `max_completion_tokens`) wins; otherwise only a
-vendor-published cap is sent, and a model without one sends no cap. The former
-fallback was
-the model cap; a value that is not a positive integer is rejected.
+sends. A client `max_tokens` (or `max_completion_tokens`) is the only cap sent;
+without one, no cap goes upstream, matching Vibe 3.2.1. No model cap is used as
+a fallback; a value that is not a positive integer is rejected.
 `parallel_tool_calls` is sent only when tools are present, with the client value
 or `true`; `tool_choice` follows the same rule.
 
@@ -313,9 +312,8 @@ The session id is the conversation identity. It is the client's
 `x-mistral-vibe-proxy-session` header or `metadata.session_id` when one is
 supplied, at most 128 characters and matching `[A-Za-z0-9._:-]+`; otherwise it
 is a UUID rendered from a SHA-256 of the system message and the first user
-message. In the `vibe` shape the same id becomes `x-affinity` and
-`prompt_cache_key`, so a proxy without a session manager still gets
-per-conversation affinity and a prefix-cache hint.
+message. In the `vibe` shape the same id becomes `x-affinity`; the proxy sends
+no `prompt_cache_key`, matching Vibe 3.2.1.
 
 `message_id` is `user-turn-<32 hex>-<n>`, where `n` is the number of user
 messages floored at one and the hash is SHA-256 of `<session id>:<n>`.
@@ -474,7 +472,7 @@ no implicit `.env`. The user-facing tables are in
 | Catalogue fetch deadline | 15 seconds | `roster.mjs` |
 | Catalogue response cap | 2 MB | `roster.mjs` |
 | Catalogue reuse window | 15 minutes | `roster.mjs` |
-| Default max output | 32,000 tokens for reviewed rows without a published cap | `catalog.mjs` |
+| Default max output | None; only a client cap is sent | `catalog.mjs` |
 | Default body limit | 32 MiB | `config.mjs` |
 | Default idle and request timeouts | 120 seconds each; request deadline also covers capped non-OK error-body reads | `config.mjs` |
 | Default bind | `127.0.0.1:8790` | `config.mjs` |

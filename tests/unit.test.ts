@@ -1878,7 +1878,7 @@ test("an unpriced id without a window is always registered", () => {
     maxTokens: 16_384,
     pricingStatus: "unknown",
   });
-  expect(snapshot.models[0]?.contextWindow).toBeUndefined();
+  expect(snapshot.models[0]?.contextWindow).toBe(262_144);
   expect(
     shapeRequestBody(
       { metadata: { client_name: "vibe_client" }, messages: [{ role: "user" }], model: "brand-new-model" },

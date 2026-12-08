@@ -67,7 +67,7 @@ endpoint, different allowance.
 | Element | Value | Where it is set |
 |---|---|---|
 | `user-agent` | `mistral-client-python/Mistral-Vibe/<version>` | extension header function; proxy upstream headers |
-| `x-affinity` | one stable UUID per process (extension) or per conversation (proxy) | extension `provider.ts`; proxy `shape.mjs` and server |
+| `x-affinity` | the host session id (extension) or the conversation id (proxy) | extension native wrapper; proxy `shape.mjs` and server |
 | `metadata.client_name` | `vibe_client` | the metadata block, built once at registration in the extension and per request in the proxy |
 | `metadata.call_source` | `vibe_code` | the same block |
 | `x-external-organization-id`, `x-external-workspace-id` | the organization and workspace the seat bills | tenant cache, resolved per request |

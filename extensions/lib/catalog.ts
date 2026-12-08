@@ -50,7 +50,6 @@ export interface PlanModelConfig {
     supportsStore?: boolean;
     supportsReasoningEffort?: boolean;
     thinkingFormat?: "openai";
-    supportsPromptCacheKey?: boolean;
     reasoningDisableMode?: "none-effort";
     maxTokensField?: "max_tokens";
     mistralReasoningContentParts?: boolean;
@@ -159,16 +158,9 @@ const REVIEWED = new Map(REVIEWED_CATALOG.map((entry) => [entry.id, entry]));
 const DEFAULT_MAX_OUTPUT = 32_000;
 /** OMP's fallback planning budget for ids without reviewed output limits. */
 const UNREVIEWED_MAX_OUTPUT = 16_384;
+/** Vibe's guessed window when a catalogue entry names none. */
+const UNKNOWN_CONTEXT_WINDOW = 262_144;
 
-/**
- * A local planning default must not become a vendor output ceiling.
- * shortcut: 19.4.9 exposes no maxTokens provenance, so a user override equal to
- * a policy default is indistinguishable here; upgrade when the host adds one.
- */
-export function isPolicyOutputBudget(modelId: string, maxTokens: number | null | undefined): boolean {
-  const reviewed = REVIEWED.get(modelId);
-  return reviewed?.maxOutput === undefined && maxTokens === (reviewed ? DEFAULT_MAX_OUTPUT : UNREVIEWED_MAX_OUTPUT);
-}
 
 // Vibe's catalog cache lives 30 days; a roster older than this may name retired ids.
 const ROSTER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -257,7 +249,6 @@ export function modelConfig(
       thinkingFormat: "openai",
       supportsReasoningEffort: true,
       maxTokensField: "max_tokens",
-      supportsPromptCacheKey: true,
       ...(reasoning.includes("none") ? { reasoningDisableMode: "none-effort" as const } : {}),
       // Mistral streams thinking as typed content parts, not reasoning_content.
       mistralReasoningContentParts: true,
@@ -370,7 +361,7 @@ function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string
     // Stock 19.4.8 treats a zero-rate card without `pricingStatus` as unknown.
     // The explicit field is harmless there and truthful on a patched host.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
+    contextWindow: entry.contextWindow ?? UNKNOWN_CONTEXT_WINDOW,
     // Conservative policy for an unread model, not a backend fact.
     maxTokens: UNREVIEWED_MAX_OUTPUT,
     pricingStatus: "unknown",
@@ -389,7 +380,6 @@ function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string
       thinkingFormat: "openai",
       supportsReasoningEffort: reasoning !== undefined,
       maxTokensField: "max_tokens",
-      supportsPromptCacheKey: true,
       ...(reasoning?.includes("none") ? { reasoningDisableMode: "none-effort" as const } : {}),
       mistralReasoningContentParts: true,
       extraBody: { metadata: extraBody, parallel_tool_calls: true },

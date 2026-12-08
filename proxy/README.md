@@ -336,8 +336,8 @@ The table below is reviewed policy, not the expected roster:
 Context values follow a filtered local cached catalogue read, not a live
 backend-limit test. Cached metadata may be stale; explicit compaction thresholds
 and their generic default are documented in [docs/models.md](../docs/models.md).
-The budget column is local planning policy. Upstream, only a published cap is
-sent; a row without one sends no `max_tokens`, and `/v1/models` omits
+The budget column is local planning policy. Upstream, no implicit cap is sent;
+only a client `max_tokens` reaches the request, and `/v1/models` omits
 `max_output_tokens` for it.
 
 The 32k value is output policy: Large 4, Medium 3.5, and the free-tier id have

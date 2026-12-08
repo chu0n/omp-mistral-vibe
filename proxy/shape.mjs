@@ -9,7 +9,6 @@
 
 import { createHash } from 'node:crypto';
 import { release } from 'node:os';
-import { effectiveMaxOutput } from './catalog.mjs';
 
 /** Mistral's ladder, lowest compute first. */
 export const LEVEL_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -214,11 +213,11 @@ function normalizeMessages(messages) {
   });
 }
 
-function resolveMaxTokens(request, model) {
+function resolveMaxTokens(request) {
   const raw = request.max_completion_tokens ?? request.max_tokens;
-  // No client cap: send only a vendor-published cap. A reviewed row with no
-  // published ceiling sends none, so the API applies its own limit.
-  if (raw === undefined || raw === null) return effectiveMaxOutput(model);
+  // No client cap: send none, as Vibe 3.2.1 does for Mistral. A published model
+  // maximum is metadata, not a request default.
+  if (raw === undefined || raw === null) return undefined;
   if (!Number.isInteger(raw) || raw <= 0) {
     throw new ShapeError('max_tokens must be a positive integer.', { param: 'max_tokens' });
   }
@@ -271,7 +270,7 @@ export function shapeRequest({
   const { message_id, call_type } = turnFieldsFor(messages, sessionId);
   const dropped = Object.keys(request).filter((key) => !HANDLED_KEYS.has(key));
 
-  const maxOutput = resolveMaxTokens(request, model);
+  const maxOutput = resolveMaxTokens(request);
   const body = {
     model: model.id,
     messages,
@@ -292,7 +291,6 @@ export function shapeRequest({
   if (effort) body.reasoning_effort = effort;
 
   if (shape === 'vibe') {
-    body.prompt_cache_key = sessionId;
     body.metadata = metadataBlock({ sessionId, messageId: message_id, callType: call_type, version, privacy, env, platform, arch, osRelease });
   }
 

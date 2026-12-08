@@ -3,7 +3,6 @@ import type { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/register
 import { planHeaders, tenantForAccess } from "./plan.js";
 import { planSessionId } from "./provider.js";
 import { billingMetadataOf, shapeRequestBody } from "./request.js";
-import { isPolicyOutputBudget } from "./catalog.js";
 
 /** Shape billing requests while retaining the host's guarded native stream. */
 export function createPlanStream(nativeStream: typeof streamOpenAICompletions): NonNullable<ProviderHooks["stream"]> {
@@ -20,25 +19,20 @@ export function createPlanStream(nativeStream: typeof streamOpenAICompletions): 
       : undefined;
     const nativeOptions: NonNullable<Parameters<typeof nativeStream>[2]> = options;
     const explicitMaxTokens = nativeOptions.maxTokensExplicit ?? options.maxTokens !== undefined;
-    const policyOutputBudget = isPolicyOutputBudget(model.id, model.maxTokens);
-    const headers = { ...model.headers, ...options.headers };
+    const requestSessionId = options.sessionId ?? planSessionId();
+    const headers: Record<string, string> = { ...model.headers, ...options.headers };
     for (const name of Object.keys(headers)) {
       if (["x-external-organization-id", "x-external-workspace-id"].includes(name.toLowerCase())) delete headers[name];
     }
     if (tenant) Object.assign(headers, planHeaders(tenant));
-    // Clear only synthetic ceilings; native omission runs before caller payload hooks.
-    // A published cap is the vendor's, not OMP's generic OpenAI ceiling.
-    const requestCompat = model.compat as Record<string, unknown> | undefined;
+    // Vibe's affinity is the session id, so a resumed session keeps its cache
+    // bucket. An implicit ceiling is never sent; an explicit caller cap is.
+    headers["x-affinity"] = requestSessionId;
     const nativeModel = {
       ...model,
       headers,
-      maxTokens: policyOutputBudget ? null : model.maxTokens,
-      omitMaxOutputTokens: policyOutputBudget
-        ? model.omitMaxOutputTokens || !explicitMaxTokens
-        : model.omitMaxOutputTokens,
-      ...(requestCompat && !policyOutputBudget
-        ? { compat: { ...requestCompat, clampOutputToModelMax: true } }
-        : {}),
+      maxTokens: explicitMaxTokens ? options.maxTokens ?? null : null,
+      omitMaxOutputTokens: model.omitMaxOutputTokens || !explicitMaxTokens,
     } as Parameters<typeof nativeStream>[0];
     return nativeStream(nativeModel, context, {
       ...options,
@@ -50,7 +44,7 @@ export function createPlanStream(nativeStream: typeof streamOpenAICompletions): 
         const replaced = await options.onPayload?.(payload, requestModel, signal);
         return shapeRequestBody(
           replaced === undefined ? payload : replaced,
-          options.sessionId ?? planSessionId(),
+          requestSessionId,
           undefined,
           reasoning,
           billingMetadata,

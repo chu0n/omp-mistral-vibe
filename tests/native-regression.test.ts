@@ -42,13 +42,19 @@ test("request effort wins over session effort and shaping leaves native cache po
   expect(shaped).toMatchObject({ reasoning_effort: "low", metadata: { call_source: "vibe_code" } });
   expect(shaped).not.toHaveProperty("prompt_cache_key");
   expect(shapeRequestBody({ ...body("low"), prompt_cache_key: "caller-cache" }, "session", "high"))
-    .toHaveProperty("prompt_cache_key", "caller-cache");
+    .not.toHaveProperty("prompt_cache_key");
+  const tool = { type: "function", function: { name: "x", parameters: {} } };
+  expect(shapeRequestBody({ ...body("low"), tools: [tool], parallel_tool_calls: true }, "session"))
+    .toHaveProperty("parallel_tool_calls", true);
+  expect(shapeRequestBody({ ...body("low"), parallel_tool_calls: true }, "session"))
+    .not.toHaveProperty("parallel_tool_calls");
+  expect(shapeRequestBody({ ...body("low"), stream_options: { include_usage: true } }, "session"))
+    .not.toHaveProperty("stream_options");
 });
 
 test("only reviewed none-capable models opt into native none-effort disable mode", () => {
   const provider = createPlanProvider();
   for (const model of reviewedCatalogue().models) {
-    expect(model.compat?.supportsPromptCacheKey).toBe(true);
     expect(model.compat?.reasoningDisableMode).toBe(
       ["mistral-medium-latest", "deepseek-v4-1-flash-1017"].includes(model.id) ? "none-effort" : undefined,
     );
@@ -97,7 +103,7 @@ test("native wrapper delegates once, composes onPayload, and keeps each selected
     expect(options?.headers?.["x-external-organization-id"]).toBe(index === 0 ? "org-a" : index === 1 ? "org-b" : undefined);
     expect(options?.headers?.["x-external-workspace-id"]).toBe(index === 0 ? "ws-a" : index === 1 ? "ws-b" : undefined);
     expect(options?.headers?.["user-agent"]).toBe(provider.headers["user-agent"]);
-    expect(options?.headers?.["x-affinity"]).toBe(provider.headers["x-affinity"]);
+    expect(options?.headers?.["x-affinity"]).toBe("native-session");
   }
   expect(payloadCalls).toBe(3);
   expect(tenantForAccess("plain-key")).toBeUndefined();
@@ -526,20 +532,18 @@ test("a caller payload replacement cannot erase the plan seat identity", async (
   }
 });
 
-test("published output caps keep the vendor ceiling instead of OMP's generic one", () => {
-  const published = dispatched(wireModel("zai-glm-5-3"))[0];
-  expect(published.maxTokens).toBe(128_000);
-  expect(published.omitMaxOutputTokens).not.toBe(true);
-  expect((published.compat as { clampOutputToModelMax?: boolean }).clampOutputToModelMax).toBe(true);
-
-  const policy = dispatched(wireModel("mistral-large-4-0"))[0];
-  expect(policy.maxTokens).toBeNull();
-  expect(policy.omitMaxOutputTokens).toBe(true);
-  const explicitPolicy = dispatched(wireModel("mistral-large-4-0"), {
+test("implicit output caps are never sent, matching Vibe; explicit caller caps survive", () => {
+  for (const id of ["zai-glm-5-3", "mistral-large-4-0", "mistral-medium-latest"]) {
+    const implicit = dispatched(wireModel(id))[0];
+    expect(implicit.maxTokens).toBeNull();
+    expect(implicit.omitMaxOutputTokens).toBe(true);
+    expect((implicit.compat as { clampOutputToModelMax?: boolean }).clampOutputToModelMax).toBeUndefined();
+  }
+  const explicit = dispatched(wireModel("mistral-large-4-0"), {
     maxTokens: 128_000, maxTokensExplicit: true,
   })[0];
-  expect(explicitPolicy.maxTokens).toBeNull();
-  expect(explicitPolicy.omitMaxOutputTokens).toBe(false);
+  expect(explicit.maxTokens).toBe(128_000);
+  expect(explicit.omitMaxOutputTokens).toBe(false);
 });
 
 test("native wrapper forwards lifecycle controls and reuses one composed payload hook", async () => {

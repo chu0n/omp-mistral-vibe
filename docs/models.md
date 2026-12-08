@@ -23,9 +23,9 @@ identity.
 
 Vibe's declared schema supplies reasoning levels, context windows, vision, and
 tool requirements, not prices or output caps. Reviewed enrichment supplies known
-prices and output policy. An id with no reviewed row is still included: it keeps
-the vendor's context window and ladder, sends zero rates, and uses the plugin's
-16 384-token policy. Stock OMP `19.4.8` ignores a per-row price state, but renders
+prices and local planning budgets. An id with no reviewed row is still included:
+it keeps the vendor's context window when present, otherwise Vibe's 262,144-token
+guess, and uses the plugin's 16,384-token planning budget. Stock OMP `19.4.8` ignores a per-row price state, but renders
 an all-zero rate card as unknown rather than free, so the id is not mislabelled.
 The one limit is that a genuinely free row and an unreviewed row look the same
 there; see [omp.md](omp.md#catalogue-limits-on-stock-omp).
@@ -37,7 +37,7 @@ invoice; they exist so the host's cost readout reports a real figure instead of
 
 ## The reviewed rows
 
-| Wire id | Display name | Context | Output budget | Vision | Reasoning levels | Input | Cached | Output |
+| Wire id | Display name | Context | Local planning budget | Vision | Reasoning levels | Input | Cached | Output |
 |---|---|---|---|---|---|---|---|---|
 | `mistral-large-4-0` | Mistral Large 4 | 1,048,576 | 32000 ¹ | yes | low, medium, high | 0.70 | 0.07 | 2.10 |
 | `mistral-medium-latest` | Mistral Medium 3.5 (deprecated) | 262,144 | 32000 ¹ | yes | none, high | 1.50 | 0.15 | 7.50 |
@@ -46,8 +46,8 @@ invoice; they exist so the host's cost readout reports a real figure instead of
 | `zai-glm-5-3-flash-vibe-free` | GLM 5.3 Flash (Vibe free) | 262,144 | 32000 ¹ | yes | low, high, max | 0 | 0 | 0 |
 | `deepseek-v4-1-flash-1017` | DeepSeek V4.1 Flash | 1,048,576 | 128000 | yes | none, low, high, xhigh, max | 0.30 | 0.007 | 1.20 |
 
-¹ Local budget for context planning. The vendor publishes no output limit for
-this id, so no `max_tokens` is sent; 32000 is not a backend cap.
+Every value in the planning-budget column is local. No `max_tokens` is sent
+implicitly for any row, whether or not the vendor publishes a limit.
 
 Context and max output are tokens; the last three columns are USD per million
 tokens.
@@ -57,8 +57,7 @@ Three properties of the table are deliberate:
 - `cacheWrite` is 0 on every row. Mistral publishes no separate cache-write fee,
   so the fourth cost rate stays zero everywhere.
 - The context and vision columns come from the seat catalogue as the Vibe CLI
-  caches it. That cache records no output caps, which is why the cap column has a
-  second source.
+  caches it. That cache records no prices or output caps.
 - The reasoning column lists the values the model accepts on the wire. It is not
   the same as the levels the picker shows.
 
@@ -127,41 +126,32 @@ until then its zero card is shown as unknown rather than guessed.
 
 ## Context and output limits
 
-| Id | Vendor-published output cap | Local budget (`maxTokens`) | Default wire `max_tokens` |
+| Id | Vendor-published output cap (not sent) | Local budget (`maxTokens`) | Default wire `max_tokens` |
 |---|---|---|---|
 | `mistral-large-4-0` | none | 32000 | omitted |
 | `mistral-medium-latest` | none | 32000 | omitted |
-| `zai-glm-5-3` | 128000 | 128000 | 128000 |
-| `zai-glm-5-3-flash` | 128000 | 128000 | 128000 |
+| `zai-glm-5-3` | 128000 | 128000 | omitted |
+| `zai-glm-5-3-flash` | 128000 | 128000 | omitted |
 | `zai-glm-5-3-flash-vibe-free` | none | 32000 | omitted |
-| `deepseek-v4-1-flash-1017` | 128000 | 128000 | 128000 |
+| `deepseek-v4-1-flash-1017` | 128000 | 128000 | omitted |
 | Any unreviewed live id | unknown | 16384 | omitted |
 
-`model.maxTokens` includes local planning budgets, not just verified vendor
-ceilings. For a policy-default row without a published cap, the native wrapper
-clears that synthetic ceiling in a request-local model clone and uses OMP's
-`omitMaxOutputTokens` field for implicit requests. The registry model stays intact.
-Caller `maxTokens` requests, non-default model overrides, existing omission
-settings, and caller payload-hook replacements keep their native behavior.
+`model.maxTokens` is OMP's local planning budget. The native wrapper clears it
+in a request-local model clone and uses `omitMaxOutputTokens` for every implicit
+request, so no model cap reaches the wire. This matches Vibe 3.2.1: its default
+`output_token_cap()` returns `None` for Mistral even when the model has a known
+maximum. The registry model stays intact, so OMP's context planning still works.
 
-Explicit requests still obey OMP's provider policy. On `19.4.9`, unknown-cap
-models use its generic 64 000 ceiling. A row with a published cap opts into
-`clampOutputToModelMax` through the request-local clone, so its vendor ceiling
-(128 000 for DeepSeek and GLM 5.3) is not shortened to the generic one. The
-generic ceiling is not a measured vendor limit.
-A model override equal to a planning default has no separate provenance in
-stock OMP. Use explicit request `maxTokens` to enforce that same numeric limit;
-the exact-value ambiguity is marked as a `shortcut:` in the source.
+An explicit caller `maxTokens` is preserved and sent; that is the only cap the
+plugin adds. A caller payload hook that inserts its own limit also survives.
 
 Mistral's API reference makes `max_tokens` optional and nullable; prompt plus
 `max_tokens` cannot exceed the model's context length
 ([client model docs](https://github.com/mistralai/client-python/blob/main/docs/models/chatcompletionrequest.md)).
-A live capture confirmed `mistral-large-4-0` sends no `max_tokens`, GLM 5.3
-Flash sends `128000`, and both turns succeed.
+Live captures of Vibe 3.2.1 confirmed no `max_tokens` on a real Large 4 turn.
 
-The proxy applies the same rule through `effectiveMaxOutput()`: a client
-`max_tokens` or `max_completion_tokens` wins; otherwise only a published cap is
-sent, and `/v1/models` omits `max_output_tokens` when none is published.
+The proxy sends a cap only when the client set one; `/v1/models` still reports a
+published `max_output_tokens` as model metadata, not as a default request cap.
 
 ### Context window versus compaction threshold
 
