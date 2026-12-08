@@ -1,10 +1,11 @@
 import type { ProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
-import type { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
+import type { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/register-builtins";
 import { planHeaders, tenantForAccess } from "./plan.js";
 import { planSessionId } from "./provider.js";
-import { shapeRequestBody } from "./request.js";
+import { billingMetadataOf, shapeRequestBody } from "./request.js";
+import { isPolicyOutputBudget } from "./catalog.js";
 
-/** Keep native transport/retries; own only billing shape and selected-credential headers. */
+/** Shape billing requests while retaining the host's guarded native stream. */
 export function createPlanStream(nativeStream: typeof streamOpenAICompletions): NonNullable<ProviderHooks["stream"]> {
   return (model, context, options) => {
     const tenant = options.apiKey ? tenantForAccess(options.apiKey) : undefined;
@@ -17,32 +18,43 @@ export function createPlanStream(nativeStream: typeof streamOpenAICompletions): 
           ...model.thinking.efforts,
         ]
       : undefined;
+    const nativeOptions: NonNullable<Parameters<typeof nativeStream>[2]> = options;
+    const explicitMaxTokens = nativeOptions.maxTokensExplicit ?? options.maxTokens !== undefined;
+    const policyOutputBudget = isPolicyOutputBudget(model.id, model.maxTokens);
     const headers = { ...model.headers, ...options.headers };
     for (const name of Object.keys(headers)) {
       if (["x-external-organization-id", "x-external-workspace-id"].includes(name.toLowerCase())) delete headers[name];
     }
     if (tenant) Object.assign(headers, planHeaders(tenant));
-    return nativeStream({ ...model, headers } as Parameters<typeof nativeStream>[0], context, {
+    // Clear only synthetic ceilings; native omission runs before caller payload hooks.
+    // A published cap is the vendor's, not OMP's generic OpenAI ceiling.
+    const requestCompat = model.compat as Record<string, unknown> | undefined;
+    const nativeModel = {
+      ...model,
+      headers,
+      maxTokens: policyOutputBudget ? null : model.maxTokens,
+      omitMaxOutputTokens: policyOutputBudget
+        ? model.omitMaxOutputTokens || !explicitMaxTokens
+        : model.omitMaxOutputTokens,
+      ...(requestCompat && !policyOutputBudget
+        ? { compat: { ...requestCompat, clampOutputToModelMax: true } }
+        : {}),
+    } as Parameters<typeof nativeStream>[0];
+    return nativeStream(nativeModel, context, {
       ...options,
       headers,
       onPayload: async (payload, requestModel, signal) => {
+        // Snapshot before the caller hook: its replacement cannot erase the
+        // plan request's own seat-billing identity.
+        const billingMetadata = billingMetadataOf(payload);
         const replaced = await options.onPayload?.(payload, requestModel, signal);
-        const shaped = shapeRequestBody(
+        return shapeRequestBody(
           replaced === undefined ? payload : replaced,
           options.sessionId ?? planSessionId(),
           undefined,
           reasoning,
-        ) as Record<string, unknown>;
-        // Policy defaults (32k for a reviewed id without a published cap, 16k
-        // for an unread id) are local budgets, not vendor facts. Omit them so
-        // the API applies its own limit; a published cap or caller value stays.
-        const policyDefaults = new Set([32_000, 16_384]);
-        for (const field of ["max_tokens", "max_completion_tokens"]) {
-          if (typeof shaped[field] === "number" && policyDefaults.has(shaped[field])) {
-            delete shaped[field];
-          }
-        }
-        return shaped;
+          billingMetadata,
+        );
       },
     });
   };

@@ -530,10 +530,12 @@ shown.
 }
 ```
 
-`max_tokens` is sent only where the vendor publishes a cap (128 000 for GLM and
-DeepSeek). A reviewed id without a cap carries a 32 000 local budget, and an
-unreviewed id 16 384, but neither value is sent; the API applies its own limit. The metadata members are exactly the values
-tabulated above; nothing else is added.
+By default, `max_tokens` is sent only where the vendor publishes a cap (128 000
+for GLM and DeepSeek). The 32 000/16 384 planning defaults are not wire caps.
+The native wrapper uses request-local omission before caller payload hooks;
+explicit caller limits still follow OMP's native output policy, and hook
+replacements survive even when they equal a planning default.
+The metadata members are exactly the values tabulated above; nothing else is added.
 
 ## Re-verifying the contract
 

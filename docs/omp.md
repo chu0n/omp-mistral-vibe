@@ -3,8 +3,9 @@
 The plugin registers Mistral Vibe as an ordinary Oh My Pi (OMP) provider. This
 page records the host surface it depends on, what that surface accepts, and how to
 re-check it on a new host release. The current checkout was tested on OMP
-19.4.8, including live catalogue turns and billing comparisons. Earlier
-19.4.4, 19.4.1, and 19.4.2 observations remain historical.
+19.4.9, including native request limits, cancellation, retry, catalogue, TUI,
+and live seat-billing controls. Earlier 19.4.8 and older observations remain
+historical; see the [19.4.9 evidence](evidence.md#omp-1949-compatibility-recheck-2026-12-08).
 
 OMP's runtime behaviour is the contract. The published type definitions are not:
 they describe surfaces the binary never shipped, and a key can be typed,
@@ -213,7 +214,7 @@ only symptom is missing behaviour. The list below is the stock `19.4.8` surface;
 | `cost` | Four USD-per-million rates: `input`, `output`, `cacheRead`, `cacheWrite` | Reviewed list prices; `cacheWrite` is `0` because there is no cache-write fee |
 | `pricingStatus` | Inert on stock `19.4.8`; the row label comes from `cost` alone | Sent as `free` or `unknown`, never rendered |
 | `contextWindow` | Context budget the host plans against | Vendor value when present; absent means the host default |
-| `maxTokens` | Local planning budget; only a published cap is sent via the field named by `compat.maxTokensField` | 128 000 where published, 32 000 for a reviewed id without a cap, 16 384 for an unreviewed id |
+| `maxTokens` | Local planning budget; only a published cap is sent by default. Explicit limits and payload hooks keep native behavior | 128 000 where published, 32 000 for a reviewed id without a cap, 16 384 for an unreviewed id |
 | `reasoning` | Capability flag on the record | `true` on every registered row; the ladder comes from `thinking.efforts` |
 | `thinking.mode` | Selects the effort ladder; must be `effort` | Yes |
 | `thinking.efforts` | Levels the picker offers | Per model, with `none` filtered out |
@@ -310,9 +311,11 @@ Three limits belong to the stock host, not the plugin:
 - **Free versus unknown.** A per-row price state cannot be forwarded, so the
   label cannot distinguish a genuinely free row from a row with no reviewed
   price. Both show as unknown.
-- **Unknown cap.** The host cannot carry an unknown output limit. Every model
-  sends a cap only when the vendor publishes one; 16 384 is a local budget for an unreviewed model
-  with no published cap, not a measured backend ceiling.
+- **Unknown catalogue cap.** Public model registration requires a numeric
+  `maxTokens`. The registry keeps its planning default; the native wrapper
+  clears only a synthetic ceiling in a request-local clone and omits implicit
+  output limits through OMP's `omitMaxOutputTokens`. Explicit requests still
+  obey native provider ceilings, not the plugin's 32 000/16 384 placeholders.
 - **Host model cache.** The host's discovery cache is keyed by provider and
   lives for roughly two hours. Plain `omp models` can show the previous
   credential's roster until a refresh. `session_start` forces an online refresh;
@@ -343,6 +346,12 @@ exhaustion, so these counters must not become normalized enforcement limits.
 The native monthly footer whitelists `alibaba-token-plan`, `cursor`, and
 `opencode-go`, not `mistral-vibe`. A thin custom footer therefore reads the
 selected credential's native reports; no independent network poller remains.
+Reports match the selected host credential row and a stable profile/endpoint/tenant
+scope, so token rotation does not hide the same account's cached meter.
+Different rows or scopes cannot reuse it; older reports without that scope
+require an exact access-token-derived match. Selection uses the current session
+and, when applicable, its selected Mistral model.
+
 Joined installed-host usage and synthetic-meter TUI controls passed; see
 [evidence.md](evidence.md#joined-offline-acceptance-2026-12-08).
 
@@ -367,18 +376,31 @@ Payload notes that shaped the implementation:
 
 - Request shaping is provider-scoped, not tied to a global session event.
   `extensions/index.ts` imports `streamOpenAICompletions` from the public
-  `@oh-my-pi/pi-ai/providers/openai-completions` subpath and injects it into
-  provider creation. Registration uses `config.stream`, not `streamSimple`
-  or an API-wide override; there is no generic stream recursion or SSE parser.
+  `@oh-my-pi/pi-ai/providers/register-builtins` subpath and injects it into
+  provider creation. This is the host's guarded adapter, not the lower-level
+  raw stream: it retains native stall handling as well as provider timeouts.
+  Registration uses `config.stream`, not `streamSimple` or an API-wide override;
+  there is no generic stream recursion or custom SSE parser.
 - The wrapper composes caller `onPayload` and shapes the resulting payload last.
   Effort comes from the API-mapped request payload, never a session picker.
   Native explicit cache keys and `cacheRetention: "none"` survive untouched.
+- The plan billing block is snapshotted before caller payload hooks, so a
+  replacement payload cannot erase `client_name`/`call_source` and move the
+  turn to the API allowance. Other replacement fields still win; strict privacy
+  still removes only the machine fingerprint.
+- Planning budgets stay off the wire through a request-local clone and native
+  `omitMaxOutputTokens`. Rows with a published cap opt into
+  `clampOutputToModelMax`, so a vendor cap is not shortened to OMP's generic
+  64 000 ceiling. Explicit caps on planning rows still follow the host ceiling.
 - Transcript-derived turn fields preserve tool-round-trip identity. The shared
   provider seam also exists for native utility calls; joined checks exercised
   ordinary dispatch and three direct utility calls, not every full workflow.
 - Matching invalidation and shutdown advance a revision guard so old reads
-  cannot repaint the row. `credential_disabled` is not a logout event:
-  idle logout has no guaranteed immediate notification; the next read clears it.
+  cannot repaint the row. A read that started for one account is revalidated
+  against the selected durable row before painting; a merged host report is
+  matched through every contributing `credentialIds` entry. `credential_disabled`
+  is not a logout event: idle logout has no guaranteed immediate notification;
+  the next read clears it.
 
 ## Headers
 
@@ -552,7 +574,7 @@ outcome comes before adjusting the provider.
 |---|---|---|
 | Process-scoped affinity | Header identity remains one UUID per process | Native prompt-cache policy can carry a session key; explicit keys/retention none remain authoritative |
 | Free versus unknown labeling | Stock OMP derives the label from `cost` alone, so the reviewed free tier and an unreviewed id both render as unknown | State the limit; a reviewed paid row still shows per-million prices |
-| Unknown output cap | Stock OMP cannot carry an unknown cap | The plugin sends no `max_tokens` when no cap is published; 32 000 and 16 384 are local budgets, not backend ceilings |
+| Unknown output cap | Public model registration needs a numeric planning budget | Request-local native omission keeps synthetic defaults off the wire; explicit requests use OMP's provider ceiling |
 | Stock host discovery cache is provider-keyed (about two hours) | Plain `omp models` can show the previous credential's roster until a refresh | `session_start` forces an online refresh; the extension's own cache is identity-scoped |
 | Reviewed enrichment drift | A price, name, or output policy can lag the vendor page | Re-read the seat catalogue and vendor pages before a release; live membership itself needs no release |
 | Monthly footer | Native whitelist excludes `mistral-vibe` | Keep thin custom footer consuming native reports |

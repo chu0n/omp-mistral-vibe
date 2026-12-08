@@ -33,7 +33,7 @@ import { createPlanStream } from "./native.js";
 import { planUsageProvider } from "./usage.js";
 import { fetchLiveCatalogue, type PlanModelConfig } from "./catalog.js";
 
-/** The exact discovery context a patched host supplies; 19.4.8 passes none. */
+/** Discovery context a newer host may supply; stock 19.4.9 calls the hook with only the key. */
 export interface CatalogueDiscoveryContext {
   apiKey: string | undefined;
   baseUrl: string;

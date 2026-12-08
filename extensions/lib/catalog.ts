@@ -12,7 +12,7 @@
  * unknown rather than free.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { boundedSignal } from "./http.js";
 import {
@@ -155,15 +155,21 @@ export const REVIEWED_MODEL_COUNT = REVIEWED_CATALOG.length;
 const REVIEWED = new Map(REVIEWED_CATALOG.map((entry) => [entry.id, entry]));
 
 
-/** The CLI's default output request; a reviewed policy, not a backend cap. */
+/** The CLI's planning budget for reviewed ids without a published cap. */
 const DEFAULT_MAX_OUTPUT = 32_000;
-/**
- * Conservative request budget for an unread model. Stock OMP cannot omit the
- * cap or mark it unknown, and a value above the model's real ceiling can fail
- * the request, so stay at the host's default rather than the 32k policy used
- * for reviewed models known to accept it.
- */
+/** OMP's fallback planning budget for ids without reviewed output limits. */
 const UNREVIEWED_MAX_OUTPUT = 16_384;
+
+/**
+ * A local planning default must not become a vendor output ceiling.
+ * shortcut: 19.4.9 exposes no maxTokens provenance, so a user override equal to
+ * a policy default is indistinguishable here; upgrade when the host adds one.
+ */
+export function isPolicyOutputBudget(modelId: string, maxTokens: number | null | undefined): boolean {
+  const reviewed = REVIEWED.get(modelId);
+  return reviewed?.maxOutput === undefined && maxTokens === (reviewed ? DEFAULT_MAX_OUTPUT : UNREVIEWED_MAX_OUTPUT);
+}
+
 // Vibe's catalog cache lives 30 days; a roster older than this may name retired ids.
 const ROSTER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_RESPONSE_BYTES = 2_000_000;
@@ -429,6 +435,8 @@ function readRoster(path: string): StoredRoster | undefined {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<StoredRoster>;
     if (!Number.isFinite(parsed.at) || !Array.isArray(parsed.entries)) return undefined;
+    // A future stamp would otherwise never age out after a clock rollback.
+    if ((parsed.at as number) > Date.now()) return undefined;
     if (Date.now() - (parsed.at as number) > ROSTER_TTL_MS) return undefined;
     const entries: LiveCatalogueEntry[] = [];
     for (const raw of parsed.entries) {
@@ -470,9 +478,36 @@ function writeRoster(path: string, entries: readonly LiveCatalogueEntry[]): void
   }
 }
 
+/**
+ * Only a newer attempt may replace a roster another attempt already wrote for
+ * this scope; a slow older reply must not resurrect ids the newer one retired.
+ */
+function publishRoster(path: string, order: number, entries: readonly LiveCatalogueEntry[]): void {
+  if (order <= (rosterWrites.get(path) ?? 0)) return;
+  rosterWrites.set(path, order);
+  writeRoster(path, entries);
+}
+
+/** A rejected credential must not keep showing models on a later failure. */
+function retireRoster(path: string, order: number): void {
+  const written = rosterWrites.get(path) ?? 0;
+  // A newer attempt's success is fresher evidence than this rejection.
+  if (order < written) return;
+  // The rejection outranks every roster an earlier attempt could still publish.
+  rosterWrites.set(path, Math.max(written, order));
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // A failed unlink cannot block the authoritative empty roster.
+  }
+}
+
 let lastStatus: CatalogueStatus = { outcome: "unavailable", at: 0, ids: [] };
 /** Only the newest discovery attempt may publish status; older replies still return. */
 let statusGeneration = 0;
+/** Per-scope attempt order and the newest order that actually wrote a roster. */
+const rosterAttempts = new Map<string, number>();
+const rosterWrites = new Map<string, number>();
 
 /** The last discovery attempt, for `/mistral-vibe status`; no credentials. */
 export function catalogueStatus(): CatalogueStatus {
@@ -483,6 +518,8 @@ export function catalogueStatus(): CatalogueStatus {
 export function resetCatalogueState(): void {
   ++statusGeneration;
   lastStatus = { outcome: "unavailable", at: 0, ids: [] };
+  rosterAttempts.clear();
+  rosterWrites.clear();
 }
 
 function setStatus(
@@ -561,6 +598,8 @@ export async function fetchLiveCatalogue(
     accept: "application/json",
   };
   if (tenant) Object.assign(headers, planHeaders(tenant));
+  const rosterOrder = (rosterAttempts.get(cachePath) ?? 0) + 1;
+  rosterAttempts.set(cachePath, rosterOrder);
 
   let response: Response;
   try {
@@ -575,6 +614,7 @@ export async function fetchLiveCatalogue(
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel().catch(() => {});
     signal?.throwIfAborted();
+    retireRoster(cachePath, rosterOrder);
     const empty: CatalogueSnapshot = { models: [], ids: [] };
     setStatus(generation, "auth-rejected", empty, `HTTP ${response.status}`);
     return [];
@@ -610,7 +650,7 @@ export async function fetchLiveCatalogue(
 
   const snapshot = catalogueFromLive(entries, extraBody);
   signal?.throwIfAborted();
-  writeRoster(cachePath, entries);
+  publishRoster(cachePath, rosterOrder, entries);
   signal?.throwIfAborted();
   setStatus(generation, snapshot.models.length > 0 ? "live" : "empty", snapshot, undefined, Date.now());
   return snapshot.models;

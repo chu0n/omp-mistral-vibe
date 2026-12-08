@@ -23,15 +23,26 @@ interface ChatMessage {
 interface ChatPayload {
   model?: string;
   messages?: ChatMessage[];
-  metadata?: Record<string, unknown>;
+  metadata?: unknown;
   thinking?: string;
   reasoning_effort?: string;
   [key: string]: unknown;
 }
 
-/** The marker only this plugin sets, so OMP's other providers are untouched. */
-function isPlanRequest(body: ChatPayload): boolean {
-  return body.metadata?.client_name === "vibe_client";
+/** Metadata reaches the wire as a JSON object or not at all. */
+function metadataObject(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * The plan request's own billing block, snapshotted before caller payload hooks.
+ * The provider stream is plan-scoped, so this block keeps the seat identity.
+ */
+export function billingMetadataOf(payload: unknown): Record<string, unknown> | undefined {
+  const metadata = metadataObject((payload as ChatPayload | null | undefined)?.metadata);
+  return metadata ? { ...metadata } : undefined;
 }
 
 /** Machine fields the CLI sends; strict mode drops them before they leave. */
@@ -45,16 +56,31 @@ export function privacyMode(): "strict" | "full" {
 /**
  * Mirror the CLI: the current turn's id and call type when a turn is open,
  * else a stable per-session fallback derived from the transcript.
+ *
+ * `billingMetadata` is the request's own block, read before caller payload
+ * hooks. It keeps the seat identity when a replacement payload omits it, so
+ * the API cannot silently bill the API allowance instead. Replacement fields
+ * still win, except the marker that selects the seat.
  */
 export function shapeRequestBody(
   payload: unknown,
   sessionId: string,
   level?: string,
   reasoning?: readonly string[],
+  billingMetadata?: Record<string, unknown>,
 ): unknown {
-  if (!payload || typeof payload !== "object") return payload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
   const body = payload as ChatPayload;
-  if (!isPlanRequest(body)) return payload;
+  const carried = billingMetadata ?? {};
+  const metadata: Record<string, unknown> = {
+    ...carried,
+    ...metadataObject(body.metadata),
+  };
+  if (carried.client_name === "vibe_client") {
+    metadata.client_name = "vibe_client";
+    if (carried.call_source !== undefined) metadata.call_source = carried.call_source;
+  }
+  if (metadata.client_name !== "vibe_client") return payload;
   const messages = Array.isArray(body.messages) ? body.messages : [];
   // Mistral's assistant schema carries content, prefix, role and tool_calls;
   // OpenAI's reasoning_content is extra_forbidden and would fail the turn.
@@ -62,15 +88,10 @@ export function shapeRequestBody(
     if (message && typeof message === "object") delete message.reasoning_content;
   }
   const turn = turnFieldsFor(messages, sessionId);
-  const metadata: Record<string, unknown> = {
-    ...body.metadata,
-    ...turn,
-    session_id: sessionId,
-  };
   if (privacyMode() === "strict") {
     for (const field of MACHINE_FIELDS) delete metadata[field];
   }
-  const shaped: ChatPayload = { ...body, metadata };
+  const shaped: ChatPayload = { ...body, metadata: { ...metadata, ...turn, session_id: sessionId } };
   // The CLI sends temperature 1 on every Mistral call; OMP leaves it unset.
   if (shaped.temperature === undefined) shaped.temperature = 1;
   // Mistral's Chat Completions field is OpenAI's reasoning_effort; a `thinking`

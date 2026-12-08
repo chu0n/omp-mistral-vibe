@@ -11,7 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CATALOG } from './catalog.mjs';
 
@@ -221,6 +221,17 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
     }
   }
 
+  /** A rejected credential must not keep serving models on a later failure. */
+  function retireCache(credential) {
+    const path = cachePath(credential);
+    if (!path) return;
+    try {
+      rmSync(path, { force: true });
+    } catch {
+      // A failed unlink cannot block the authoritative empty roster.
+    }
+  }
+
   function writeCache(credential, entries) {
     const path = cachePath(credential);
     if (!path) return;
@@ -335,6 +346,7 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
     if (!isCurrent(identity)) return;
     if (response.status === 401 || response.status === 403) {
       await response.body?.cancel().catch(() => {});
+      retireCache(credential);
       if (isCurrent(identity)) display({ models: [], withheld: [], unpriced: [] }, 'auth-rejected', Date.now(), { detail: `HTTP ${response.status}` });
       return;
     }

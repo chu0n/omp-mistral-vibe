@@ -25,7 +25,7 @@ measurements recorded in [evidence.md](evidence.md).
 
 ```mermaid
 flowchart LR
-  subgraph HOST["OMP host (pinned 19.4.8 surface)"]
+  subgraph HOST["OMP host (stock native surface)"]
     REG["provider registry"]
     USAGE["native usage cache"]
     CRED["credential store"]
@@ -211,7 +211,7 @@ Ordering that the design depends on:
 | `extensions/lib/provider.ts` | Describes the client and the provider record: metadata block, header function, per-model compat flags, the login entry, and the discovery callback. Membership and pricing policy live in `catalog.ts`. |
 | `extensions/lib/catalog.ts` | Owns membership and enrichment: the reviewed table, boundary-validated live entries, unknown-price rows, the identity-scoped roster cache, and the success/failure/`401` policy. |
 | `extensions/lib/request.ts` | Rewrites the per-call fields as the body leaves, strips `reasoning_content`, derives the turn from the transcript, and applies strict privacy mode. |
-| `extensions/lib/native.ts` | Owns provider-scoped delegation, exact selected-tenant headers, and final request shaping without replacing native transport or parsing. |
+| `extensions/lib/native.ts` | Owns provider-scoped delegation, exact selected-tenant headers, and final request shaping; the host's guarded native stream retains cancellation, stall/timeout handling, and parsing. |
 | `extensions/lib/usage.ts` | Projects selected-credential quota into native usage; enforced seat limits require explicit `payg === false`. |
 | `extensions/lib/plan.ts` | Owns the credential lifecycle: the gate, the method choice, all three login flows, refresh, tenant choice and cache, quota cache, and the token retry policy. |
 | `extensions/lib/browser-signin.ts` | Owns console PKCE sign-in, URL validation, polling, and the API-key exchange. |

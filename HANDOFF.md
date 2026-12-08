@@ -1,19 +1,24 @@
 # Handoff
 
-Status: local fixes last passed offline checks and real six-model billing checks on
-OMP `19.4.8`, but remain unreleased. Model membership is the seat's live roster
-with reviewed enrichment, plugin-only on stock OMP `19.4.8`; no host patch is
-required or shipped. Stock cannot label free versus unknown or express an
-unknown cap, so the docs state those display limits. Release tables are
-historical records, not publication approval or a new registry check.
+Status: local fixes remain unreleased. Latest compatibility checks use stock
+OMP `19.4.9`; earlier six-model billing checks used `19.4.8`. Membership remains
+the seat's live roster with reviewed enrichment, without a host patch.
+Native stall/cancellation, request limits, catalogue identity, TUI, and live
+seat billing passed the [19.4.9 recheck](docs/evidence.md#omp-1949-compatibility-recheck-2026-12-08).
+A second hardening round fixed a caller-payload billing bypass, shortened
+published caps, catalogue publish/auth-rejection ordering, usage-read account
+races, merged-row footer selection, and the proxy's rejected-roster cache; see
+[the hardening evidence](docs/evidence.md#native-hardening-round-2026-12-08).
+Release tables remain historical records, not publication approval.
 
 The OMP `19.4.6`–`19.4.8` recheck remains open for its other findings and is
 recorded in
 [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md). Joined local auth,
 native, proxy, packaged-asset, and TUI controls pass. Real catalogue turns
 move the observed Vibe meter while the exhausted API meter stays unchanged;
-those turns remain measurements on the older shipped checkout. Account and
-refresh races and the interactive keyring gate remain. Commands and confidence
+those turns remain measurements on the older shipped checkout. In-flight
+usage-read revalidation is fixed; the generic lost-refresh-response and
+interactive-keyring limits remain. Commands and confidence
 classes are in
 [docs/evidence.md](docs/evidence.md#paid-catalogue-and-billing-recheck-2026-12-08).
 
@@ -31,15 +36,15 @@ classes are in
 | Provider id | `mistral-vibe` |
 | Login entry | `mistral-vibe` (one row; two prompts: the risk gate, then the method) |
 | Models | Live membership from `/model-catalog?surface=vibe-code`; `REVIEWED_CATALOG` in `extensions/lib/catalog.ts` supplies names, prices, output policy, and the labelled fallback. Status reports active membership, never the enrichment length |
-| Host catalogue behavior | Stock OMP `19.4.8` ignores a per-row `pricingStatus` and cannot carry an unknown cap. The plugin still includes every returned id, sends zero rates for an unreviewed one, and relies on the host's all-zero rendering as unknown. No host patch, capability flag, or host file is required |
-| Tested OMP | Current checkout: `19.4.8`; older `19.4.4`, `19.4.1`, and `19.4.2` observations describe the earlier release, not a fresh compatibility check |
-| Installed, tested | `19.4.8`: offline host/TUI controls, owner-approved browser login, and live turns on all six ids then returned in `omp-dev` on 2026-12-08; paid turns increased the observed USD 150 seat meter while the exhausted USD 15 API meter stayed unchanged. These measurements predate the dynamic-membership commit |
+| Host catalogue behavior | Stock OMP `19.4.8` and `19.4.9` ignore a per-row `pricingStatus` and require numeric registration budgets. Every returned id remains included; zero-rate rows render as unknown. No host patch or capability flag is required |
+| Tested OMP | Current checkout: `19.4.9`; earlier `19.4.8` and older results remain historical |
+| Installed, tested | `19.4.9`: joined request-shape control, catalogue A–E, synthetic rotated-token TUI, and one live DeepSeek turn after the hardening edits (normal stop; seat meter increased, API meter unchanged). Earlier `19.4.8` six-id billing turns remain historical |
 | Test profile | `omp --profile omp-dev`, symlinked to this checkout; the default profile keeps the npm copy |
-| Extension version | `0.1.2`, published to npm |
+| Extension version | `package.json`: `0.2.1`; subsequent local fixes remain unpublished |
 | Proxy version | `0.1.0`, `private: true`, source only |
 | Runtime dependencies | None in either package |
 | License | MIT, held by the repository owner |
-| Offline tests | Coordinator rerun on the plugin-only tree: `bun test` 290 pass, 0 fail, 709 assertions, 10 files; `npm run test:proxy` 162 pass, 0 fail. Earlier 105/76, 238/142, and 288/162 counts remain historical |
+| Offline tests | Coordinator rerun after the hardening edits: `bun test` 307 pass, 0 fail, 810 assertions, 11 files; `npm run test:proxy` 162 pass, 0 fail. Earlier 290/162, 238/142, and 105/76 counts remain historical |
 | Host plugin doctor | `omp --profile omp-dev plugin doctor`: 3 ok, expected `package_manifest: Not created yet` warning, 0 errors; keep the checkout link |
 | Release status | `0.1.2` is `latest` on npm with signed provenance; every version has a GitHub release |
 | CI | `.github/workflows/release.yml`, triggered by a `v*` tag |

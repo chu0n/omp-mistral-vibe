@@ -244,7 +244,7 @@ The threat model, logging rules, proxy exposure model, and private reporting cha
 
 | Requirement | Detail |
 |---|---|
-| OMP | `19.4.8` is the tested host, including live catalogue and billing checks. Membership uses the stock dynamic-catalogue surface (`models: []` plus `fetchDynamicModels`). Stock OMP cannot label a per-row price as free versus unknown or carry an unknown output cap, so `/mistral-vibe status` and the picker state those limits; the plugin does not require a host patch. Earlier `19.4.4` checks remain historical. `18.14.0` or newer is required for typed thinking parts; that minimum is not a full compatibility test. |
+| OMP | `19.4.9` is the latest tested host, including native request, catalogue, cancellation/retry, TUI, and live billing checks. Membership uses `models: []` plus `fetchDynamicModels`; the guarded native stream owns transport behavior. Stock registration still loses free-versus-unknown pricing and requires a numeric planning budget; the plugin keeps synthetic budgets off the wire without a host patch. Earlier `19.4.8` and older checks remain historical. `18.14.0` is the typed-thinking minimum, not a full compatibility guarantee. |
 | A Mistral account with an active Vibe plan, or a Vibe API key | A key is generated from Code › Vibe CLI; it must expose a Vibe budget. |
 | Bun | Runs the test suite and the capture proxy. OMP loads the TypeScript extension itself. |
 | Node.js `20.10` or newer | Only for the optional standalone proxy. |

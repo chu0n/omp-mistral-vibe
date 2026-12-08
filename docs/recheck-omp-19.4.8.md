@@ -1,11 +1,12 @@
 # Recheck: OMP 19.4.8 changelog triage
 
-**Status: reopened on 2026-12-08, with joined offline fixes and live catalogue/
-billing checks. Dynamic membership and fallback work on stock OMP `19.4.8`
-without a host patch; free-versus-unknown labeling, an unknown output cap, and
-the roughly two-hour provider-keyed host cache are documented display limits.
-Real account/refresh races, invalid-level rejection, and interactive keyring
-races remain open.**
+**Status: historical recheck on stock `19.4.8`. Dynamic membership and fallback
+work without a host patch; free-versus-unknown labeling, an unknown output cap,
+and the roughly two-hour provider-keyed host cache remain documented display
+limits. The later `19.4.9` hardening round closed the in-flight usage-read race
+and prefers host `orgId`/`projectId` on refresh; the generic lost-refresh-response
+and interactive-keyring limits remain. See
+[the 19.4.9 evidence](evidence.md#native-hardening-round-2026-12-08).**
 
 The original pass read the upstream changelogs for OMP `19.4.6`, `19.4.7` and
 `19.4.8`, grepped the installed binaries, and floated the idea that the static
@@ -169,8 +170,10 @@ account switch could blank this provider's row.
 **Result.** The model-switch-only negative is retained: no observed event
 cleared this provider's row. It uses `setStatus`, not the fixed built-in usage
 segment. That distinction does not prove safety when an old account's fetch
-finishes after an account switch. **F5 is reopened for the in-flight account
-switch case.** No second-account or local race result settles it here.
+finishes after an account switch. **F5 was settled for the plugin on `19.4.9`:** a read that lands after the
+selected row changes is revalidated and dropped instead of painting the old
+meter. A host account-switch event still does not exist. See
+[the hardening evidence](evidence.md#native-hardening-round-2026-12-08).
 
 ## F6 — a failed refresh and a credential another session rotated
 
@@ -189,9 +192,11 @@ The local `19.4.8` CAS is not byte-exact. In
 `credentialDataMatches` first checks serialized equality, then compares parsed
 JSON with `Bun.deepEquals`, ignoring whitespace and key order. The historical
 serialization-format defect is not evidence of that defect on this tag.
-**F6 is reopened with this correction.** Semantic CAS still cannot recover a
-single-use rotation whose response is lost, or guarantee every concurrent
-refresh/persistence path; those are separate generic risks, not the broker fix.
+**F6 remains a generic host limit:** semantic CAS cannot recover a single-use
+rotation whose response is lost. The plugin now prefers host-normalized
+`orgId`/`projectId` over its shadow tenant, so a host workspace change is not
+reverted on refresh. See
+[the hardening evidence](evidence.md#native-hardening-round-2026-12-08).
 
 ## F7 — a keyring prompt holding the database lock
 

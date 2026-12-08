@@ -172,6 +172,11 @@ test('a rejected credential empties the roster instead of keeping rows', async (
   await roster.refresh();
   assert.deepEqual(roster.list(), []);
   assert.equal(roster.status().outcome, 'auth-rejected');
+  // The rejected credential's cache must not come back on a later failure.
+  status = 500;
+  await roster.refresh();
+  assert.equal(roster.status().outcome, 'reviewed');
+  assert.ok(!roster.list().some((model) => model.id === 'new-model'));
 });
 
 test('a restart can serve the previous live roster without a network answer', async (t) => {

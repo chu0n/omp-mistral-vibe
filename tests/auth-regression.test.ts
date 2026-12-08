@@ -2,11 +2,12 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { browserSignIn } from "../extensions/lib/browser-signin.js";
-import { createPlanProvider } from "../extensions/lib/provider.js";
+import { createPlanProvider, PLAN_PROVIDER_ID } from "../extensions/lib/provider.js";
 import {
   loginPlan, OAuthInvalidGrantError, planHeaders, readQuota, refreshPlan, refreshQuota,
   rememberCredentialTenant, tenantForAccess, type LoginMethod,
 } from "../extensions/lib/plan.js";
+import { planUsageProvider, usageCredentialKey } from "../extensions/lib/usage.js";
 
 let root: string;
 const envKeys = ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE",
@@ -305,4 +306,68 @@ test("a budget without a positive initial allowance is not a seat meter", async 
         : undefined));
     expect(quota).toBeUndefined();
   }
+});
+
+test("usage reads a legacy OAuth row through its own tenant binding", async () => {
+  const access = "synthetic-legacy-oauth-access";
+  rememberCredentialTenant(access, tenant);
+  const headers: Headers[] = [];
+  const report = await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID,
+    credential: { type: "oauth", accessToken: access, accountId: "synthetic-subject" },
+  }, { fetch: transport((_url, init) => { headers.push(new Headers(init?.headers)); return undefined; }) });
+  expect(report?.metadata?.vibeQuota).toMatchObject({ usedPercent: 12 });
+  expect(report?.metadata?.credentialScope).toBe(usageCredentialKey("", tenant));
+  expect(headers).toHaveLength(2);
+  for (const header of headers) {
+    expect(header.get("x-external-organization-id")).toBe(tenant.organizationId);
+    expect(header.get("x-external-workspace-id")).toBe(tenant.workspaceId);
+  }
+  // An unbound token never borrows another account's tenant or sends a request.
+  let calls = 0;
+  const noFetch = (async () => { calls += 1; throw new Error("must not fetch"); }) as unknown as typeof fetch;
+  expect(await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID,
+    credential: { type: "oauth", accessToken: "synthetic-unbound-oauth-access" },
+  }, { fetch: noFetch })).toBeNull();
+  expect(calls).toBe(0);
+});
+
+test("usage keeps the credential's cached plan name when the secondary read fails", async () => {
+  const report = await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID,
+    credential: { type: "api_key", apiKey: "synthetic-plan-name-key" },
+  }, {
+    fetch: transport((url) => url.endsWith("/billing/subscription") ? json({}, 500) : undefined),
+    previousReport: {
+      provider: PLAN_PROVIDER_ID,
+      fetchedAt: 1,
+      limits: [],
+      metadata: { subscriptionPlan: "EDU" },
+    },
+  });
+  expect(report?.metadata?.vibeQuota).toMatchObject({ usedPercent: 12 });
+  expect(report?.metadata?.subscriptionPlan).toBe("EDU");
+});
+
+test("refresh prefers host-normalized org and project ids over a stale shadow tenant", async () => {
+  let workspaceCalls = 0;
+  const stale = { organizationId: "stale-org", workspaceId: "stale-workspace" };
+  const next = await refreshPlan({
+    access: "synthetic-conflict-old",
+    refresh: "synthetic-refresh",
+    expires: 1,
+    tenant: stale,
+    orgId: tenant.organizationId,
+    projectId: tenant.workspaceId,
+  }, undefined, transport((url) => {
+    if (url.includes("/users/me/workspaces")) workspaceCalls += 1;
+    return undefined;
+  }));
+  expect(next.tenant).toEqual(tenant);
+  expect(next.orgId).toBe(tenant.organizationId);
+  expect(next.projectId).toBe(tenant.workspaceId);
+  expect(workspaceCalls).toBe(0);
+  expect(tenantForAccess(next.access)).toEqual(tenant);
+  expect(tenantForAccess("synthetic-conflict-old")).toBeUndefined();
 });

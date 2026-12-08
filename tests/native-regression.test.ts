@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
+import type { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/register-builtins";
 import type { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import { createPlanStream } from "../extensions/lib/native.js";
 import { createPlanProvider, PLAN_PROVIDER_ID } from "../extensions/lib/provider.js";
@@ -11,7 +11,7 @@ import { readQuota, rememberCredentialTenant, tenantForAccess } from "../extensi
 import { shapeRequestBody } from "../extensions/lib/request.js";
 import { planUsageProvider, usageCredentialKey } from "../extensions/lib/usage.js";
 
-mock.module("@oh-my-pi/pi-ai/providers/openai-completions", () => ({
+mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
   streamOpenAICompletions: () => { throw new Error("No inference allowed in offline tests"); },
 }));
 
@@ -191,6 +191,51 @@ test("footer reads native cache, invalidates only matching disabled credential, 
   expect(reportsRead).toBe(1);
 });
 
+test("cached usage survives access rotation only for the selected credential and scope", async () => {
+  const plugin = (await import("../extensions/index.js")).default;
+  const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+  let status: string | undefined;
+  let credentialId = 42;
+  let requestedSession: string | undefined;
+  let requestedModel: string | undefined;
+  const report = {
+    provider: PLAN_PROVIDER_ID, limits: [], fetchedAt: 1,
+    metadata: {
+      credentialId: 42, credentialKey: usageCredentialKey("old-access"),
+      credentialScope: usageCredentialKey(""),
+      vibeQuota: { usedPercent: 25, budget: 100, currency: "USD", resetAt: "", payg: false, fetchedAt: 1 },
+    },
+  };
+  plugin({
+    registerProvider: () => {}, registerCommand: () => {},
+    on: (event: string, handler: typeof handlers[string]) => { handlers[event] = handler; },
+  } as never);
+  const ctx = {
+    hasUI: true, model: { provider: PLAN_PROVIDER_ID, id: "deepseek-v4-1-flash-1017" },
+    sessionManager: { getSessionId: () => "selected-session" },
+    ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } },
+    modelRegistry: {
+      getApiKeyWithCredentialForProvider: async (_provider: string, sessionId?: string, options?: { modelId?: string }) => {
+        requestedSession = sessionId;
+        requestedModel = options?.modelId;
+        return { apiKey: "rotated-access", credentialId };
+      },
+      authStorage: { usage: { reports: async () => [report] } },
+    },
+  };
+  await handlers.turn_end({}, ctx);
+  expect(status).toContain("25.00%");
+  expect(requestedSession).toBe("selected-session");
+  expect(requestedModel).toBe("deepseek-v4-1-flash-1017");
+  credentialId = 43;
+  await handlers.turn_end({}, ctx);
+  expect(status).toBeUndefined();
+  credentialId = 42;
+  process.env.MISTRAL_VIBE_BASE = "http://127.0.0.1:1/v1";
+  await handlers.turn_end({}, ctx);
+  expect(status).toBeUndefined();
+});
+
 test("empty native reports never bypass host refresh policy or revive scoped disk quota", async () => {
   const access = "refresh-off-fixture-key";
   const cached = await planUsageProvider.fetchUsage({
@@ -354,7 +399,7 @@ test("doctor reports status codes without echoing upstream bodies or identifiers
   }
 });
 
-test("a model-derived output cap stays off the wire; an explicit caller cap survives", async () => {
+test("caller payload overrides survive even when equal to local planning defaults", async () => {
   const provider = createPlanProvider();
   const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
   const native: typeof streamOpenAICompletions = (...args) => {
@@ -378,10 +423,154 @@ test("a model-derived output cap stays off the wire; an explicit caller cap surv
   stream(model, context, { apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
     ...body("low"), max_tokens: 128_000,
   }) });
-  const derived = await captured[0][2]?.onPayload?.(body("low"));
+  const policyOverride = await captured[0][2]?.onPayload?.(body("low"));
   const explicit = await captured[1][2]?.onPayload?.(body("low"));
   const published = await captured[2][2]?.onPayload?.(body("low"));
-  expect(derived).not.toHaveProperty("max_tokens");
+  expect(policyOverride).toHaveProperty("max_tokens", model.maxTokens);
   expect(explicit).toHaveProperty("max_tokens", 64);
   expect(published).toHaveProperty("max_tokens", 128_000);
+  for (const field of ["max_tokens", "max_completion_tokens"]) {
+    for (const cap of [16_384, 32_000]) {
+      for (const maxTokensExplicit of [true, false, undefined]) {
+        const options = {
+          apiKey: "plain-key", maxTokens: cap, maxTokensExplicit,
+          onPayload: () => ({ ...body("low"), [field]: cap }),
+        };
+        stream(model, context, options);
+        const shaped = await captured.at(-1)?.[2]?.onPayload?.(body("low"));
+        expect(shaped).toHaveProperty(field, cap);
+      }
+    }
+  }
+  for (const maxTokens of [16_000, 64_000]) {
+    const configuredModel = { ...model, maxTokens };
+    stream(configuredModel, context, {
+      apiKey: "plain-key", onPayload: () => ({ ...body("low"), max_tokens: maxTokens }),
+    });
+    const shaped = await captured.at(-1)?.[2]?.onPayload?.(body("low"));
+    expect(shaped).toHaveProperty("max_tokens", maxTokens);
+  }
+});
+
+const billing = {
+  client_name: "vibe_client",
+  call_source: "vibe_code",
+  host_kind: "local",
+  os: "windows",
+  arch: "amd64",
+  os_version: "10.0",
+  terminal_emulator: "windows_terminal",
+};
+
+function wireModel(id: string) {
+  const spec = reviewedCatalogue(billing).models.find((entry) => entry.id === id)!;
+  return {
+    ...spec,
+    provider: PLAN_PROVIDER_ID,
+    api: "openai-completions",
+    baseUrl: "https://api.mistral.ai/v1",
+    headers: {},
+    contextWindow: spec.contextWindow ?? 1_000_000,
+  } as Parameters<typeof streamOpenAICompletions>[0];
+}
+
+/** The request-local model the wrapper hands to native dispatch. */
+function dispatched(model: ReturnType<typeof wireModel>, options: Record<string, unknown> = {}) {
+  const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
+  const native: typeof streamOpenAICompletions = (...args) => {
+    captured.push(args);
+    return {} as AssistantMessageEventStream;
+  };
+  createPlanStream(native)(model, { messages: [] }, {
+    apiKey: "plain-key",
+    sessionId: "wire-session",
+    maxTokens: model.maxTokens ?? undefined,
+    maxTokensExplicit: false,
+    ...options,
+  });
+  return captured.at(-1)!;
+}
+
+test("a caller payload replacement cannot erase the plan seat identity", async () => {
+  const payload = { ...body("low"), metadata: billing, messages: [{ role: "user" }] };
+  const dropMetadata = (value: unknown) => {
+    const { metadata: _metadata, ...rest } = value as Record<string, unknown>;
+    return rest;
+  };
+  const droppedOptions = dispatched(wireModel("zai-glm-5-3"), { onPayload: dropMetadata })[2];
+  const dropped = await droppedOptions?.onPayload?.(payload) as { metadata: Record<string, unknown> };
+  expect(dropped.metadata).toMatchObject({
+    client_name: "vibe_client",
+    call_source: "vibe_code",
+    host_kind: "local",
+    session_id: "wire-session",
+    call_type: "main_call",
+  });
+  expect(dropped.metadata.message_id).toMatch(/^user-turn-[0-9a-f]{32}-1$/);
+
+  const nonObjectOptions = dispatched(wireModel("zai-glm-5-3"), {
+    onPayload: (value: unknown) => ({ ...(value as object), metadata: "not-an-object" }),
+  })[2];
+  const nonObject = await nonObjectOptions?.onPayload?.(payload) as { metadata: Record<string, unknown> };
+  expect(nonObject.metadata.client_name).toBe("vibe_client");
+  expect(nonObject.metadata.session_id).toBe("wire-session");
+  expect(Object.keys(nonObject.metadata)).not.toContain("0");
+
+  process.env.MISTRAL_VIBE_PRIVACY = "strict";
+  const strictOptions = dispatched(wireModel("zai-glm-5-3"), { onPayload: dropMetadata })[2];
+  const strict = await strictOptions?.onPayload?.(payload) as { metadata: Record<string, unknown> };
+  expect(strict.metadata.client_name).toBe("vibe_client");
+  expect(strict.metadata.call_source).toBe("vibe_code");
+  for (const field of ["os", "arch", "os_version", "terminal_emulator"]) {
+    expect(strict.metadata[field]).toBeUndefined();
+  }
+});
+
+test("published output caps keep the vendor ceiling instead of OMP's generic one", () => {
+  const published = dispatched(wireModel("zai-glm-5-3"))[0];
+  expect(published.maxTokens).toBe(128_000);
+  expect(published.omitMaxOutputTokens).not.toBe(true);
+  expect((published.compat as { clampOutputToModelMax?: boolean }).clampOutputToModelMax).toBe(true);
+
+  const policy = dispatched(wireModel("mistral-large-4-0"))[0];
+  expect(policy.maxTokens).toBeNull();
+  expect(policy.omitMaxOutputTokens).toBe(true);
+  const explicitPolicy = dispatched(wireModel("mistral-large-4-0"), {
+    maxTokens: 128_000, maxTokensExplicit: true,
+  })[0];
+  expect(explicitPolicy.maxTokens).toBeNull();
+  expect(explicitPolicy.omitMaxOutputTokens).toBe(false);
+});
+
+test("native wrapper forwards lifecycle controls and reuses one composed payload hook", async () => {
+  const provider = createPlanProvider();
+  const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
+  const native: typeof streamOpenAICompletions = (...args) => {
+    captured.push(args);
+    return {} as AssistantMessageEventStream;
+  };
+  const stream = createPlanStream(native);
+  const model = {
+    id: "mistral-large-4-0", name: "Mistral Large 4", provider: PLAN_PROVIDER_ID,
+    api: "openai-completions", baseUrl: "http://127.0.0.1/v1", maxTokens: 32_000,
+    thinking: { mode: "effort", efforts: ["low", "medium", "high"] },
+    headers: { ...provider.headers },
+  } as Parameters<typeof native>[0];
+  const abort = new AbortController();
+  const stall = new AbortController();
+  const onResponse = () => {};
+  const onProviderRetry = () => {};
+  stream(model, { messages: [] }, {
+    apiKey: "plain-key", sessionId: "lifecycle", signal: abort.signal, stallSignal: stall.signal,
+    onResponse, onProviderRetry, maxHttpAttempts: 2,
+  });
+  const [, , options] = captured[0];
+  expect(options?.signal).toBe(abort.signal);
+  expect(options?.stallSignal).toBe(stall.signal);
+  expect(options?.onResponse).toBe(onResponse);
+  expect(options?.onProviderRetry).toBe(onProviderRetry);
+  expect(options?.maxHttpAttempts).toBe(2);
+  const first = await options?.onPayload?.(body("low"));
+  const second = await options?.onPayload?.(body("low"));
+  expect(second).toEqual(first);
 });

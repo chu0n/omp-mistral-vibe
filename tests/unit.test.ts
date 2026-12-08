@@ -41,7 +41,7 @@ import {
 import { CATALOG as PROXY_CATALOG, effectiveMaxOutput } from "../proxy/catalog.mjs";
 import { usageCredentialKey } from "../extensions/lib/usage.js";
 
-mock.module("@oh-my-pi/pi-ai/providers/openai-completions", () => ({
+mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
   streamOpenAICompletions: () => { throw new Error("Unit tests must not invoke inference"); },
 }));
 
@@ -2028,6 +2028,31 @@ test("a cancelled discovery rejects without a fallback roster", async () => {
   ).rejects.toThrow();
 });
 
+test("a cancelled rejection retires nothing", async () => {
+  await fetchLiveCatalogue("key-cancel-retire", {}, catalogueResponse({ models: [liveEntry()] }));
+  const controller = new AbortController();
+  const stream = new ReadableStream({
+    cancel() {
+      controller.abort();
+    },
+  });
+  await expect(
+    fetchLiveCatalogue(
+      "key-cancel-retire",
+      {},
+      async () => new Response(stream, { status: 401 }),
+      controller.signal,
+    ),
+  ).rejects.toThrow();
+  expect(catalogueStatus()).toMatchObject({ outcome: "live", ids: ["mistral-large-4-0"] });
+  const fallback = await fetchLiveCatalogue(
+    "key-cancel-retire",
+    {},
+    catalogueResponse({ error: "down" }, 500),
+  );
+  expect(fallback.map((row) => row.id)).toEqual(["mistral-large-4-0"]);
+});
+
 test("the cache scope is identity only", () => {
   const plain = createPlanProvider();
   const scope = plain.dynamicModelsCacheScope;
@@ -2082,6 +2107,84 @@ test("a late discovery cannot publish status over a newer one", async () => {
   expect(catalogueStatus().detail).toBeUndefined();
 });
 
+test("a slower older discovery cannot overwrite the newer roster", async () => {
+  const pending: Array<(response: Response) => void> = [];
+  const fetchImpl = (() => {
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    pending.push(resolve);
+    return promise;
+  }) as unknown as typeof fetch;
+  const roster = (id: string, label: string) =>
+    new Response(JSON.stringify({ models: [liveEntry({ id, label })] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+
+  const older = fetchLiveCatalogue("key-order", {}, fetchImpl);
+  const newer = fetchLiveCatalogue("key-order", {}, fetchImpl);
+  pending[1]!(roster("newer-model", "Newer"));
+  expect((await newer).map((row) => row.id)).toEqual(["newer-model"]);
+  pending[0]!(roster("older-model", "Older"));
+  expect((await older).map((row) => row.id)).toEqual(["older-model"]);
+  expect(catalogueStatus()).toMatchObject({ outcome: "live", ids: ["newer-model"] });
+
+  const fallback = await fetchLiveCatalogue("key-order", {}, catalogueResponse({ error: "down" }, 500));
+  expect(fallback.map((row) => row.id)).toEqual(["newer-model"]);
+  expect(catalogueStatus().outcome).toBe("fallback-live");
+});
+
+test("a rejection retires rosters an older attempt could still publish", async () => {
+  const pending: Array<(response: Response) => void> = [];
+  const fetchImpl = (() => {
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    pending.push(resolve);
+    return promise;
+  }) as unknown as typeof fetch;
+
+  const older = fetchLiveCatalogue("key-order-reject", {}, fetchImpl);
+  const newer = fetchLiveCatalogue("key-order-reject", {}, fetchImpl);
+  pending[1]!(new Response(JSON.stringify({ detail: "no" }), { status: 401 }));
+  expect(await newer).toEqual([]);
+  expect(catalogueStatus().outcome).toBe("auth-rejected");
+  pending[0]!(
+    new Response(JSON.stringify({ models: [liveEntry({ id: "older-model", label: "Older" })] }), {
+      status: 200,
+    }),
+  );
+  // The older reply may still answer its own caller, but it cannot resurrect
+  // ids the newer rejection retired.
+  expect((await older).map((row) => row.id)).toEqual(["older-model"]);
+  expect(catalogueStatus().outcome).toBe("auth-rejected");
+
+  const fallback = await fetchLiveCatalogue("key-order-reject", {}, catalogueResponse({ error: "down" }, 500));
+  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+});
+
+test("a stale rejection keeps a newer success and its roster", async () => {
+  const pending: Array<(response: Response) => void> = [];
+  const fetchImpl = (() => {
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    pending.push(resolve);
+    return promise;
+  }) as unknown as typeof fetch;
+
+  const rejected = fetchLiveCatalogue("key-stale-reject", {}, fetchImpl);
+  const succeeded = fetchLiveCatalogue("key-stale-reject", {}, fetchImpl);
+  pending[1]!(
+    new Response(JSON.stringify({ models: [liveEntry({ id: "newer-model", label: "Newer" })] }), {
+      status: 200,
+    }),
+  );
+  expect((await succeeded).map((row) => row.id)).toEqual(["newer-model"]);
+  pending[0]!(new Response(JSON.stringify({ detail: "no" }), { status: 401 }));
+  await rejected;
+  // The newer success is authoritative, so the older rejection must not undo it.
+  expect((await fetchLiveCatalogue("key-stale-reject", {}, catalogueResponse({ error: "down" }, 500)))
+    .map((row) => row.id)).toEqual(["newer-model"]);
+  expect(catalogueStatus().outcome).toBe("fallback-live");
+});
+
 test("a stored roster entry is revalidated at the boundary", async () => {
   await fetchLiveCatalogue("key-tamper", {}, catalogueResponse({ models: [liveEntry()] }));
   const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json."))!;
@@ -2104,6 +2207,19 @@ test("a stored roster older than Vibe's 30-day cache is ignored", async () => {
   writeFileSync(path, JSON.stringify(stored));
 
   const fallback = await fetchLiveCatalogue("key-stale", {}, catalogueResponse({ error: "down" }, 500));
+  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+});
+
+test("a stored roster stamped in the future is ignored", async () => {
+  await fetchLiveCatalogue("key-future", {}, catalogueResponse({ models: [liveEntry()] }));
+  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json."))!;
+  const path = join(cacheDir, file);
+  const stored = JSON.parse(readFileSync(path, "utf8")) as { at: number };
+  stored.at = Date.now() + 365 * 24 * 60 * 60 * 1000;
+  writeFileSync(path, JSON.stringify(stored));
+
+  const fallback = await fetchLiveCatalogue("key-future", {}, catalogueResponse({ error: "down" }, 500));
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
   expect(catalogueStatus().outcome).toBe("fallback-reviewed");
 });
@@ -2178,6 +2294,20 @@ test("a failed refresh keeps this credential's last live roster", async () => {
   const malformed = await fetchLiveCatalogue("key-b", {}, catalogueResponse({ nope: true }));
   expect(malformed.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
   expect(catalogueStatus().detail).toBe("not a catalogue");
+});
+
+test("a rejected credential retires its stored roster", async () => {
+  await fetchLiveCatalogue("key-revoked", {}, catalogueResponse({ models: [liveEntry()] }));
+  expect(catalogueStatus().outcome).toBe("live");
+
+  const rejected = await fetchLiveCatalogue("key-revoked", {}, catalogueResponse({ detail: "no" }, 401));
+  expect(rejected).toEqual([]);
+  expect(catalogueStatus().outcome).toBe("auth-rejected");
+
+  // A later failure must not resurrect the rejected credential's roster.
+  const fallback = await fetchLiveCatalogue("key-revoked", {}, catalogueResponse({ error: "down" }, 500));
+  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
 });
 
 test("catalogue requests carry only the selected credential's tenant", async () => {

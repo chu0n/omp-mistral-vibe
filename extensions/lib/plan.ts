@@ -526,12 +526,15 @@ export async function refreshPlan(
   // Resolve the tenant before the token POST. A refresh token is single-use,
   // and OMP persists the rotated pair only after this function returns; a
   // discovery failure afterwards would lose the only usable refresh token.
-  // Standard org/project ids survive host refresh even without a custom tenant.
+  // Standard org/project ids survive host refresh even without a custom tenant,
+  // and win over the extension's shadow field: the host can update the selected
+  // workspace while the shadow still names the previous one.
+  const hostTenant = typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
+    ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
+    : undefined;
   const tenant =
+    hostTenant ??
     credentials.tenant ??
-    (typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
-      ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
-      : undefined) ??
     readTenant(credentials.access) ??
       (await tenantBeforeRefresh(credentials.access, send, signal));
   // Read convenience metadata before spending the single-use refresh token.

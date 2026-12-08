@@ -440,6 +440,234 @@ The reviewed rows remain the price and output policy. Their presence in the
 extension and proxy tables does not establish membership, and a zero-rate row
 does not establish that a model is free.
 
+## v0.2.x request-quality investigation 2026-12-08
+
+This investigation distinguishes intentional uncapping, lost caller limits,
+and model quality. It does not establish that a client release changed model
+weights or that every model degraded.
+
+### Native transport and output-cap findings
+
+Source inspection used OMP `19.4.8`, and runtime controls used the installed
+`19.4.8` executable rather than Bun's separately resolved package version.
+Built-in Mistral and this provider use `streamOpenAICompletions`; the plugin
+hook is keyed to `mistral-vibe`, not other providers. Native dispatch still owns
+credential resolution, option mapping, retries, fallback, and SSE parsing.
+The relevant pinned sources are
+[`stream.ts`](https://github.com/can1357/oh-my-pi/blob/v19.4.8/packages/ai/src/stream.ts),
+[`openai-completions.ts`](https://github.com/can1357/oh-my-pi/blob/v19.4.8/packages/ai/src/providers/openai-completions.ts),
+and [`openai-shared.ts`](https://github.com/can1357/oh-my-pi/blob/v19.4.8/packages/ai/src/providers/openai-shared.ts).
+
+Removing 32 000/16 384 defaults was intentional: those are planning budgets,
+not published vendor ceilings. The earlier number-only deletion nevertheless
+lost explicit caller limits with those values. Preserving the field alone was
+also insufficient: native serialization first clipped larger explicit requests
+against the synthetic model budget.
+
+The corrected wrapper clears only that synthetic ceiling in its request-local
+model clone and uses native `omitMaxOutputTokens` before caller payload hooks.
+Published caps, non-default model overrides, an existing omission setting,
+and caller hook replacements remain native-controlled. The registry model
+does not change. This supersedes the number-deletion explanation above.
+
+| Request on OMP 19.4.8 | Reviewed DeepSeek | Large/free GLM or synthetic unreviewed id |
+|---|---|---|
+| No explicit output limit | `128000` | Field omitted |
+| Explicit `16384` or `32000` | Requested value retained | Requested value retained |
+| Explicit `64000` | `64000` | `64000`, not the planning budget |
+| Explicit `128000` | `128000` | `64000`, the host's generic provider ceiling |
+| Caller payload hook inserts `16384` or `32000` | Hook value retained | Hook value retained |
+| Model override `64000`, implicit request | `64000` | `64000` |
+| Existing native omission, explicit request | Field omitted | Field omitted |
+
+The host's 64 000 generic ceiling is not a claim about the vendor's limit.
+Mistral documents `max_tokens` as optional/nullable and constrains prompt plus
+requested output to the context window
+([SDK request contract](https://github.com/mistralai/client-python/blob/main/docs/models/chatcompletionrequest.md)).
+Stock runtime metadata cannot distinguish a model override numerically equal
+to a planning default; an explicit request limit remains authoritative.
+
+### Release timing and affected-session metadata
+
+Only structural session metadata and token totals were inspected for these
+aggregates; private prompts, account identifiers, and credentials are excluded.
+
+- The affected session switched between Codex and DeepSeek around 03:56 UTC,
+  before the release commits for `0.2.0` at 05:02:12 UTC and `0.2.1` at
+  05:08:40 UTC.
+- Before the `0.2.0` commit: 594 assistant records, including 367 DeepSeek
+  records; reported input plus cache totals reached 695 237 tokens.
+- After that commit: 358 assistant records, including 313 DeepSeek records;
+  input plus cache totals reached 408 226 tokens.
+- No record in those two groups had a `length` stop. Thinking blocks remained
+  present in 457/594 and 337/358 records respectively. This rules out neither
+  individual bad answers nor server-side quality changes.
+- Compaction at 04:46:47 UTC reported `tokensBefore: 695641`. A second
+  compaction at 05:51:26 UTC reported `352587`.
+
+**Inference, not a proved cause:** the model transition and very large reused
+history are confounders for a release-quality comparison. The observed session
+does not support blaming output truncation or blanket thinking removal.
+The later unsupported-effort floor change is not in published `0.2.1`; this
+patch makes no further effort-policy change.
+
+### Controlled checks
+
+Historical extension sources from `v0.1.2` and `v0.2.1` were compared with the
+working tree. The old session hook was emulated through its original shaper;
+these controls are not complete historical session replays.
+
+| Check | Observed result |
+|---|---|
+| `bun test tests/native-regression.test.ts tests/unit.test.ts tests/auth-regression.test.ts` after the final production edit | 129 pass, 0 fail; 737 assertions |
+| Real-host offline differential | 280 cases: five variants, four models, fourteen scenarios; all normal stops. Variants include custom native transport without the wrapper and the built-in Mistral provider namespace |
+| Current-tree output-cap assertions | All table cases above passed, including the unreviewed id, explicit high limits, existing omission, model overrides, and caller hooks |
+| Context/tool replay | Synthetic system/history markers, tool-result marker, typed thinking history, and tool schema survived; old/new plugin message and schema hashes matched on comparable fixtures |
+| Live instruction-following comparison | Six model/version combinations passed the exact corrected release-group JSON task: DeepSeek and free GLM across old, published, and current code. The two current-tree calls ran after the final production edit |
+| Live request invariants | High effort, explicit `2048`, and required seat metadata survived; all live calls stopped normally |
+| Rotated access token, same host credential row | Cached usage remained visible using stable row identity plus profile/endpoint/tenant scope; another row or endpoint could not reuse it |
+| Real TUI surface | OMP `19.4.8` in ConPTY rendered `Mistral Vibe: 25.00% ($25.00/$100.00)` from a synthetic stale-token report. No live credential rotation or inference was used for this UI check |
+
+The usage adapter cache version advanced because stable scope metadata is new.
+Reports lacking that metadata require the existing exact token-derived match.
+Credential selection now includes session and selected-model context.
+
+The live samples use short clean contexts and a correction task, not a
+long-running coding benchmark. They did not reproduce the reported quality
+regression and cannot prove its absence. Native quota handling can block or
+rotate requests; source inspection found no quota-percentage-to-reasoning
+reduction. Configured model fallback remains a separate, observable mechanism.
+Proprietary server routing, weights, and unreported throttling cannot be
+verified from the client implementation.
+
+All runtime probes used `omp-dev` or disposable profiles. No host patch,
+default-profile edit, credential export, release, or package publication was
+performed. Temporary probe scripts were removed after verification; sanitized
+scalar reports remain under `.git/omp-native-audit/quality-reports/` (untracked).
+
+## OMP 19.4.9 compatibility recheck 2026-12-08
+
+The installed `omp/19.4.9` executable was tested directly. This recheck does not
+reuse the earlier `19.4.8` runtime results as proof for the new binary.
+
+### Reproduced compatibility defect
+
+OMP `19.4.9` adds caller-declared `stallSignal` handling in its shared stream
+forwarder. The plugin previously imported the lower-level Chat Completions
+adapter, bypassing that forwarder. On identical loopback requests, an already
+aborted stall signal and a signal aborted after response headers both returned
+`stop` through the plugin but a retryable stall error through native OMP.
+Ordinary caller cancellation returned `aborted` in both controls.
+
+The plugin now imports the guarded `streamOpenAICompletions` from the public
+`@oh-my-pi/pi-ai/providers/register-builtins` subpath. No custom timeout,
+cancellation, retry loop, API-wide override, or host patch was added.
+Request-local uncapping and billing shaping remain unchanged.
+See the pinned
+[`register-builtins.ts`](https://github.com/can1357/oh-my-pi/blob/v19.4.9/packages/ai/src/providers/register-builtins.ts)
+and [`stream.ts`](https://github.com/can1357/oh-my-pi/blob/v19.4.9/packages/ai/src/stream.ts).
+
+### Verification after the production edit
+
+| Check | Result |
+|---|---|
+| `bun test tests/native-regression.test.ts tests/unit.test.ts tests/auth-regression.test.ts` | 129 pass, 0 fail; 737 assertions |
+| Actual-host offline matrix | 240 cases: plugin, guarded-native custom-provider control, and built-in Mistral namespace; four models and twenty scenarios per variant |
+| Limits and caller overrides | Default omission, explicit 16 384/32 000/64 000/128 000, hook-inserted limits, configured model budget, and existing omission all passed |
+| Request/history behavior | High/off/medium/max, system/history markers, tool-result markers, same-model thinking, and foreign-model history controls passed |
+| New stall semantics | Both pre-aborted and mid-request stall signals now return native stall errors, not successful completions; caller cancellation remains `aborted` |
+| Retry and quota errors | Synthetic HTTP 524 retried once and completed; retry observer received 524. Synthetic 402 returned an error, not a successful completion |
+| Stock catalogue acceptance | Existing `joined/run-stock.ts` passed A–E: unreviewed membership, malformed-row handling, authoritative empty roster, retirement/live context, offline reuse, and second-key refresh isolation |
+| Live correction tasks | DeepSeek and free GLM each passed a direct correction and a real tool-call/result round trip. Four tasks, six inference requests; all final answers matched the required JSON grouping |
+| Live billing control | Same credential and billing window; Vibe seat usage increased and API usage stayed unchanged. Only booleans were retained, not credentials or raw meters |
+| Real TUI | OMP `19.4.9` in ConPTY rendered the synthetic rotated-token footer at `25.00%`; no real credential rotation was forced |
+
+The runtime controls used `omp-dev` or disposable profiles. Host binaries and
+old changelog entries were not edited. No release or publication was performed.
+These counts predate the hardening round below.
+
+### What this says about model quality
+
+The guarded-stream defect affects new host stall/retry coordination. It is not
+evidence that published plugin `0.2.x` reduced model intelligence, nor does it
+explain the earlier `19.4.8` observations by itself.
+
+Upstream also changed shared behavior in `19.4.9`: the
+[`pragmatic` personality](https://github.com/can1357/oh-my-pi/blob/v19.4.9/packages/coding-agent/src/prompts/system/personalities/pragmatic.md)
+was rewritten, and Responses V2 compaction now builds from the normal-turn body
+to preserve instructions, tools, wire shape, and effort-control history
+([compaction source](https://github.com/can1357/oh-my-pi/blob/v19.4.9/packages/agent/src/compaction/compaction-v2-streaming.ts)).
+These are observed client changes shared beyond this provider, not proved
+causes of any particular bad answer in the affected session.
+
+The short direct and tool-use correction tasks did not reproduce the quality
+complaint. Long-session failure rates and proprietary server weights/routing
+remain unverified; no claim of a general model-quality cure is made.
+Thinking policy was not changed during this recheck.
+
+Temporary probes were removed after verification. Sanitized reports are kept
+under `.git/omp-native-audit/quality-19.4.9-reports/` (untracked).
+
+
+## Native hardening round 2026-12-08
+
+A second pass reproduced four more defects by controls before editing. Each fix
+keeps the host's public mechanisms; no host patch, capability flag, or invented
+wire field was added.
+
+| Reproduced defect | Before | Fix and proof |
+|---|---|---|
+| A `before_provider_request` replacement payload could erase the plan billing block, silently moving the turn to the API allowance | Actual `19.4.9` host control sent `/chat/completions` with no `metadata` at all | The wrapper snapshots the plan metadata before caller hooks and re-stamps `client_name`/`call_source`; replacement fields still win otherwise. Joined control now sends the full block |
+| A published 128 000 output cap was sent as the host's generic 64 000 cap | `zai-glm-5-3` implicit `64 000` on the production endpoint | Request-local compat opts into `clampOutputToModelMax` for non-planning rows; implicit and explicit 128 000 now stay 128 000. The loopback endpoint already resolves as local and cannot reproduce this control |
+| A rejected credential's stored roster could be resurrected by a later failure | `401` then `500` served the revoked credential's `stale-model` | `401`/`403` retires the scoped roster. Per-scope attempt ordering also stops a slower older success from overwriting a newer roster, while a newer success still outranks a stale rejection |
+| A stored roster stamped in the future never aged out after a clock rollback | Future `at` bypassed the 30-day TTL without limit | Future stamps are rejected on read; regression covers it |
+
+Usage selection had a matching set of races: a report that landed after an
+account switch could paint the old meter; a merged sibling row hid the pinned
+row's meter; an untagged report could not be cleared by a resolver-only id; and
+doctor/discovery resolved the provider default instead of the session-selected
+row. The footer now revalidates the durable row id (or exact bearer when no id
+exists) after every read, accepts every contributing `credentialIds` entry with
+matching scope, and prefers host `orgId`/`projectId` over the extension shadow
+tenant. A secondary subscription-read failure keeps the cached plan name. The
+native UsageProvider still enforces a monthly seat limit only on explicit
+`payg === false`; the API guard stays informational.
+
+The standalone proxy mirrored the plugin's old `401` cache behavior. Its roster
+now retires the scoped cache on rejection, with a regression that a later `500`
+serves reviewed rows instead of the revoked live roster.
+
+### Verification after the hardening edits
+
+| Check | Result |
+|---|---|
+| `bun test` from the repository root | 307 pass, 0 fail; 810 assertions across 11 files |
+| `npm run test:proxy` | 162 pass, 0 fail |
+| Joined request-shape control on installed OMP `19.4.9` | Three cases pass: omitted planning cap, published 128 000 cap, caller replacement without metadata re-stamped; metadata/turn fields and reasoning clamp inspected on the wire |
+| Stock catalogue acceptance | `joined/run-stock.ts` A–E still pass: membership, malformed rows, authoritative empty roster, retirement/live context, offline reuse, second-key isolation |
+| Real TUI on `19.4.9` | ConPTY rendered `Mistral Vibe: 25.00%` from a synthetic report whose row was merged (`credentialIds` `[41,42]`) and whose access token had rotated; no live rotation was forced |
+| Live request and billing after the edits | One `deepseek-v4-1-flash-1017` turn stopped normally with the requested text; the Vibe seat meter increased and the exhausted API meter stayed unchanged |
+
+Temporary acceptance files live under
+`.git/omp-native-audit/native-depth/` (untracked). They are not shipped.
+
+### Residual platform limits
+
+- Stock `19.4.9` exposes no `maxTokens` provenance. A user override numerically
+  equal to the 32 000/16 384 planning default is still read as a policy budget;
+  the code carries a `shortcut:` note and the docs state the behavior.
+- Explicit caps on planning-default rows still obey OMP's generic 64 000
+  ceiling, not a vendor ceiling.
+- The host discovery cache is provider-keyed, not credential-scoped, and no
+  account-switch event exists. The plugin revalidates reads it starts and scopes
+  its own roster cache, but a switch in the final microtask before paint is not
+  observable.
+- A lost single-use refresh response remains a generic OAuth limitation.
+- The Chat Completions adapter calls `onPayload(params, model)` without the
+  signal, so caller payload hooks cannot observe abort/stall for this API.
+- Footer module state is process-global; multiple sessions in one process can
+  interact.
+
 ## Verification snapshot
 
 Recorded on 2026-12-05 with OMP 19.4.4 and Node 20 or newer for the proxy.

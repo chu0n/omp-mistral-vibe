@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import type { UsageReport } from "@oh-my-pi/pi-ai";
+import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/register-builtins";
+import type { ResolvedApiKey, UsageReport } from "@oh-my-pi/pi-ai";
 import { usageCredentialKey } from "./lib/usage.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,7 +15,7 @@ import {
   planBaseUrl,
   planHeaders,
   readQuota,
-  tenantForAccess,
+  cachedTenantForAccess,
   type PlanQuota,
 } from "./lib/plan.js";
 import { privacyMode } from "./lib/request.js";
@@ -51,14 +51,15 @@ interface CommandContext {
   ui: StatusUi;
   modelRegistry?: {
     authStorage?: { usage: { reports: (options: { provider: string }) => Promise<UsageReport[] | null> } };
-    getApiKeyForProvider?: (provider: string) => Promise<string | undefined>;
+    getApiKeyForProvider?: (provider: string, sessionId?: string, options?: { modelId?: string }) => Promise<string | undefined>;
+    getApiKeyWithCredentialForProvider?: (provider: string, sessionId?: string, options?: { modelId?: string }) => Promise<ResolvedApiKey | undefined>;
     refreshRuntimeProviders?: (strategy: "online" | "offline" | "online-if-uncached") => Promise<void>;
     getProviderDiscoveryState?: (provider: string) => { status?: string; stale?: boolean } | undefined;
   };
   models?: { list?: () => Array<{ provider?: string; id?: string }> };
   sessionManager?: { getSessionId?: () => string };
   getContextUsage?: () => ContextUsageLike | undefined;
-  model?: { contextWindow?: number };
+  model?: { id?: string; provider?: string; contextWindow?: number };
 }
 
 
@@ -97,8 +98,9 @@ export default function (pi: ExtensionAPI): void {
     const host = ctx as unknown as CommandContext;
     // The host's discovery cache is keyed by provider only. Fetch online once
     // per session so a different account never inherits the previous roster.
-    discoveryRefresh = Promise.resolve(host.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID))
-      .then((key) => (key ? host.modelRegistry?.refreshRuntimeProviders?.("online") : undefined))
+    discoveryRefresh = Promise.resolve()
+      .then(() => resolveSelectedKey(host))
+      .then((resolved) => (resolved?.apiKey ? host.modelRegistry?.refreshRuntimeProviders?.("online") : undefined))
       .catch(() => {});
     if (ctx.hasUI) await paint(host);
   });
@@ -247,20 +249,86 @@ export default function (pi: ExtensionAPI): void {
   });
 }
 
+/**
+ * Resolve the bearer the session's selected model would send. A provider
+ * default can be a different account than a session-pinned pool row.
+ */
+function resolveSelectedKey(ctx: CommandContext): Promise<ResolvedApiKey | undefined> {
+  const registry = ctx.modelRegistry;
+  const sessionId = ctx.sessionManager?.getSessionId?.();
+  const options = ctx.model?.provider === PLAN_PROVIDER_ID && ctx.model.id
+    ? { modelId: ctx.model.id }
+    : undefined;
+  if (registry?.getApiKeyWithCredentialForProvider) {
+    return registry.getApiKeyWithCredentialForProvider(PLAN_PROVIDER_ID, sessionId, options);
+  }
+  return Promise.resolve(registry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID, sessionId, options))
+    .then((apiKey) => (apiKey ? { apiKey } : undefined));
+}
+
+/** Same account selection: a rotated access token keeps its durable row id. */
+function sameSelection(a: ResolvedApiKey | undefined, b: ResolvedApiKey | undefined): boolean {
+  if (!a?.apiKey || !b?.apiKey) return false;
+  return a.credentialId !== undefined && b.credentialId !== undefined
+    ? a.credentialId === b.credentialId
+    : a.apiKey === b.apiKey;
+}
+
+/**
+ * A report belongs to the selected row by its durable id(s), else by the exact
+ * bearer. The host merges two stored rows for one account into one report and
+ * keeps every contributing row id in `credentialIds`.
+ */
+function reportMatches(
+  metadata: Record<string, unknown> | undefined,
+  resolved: ResolvedApiKey,
+  credentialKey: string,
+  credentialScope: string,
+): boolean {
+  const ids = new Set<number>();
+  if (typeof metadata?.credentialId === "number") ids.add(metadata.credentialId);
+  if (Array.isArray(metadata?.credentialIds)) {
+    for (const id of metadata.credentialIds) if (typeof id === "number") ids.add(id);
+  }
+  if (
+    resolved.credentialId !== undefined &&
+    ids.has(resolved.credentialId) &&
+    metadata?.credentialScope === credentialScope
+  ) return true;
+  // The exact bearer fallback still covers an untagged report; a different
+  // token is never accepted, so another account cannot match.
+  return metadata?.credentialKey === credentialKey;
+}
+
 /** Read the host's credential-scoped usage cache; never start a second meter poller. */
 async function nativeQuota(
   ctx: CommandContext,
   selected: (id: number | undefined) => void,
 ): Promise<PlanQuota | undefined> {
   try {
-    const key = await withDeadline(Promise.resolve(ctx.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID)), 2_000, undefined);
-    if (!key) { selected(undefined); return undefined; }
+    const resolved = await withDeadline(resolveSelectedKey(ctx), 2_000, undefined);
+    if (!resolved?.apiKey) { selected(undefined); return undefined; }
+    const key = resolved.apiKey;
+    const tenant = cachedTenantForAccess(key);
     const usage = ctx.modelRegistry?.authStorage?.usage;
-    if (!usage) return readQuota(key, tenantForAccess(key));
+    if (!usage) {
+      selected(resolved.credentialId);
+      return readQuota(key, tenant);
+    }
     const reports = await withDeadline(usage.reports({ provider: PLAN_PROVIDER_ID }), 2_000, undefined);
-    const report = reports?.find((entry) => entry.metadata?.credentialKey === usageCredentialKey(key));
-    selected(typeof report?.metadata?.credentialId === "number" ? report.metadata.credentialId : undefined);
-    return report?.metadata?.vibeQuota as PlanQuota | undefined;
+    const credentialKey = usageCredentialKey(key, tenant);
+    const credentialScope = usageCredentialKey("", tenant);
+    const report = reports?.find((entry) =>
+      reportMatches(entry.metadata, resolved, credentialKey, credentialScope)
+    );
+    if (!report) { selected(undefined); return undefined; }
+    // The read was keyed to the bearer resolved above. An account switch may
+    // finish while it awaits; never paint the old account's meter.
+    const current = await withDeadline(resolveSelectedKey(ctx), 2_000, undefined);
+    if (!sameSelection(resolved, current)) { selected(undefined); return undefined; }
+    const reportId = typeof report.metadata?.credentialId === "number" ? report.metadata.credentialId : undefined;
+    selected(resolved.credentialId ?? reportId);
+    return report.metadata?.vibeQuota as PlanQuota | undefined;
   } catch {
     selected(undefined);
     return undefined;
@@ -599,8 +667,8 @@ async function doctorText(ctx: CommandContext): Promise<string> {
   try {
     let key: string | undefined;
     try {
-      const lookup = Promise.resolve(ctx.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID));
-      key = await withDeadline(lookup, 2_000, undefined);
+      // Probe as the session's selected account, not the provider default.
+      key = (await withDeadline(resolveSelectedKey(ctx), 2_000, undefined))?.apiKey;
     } catch {
       key = undefined;
     }
@@ -625,7 +693,7 @@ async function probe(url: string, key: string | undefined): Promise<string> {
       headers: {
         accept: "application/json",
         ...(key ? { authorization: `Bearer ${key}` } : {}),
-        ...planHeaders(key ? tenantForAccess(key) : undefined),
+        ...planHeaders(key ? cachedTenantForAccess(key) : undefined),
       },
       signal: boundedSignal(),
     });

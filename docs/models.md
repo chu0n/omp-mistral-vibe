@@ -127,7 +127,7 @@ until then its zero card is shown as unknown rather than guessed.
 
 ## Context and output limits
 
-| Id | Vendor-published output cap | Local budget (`maxTokens`) | Wire `max_tokens` |
+| Id | Vendor-published output cap | Local budget (`maxTokens`) | Default wire `max_tokens` |
 |---|---|---|---|
 | `mistral-large-4-0` | none | 32000 | omitted |
 | `mistral-medium-latest` | none | 32000 | omitted |
@@ -137,12 +137,24 @@ until then its zero card is shown as unknown rather than guessed.
 | `deepseek-v4-1-flash-1017` | 128000 | 128000 | 128000 |
 | Any unreviewed live id | unknown | 16384 | omitted |
 
-`model.maxTokens` is OMP's local planning budget. The plugin strips its own
-policy values (32 000 and 16 384) from the outgoing body, so they never become a
-claimed vendor ceiling. Only a published cap is sent; otherwise the API applies
-its own limit. Mistral's API reference marks `max_tokens` optional and nullable
-and states the only hard rule: prompt plus `max_tokens` cannot exceed the
-model's context length
+`model.maxTokens` includes local planning budgets, not just verified vendor
+ceilings. For a policy-default row without a published cap, the native wrapper
+clears that synthetic ceiling in a request-local model clone and uses OMP's
+`omitMaxOutputTokens` field for implicit requests. The registry model stays intact.
+Caller `maxTokens` requests, non-default model overrides, existing omission
+settings, and caller payload-hook replacements keep their native behavior.
+
+Explicit requests still obey OMP's provider policy. On `19.4.9`, unknown-cap
+models use its generic 64 000 ceiling. A row with a published cap opts into
+`clampOutputToModelMax` through the request-local clone, so its vendor ceiling
+(128 000 for DeepSeek and GLM 5.3) is not shortened to the generic one. The
+generic ceiling is not a measured vendor limit.
+A model override equal to a planning default has no separate provenance in
+stock OMP. Use explicit request `maxTokens` to enforce that same numeric limit;
+the exact-value ambiguity is marked as a `shortcut:` in the source.
+
+Mistral's API reference makes `max_tokens` optional and nullable; prompt plus
+`max_tokens` cannot exceed the model's context length
 ([client model docs](https://github.com/mistralai/client-python/blob/main/docs/models/chatcompletionrequest.md)).
 A live capture confirmed `mistral-large-4-0` sends no `max_tokens`, GLM 5.3
 Flash sends `128000`, and both turns succeed.
