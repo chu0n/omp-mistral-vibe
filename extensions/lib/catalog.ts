@@ -37,9 +37,9 @@ export interface PlanModelConfig {
   name: string;
   input: ("text" | "image")[];
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
-  /** Omitted when the live catalogue supplied no window. */
-  contextWindow?: number;
-  maxTokens?: number;
+  /** Null asks the host to plan without a known window, rather than guess. */
+  contextWindow?: number | null;
+  maxTokens?: number | null;
   /** Explicit price state for a row whose rates alone would lie. */
   pricingStatus?: "free" | "included" | "variable" | "unknown";
   reasoning: boolean;
@@ -156,11 +156,6 @@ const REVIEWED = new Map(REVIEWED_CATALOG.map((entry) => [entry.id, entry]));
 
 /** The CLI's planning budget for reviewed ids without a published cap. */
 const DEFAULT_MAX_OUTPUT = 32_000;
-/** OMP's fallback planning budget for ids without reviewed output limits. */
-const UNREVIEWED_MAX_OUTPUT = 16_384;
-/** Vibe's guessed window when a catalogue entry names none. */
-const UNKNOWN_CONTEXT_WINDOW = 262_144;
-
 
 // Vibe's catalog cache lives 30 days; a roster older than this may name retired ids.
 const ROSTER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -361,9 +356,11 @@ function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string
     // Stock 19.4.8 treats a zero-rate card without `pricingStatus` as unknown.
     // The explicit field is harmless there and truthful on a patched host.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: entry.contextWindow ?? UNKNOWN_CONTEXT_WINDOW,
-    // Conservative policy for an unread model, not a backend fact.
-    maxTokens: UNREVIEWED_MAX_OUTPUT,
+    // No reviewed fact and no live window: null lets the host plan without
+    // inventing a limit. The modifier restamps pricingStatus after the host
+    // drops it.
+    contextWindow: entry.contextWindow ?? null,
+    maxTokens: null,
     pricingStatus: "unknown",
     reasoning: reasoning !== undefined,
     ...(reasoning

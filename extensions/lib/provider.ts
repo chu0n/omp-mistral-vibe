@@ -29,7 +29,7 @@ import {
 import type { ProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
 import { createPlanStream } from "./native.js";
 import { planUsageProvider } from "./usage.js";
-import { fetchLiveCatalogue, type PlanModelConfig } from "./catalog.js";
+import { REVIEWED_CATALOG, fetchLiveCatalogue, reviewedCatalogue, type PlanModelConfig } from "./catalog.js";
 
 /** Discovery context a newer host may supply; stock 19.4.9 calls the hook with only the key. */
 export interface CatalogueDiscoveryContext {
@@ -42,6 +42,17 @@ export interface CatalogueDiscoveryContext {
 const VIBE_VERSION = process.env.MISTRAL_VIBE_VERSION?.trim() || "3.2.1";
 /** Stable client affinity; selected-credential tenant headers belong to the stream. */
 const SESSION_ID = randomUUID();
+/**
+ * Live discovery is opt-in: its roster cache is keyed by provider (not
+ * credential) and the host passes its fetch no abort signal. Reviewed rows are
+ * the default membership, so `MISTRAL_VIBE_LIVE_MODELS=1` restores the live
+ * catalog and those two behaviors.
+ */
+const LIVE_MODELS_ENV = "MISTRAL_VIBE_LIVE_MODELS";
+
+export function liveModelsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(1|true|yes)$/i.test(env[LIVE_MODELS_ENV]?.trim() ?? "");
+}
 
 interface PlanOAuthConfig {
   name: string;
@@ -56,8 +67,72 @@ interface PlanOAuthConfig {
   ): Promise<PlanCredentials | string>;
   refreshToken?(credentials: PlanCredentials, signal?: AbortSignal): Promise<PlanCredentials>;
   getApiKey?(credentials: PlanCredentials): string;
+  /** Whole-catalog projection; the host rebuilds this provider's rows it returns. */
+  modifyModels?: <T extends ModelRow>(models: T[], credentials: PlanCredentials) => T[];
 }
 
+/** The row fields the projection reads; concrete host models carry the rest. */
+interface ModelRow {
+  provider: string;
+  id: string;
+  cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  contextWindow?: number | null;
+  maxTokens?: number | null;
+  pricingStatus?: "free" | "included" | "variable" | "unknown";
+}
+
+/** Reserved bootstrap id; the projection drops it after the host rebuilds the catalog. */
+export const BOOTSTRAP_MODEL_ID = "mistral-vibe-bootstrap";
+const BOOTSTRAP_MODEL: PlanModelConfig = {
+  id: BOOTSTRAP_MODEL_ID,
+  name: "Mistral Vibe",
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  pricingStatus: "unknown",
+  reasoning: false,
+};
+
+const REVIEWED_BY_ID = new Map(REVIEWED_CATALOG.map((entry) => [entry.id, entry]));
+const FREE_MODEL_IDS = new Set(
+  REVIEWED_CATALOG.filter(
+    (entry) =>
+      entry.cost.input === 0 && entry.cost.output === 0 && entry.cost.cacheRead === 0 && entry.cost.cacheWrite === 0,
+  ).map((entry) => entry.id),
+);
+
+/**
+ * The host drops `pricingStatus` when it finalizes custom and discovered rows,
+ * so a zero-rate card reads as an unknown price. Stamp it again here, where
+ * the host rebuilds the row: a reviewed free row is free; any other zero-rate
+ * row is honestly unknown.
+ */
+export function projectPlanModels<T extends ModelRow>(models: T[]): T[] {
+  const projected: T[] = [];
+  for (const model of models) {
+    if (model.provider !== PLAN_PROVIDER_ID) {
+      projected.push(model);
+      continue;
+    }
+    if (model.id === BOOTSTRAP_MODEL_ID) continue;
+    const zero =
+      model.cost.input === 0 && model.cost.output === 0 && model.cost.cacheRead === 0 && model.cost.cacheWrite === 0;
+    const reviewed = REVIEWED_BY_ID.get(model.id);
+    if (zero) {
+      projected.push({
+        ...model,
+        ...(reviewed ? {} : { contextWindow: null, maxTokens: null }),
+        pricingStatus: FREE_MODEL_IDS.has(model.id) ? "free" : "unknown",
+      });
+    } else if (!reviewed) {
+      // An unreviewed paid row has no reviewed window or cap. A null keeps the
+      // host's planning honest instead of inheriting the registration default.
+      projected.push({ ...model, contextWindow: null, maxTokens: null });
+    } else {
+      projected.push(model);
+    }
+  }
+  return projected;
+}
 
 
 interface PlanProviderConfig {
@@ -135,6 +210,7 @@ export function vibeMetadata(): Record<string, string> {
 }
 
 export function createPlanProvider(nativeStream?: Parameters<typeof createPlanStream>[0]): PlanProviderConfig {
+  const live = liveModelsEnabled();
   return {
     name: "Mistral Vibe",
     api: "openai-completions",
@@ -145,11 +221,15 @@ export function createPlanProvider(nativeStream?: Parameters<typeof createPlanSt
       "user-agent": `mistral-client-python/Mistral-Vibe/${VIBE_VERSION}`,
       "x-affinity": SESSION_ID,
     },
-    // Membership is the live catalogue; static rows only come back through a
-    // failed fetch inside the hook, never as a host-side union.
-    models: [],
-    fetchDynamicModels: (apiKey, context) =>
-      fetchLiveCatalogue(apiKey, vibeMetadata(), fetch, context?.signal),
+    // A bootstrap row makes the supported `modifyModels` hook register; the
+    // projection removes it. Static reviewed rows are the default membership.
+    models: live ? [BOOTSTRAP_MODEL] : reviewedCatalogue(vibeMetadata()).models,
+    ...(live
+      ? {
+          fetchDynamicModels: (apiKey: string | undefined, context?: CatalogueDiscoveryContext) =>
+            fetchLiveCatalogue(apiKey, vibeMetadata(), fetch, context?.signal),
+        }
+      : {}),
     oauth: {
       name: "Mistral Vibe",
       // Support both host callback signatures without changing the login entry.
@@ -157,7 +237,11 @@ export function createPlanProvider(nativeStream?: Parameters<typeof createPlanSt
         const credentials = await loginPlan((maybeCallbacks ?? providerOrCallbacks) as PlanLoginCallbacks);
         return identifyCredential(credentials);
       },
-      refreshToken: async (credentials, signal) => identifyCredential(await refreshPlan(credentials, signal)) as PlanCredentials,
+      refreshToken: async (credentials, signal) =>
+        credentials.mode === "api_key"
+          ? credentials
+          : identifyCredential(await refreshPlan(credentials, signal)) as PlanCredentials,
+      modifyModels: (models) => projectPlanModels(models),
       // Record only this selected access token's tenant; never ambient state.
       // Standard org/project ids win over the custom shadow, so a host-updated
       // workspace cannot disagree with the stream's request headers.

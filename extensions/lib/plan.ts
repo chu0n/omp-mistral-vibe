@@ -63,6 +63,17 @@ export interface PlanCredentials {
   [key: string]: unknown;
 }
 
+/**
+ * Minted Vibe keys are long-lived API keys, not refreshable grants. Store them
+ * in OMP's OAuth slot with an empty refresh token so the supported
+ * `oauth.modifyModels` projection can run for the normal browser/paste login;
+ * `mode` keeps request shaping on the API-key path. The far-future expiry
+ * prevents an attempted refresh of a credential that has none.
+ */
+function apiKeyCredentials(access: string): PlanCredentials {
+  return { access, refresh: "", expires: Number.MAX_SAFE_INTEGER, mode: "api_key" };
+}
+
 const KEY_URL = "https://chat.mistral.ai/code/extensions?focus=key";
 const TERMS_URL = "https://legal.mistral.ai/terms";
 const VIBE_URL = "https://github.com/mistralai/mistral-vibe";
@@ -339,7 +350,7 @@ async function signInTarget(
 async function loginWithBrowser(
   callbacks: PlanLoginCallbacks,
   doFetch: typeof fetch,
-): Promise<string> {
+): Promise<PlanCredentials> {
   const raw = process.env.MISTRAL_VIBE_CONSOLE?.trim();
   const configured = raw ? resolveConsoleOrigin(raw) : undefined;
   callbacks.onProgress?.(LOGIN_TEXT.browserDetail);
@@ -361,7 +372,7 @@ async function loginWithBrowser(
   }
   callbacks.signal?.throwIfAborted();
   rememberCredentialTenant(key, undefined);
-  return key;
+  return apiKeyCredentials(key);
 }
 
 /** No link is opened and no request is sent until the account holder types yes. */
@@ -375,7 +386,7 @@ async function acceptRisk(callbacks: PlanLoginCallbacks): Promise<void> {
 async function loginWithApiKey(
   callbacks: PlanLoginCallbacks,
   doFetch: typeof fetch,
-): Promise<string> {
+): Promise<PlanCredentials> {
   const answer = await callbacks.onPrompt?.({
     secret: true,
     message: framed([
@@ -415,7 +426,7 @@ async function loginWithApiKey(
   // A key works without tenant headers; drop any tenant from a prior account.
   callbacks.signal?.throwIfAborted();
   rememberCredentialTenant(key, undefined);
-  return key;
+  return apiKeyCredentials(key);
 }
 
 async function loginWithDeviceCode(

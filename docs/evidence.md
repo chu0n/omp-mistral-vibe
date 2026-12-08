@@ -53,13 +53,13 @@ result describes one account on one day.
 | C2 | The extension resolves tenant and quota before the rotating POST and sends it once | [R2](#r2-credentials-and-ordering) | Verified in code |
 | C3 | The host blocks a provider for five minutes after a refresh throw | [R2](#r2-credentials-and-ordering) | Verified in code |
 | C4 | Credentials are keyed by the exact provider id | [R2](#r2-credentials-and-ordering) | Measured |
-| M1 | Prices, caps, and ladders are reviewed policy; membership is the live roster | [R2](#r2-credentials-and-ordering), [R6](#r6-stock-host-catalogue-acceptance) | Measured, Documented |
-| M2 | Stock OMP renders a zero-rate extension card as unknown, never free | [R4](#r4-wire-and-host-surface) | Verified in code |
-| M3 | An unreviewed live id gets a 16,384 local budget and a 262,144 context fallback; no cap is sent | [R3](#r3-models-prices-and-reasoning), [R6](#r6-stock-host-catalogue-acceptance) | Verified in code |
+| M1 | Prices, caps, and ladders are reviewed policy; membership is the reviewed table by default, live roster only with `MISTRAL_VIBE_LIVE_MODELS=1` | [R2](#r2-credentials-and-ordering), [R17](#r17-native-projection-proof-2026-12-09) | Measured, Documented |
+| M2 | OMP drops per-row `pricingStatus`; the OAuth-gated modifier restores free/unknown; a legacy API-key row stays unknown until re-login | [R4](#r4-wire-and-host-surface), [R17](#r17-native-projection-proof-2026-12-09) | Verified in code and host projection |
+| M3 | An unreviewed live id gets `maxTokens:null` and a null context when the vendor omits one; no wire cap is sent | [R3](#r3-models-prices-and-reasoning), [R17](#r17-native-projection-proof-2026-12-09) | Verified in code |
 | W1 | `store`, `thinking`, and replayed `reasoning_content` fail with `422` | [R4](#r4-wire-and-host-surface) | Measured |
 | W2 | The wire carries no implicit `max_tokens`, no `prompt_cache_key`, no `stream_options`; affinity is the host session id | [R11](#r11-vibe-321-wire-parity) | Measured |
-| H1 | Live membership is authoritative with reviewed enrichment and no host patch | [R5](#r5-omp-1948-recheck), [R6](#r6-stock-host-catalogue-acceptance) | Measured |
-| H2 | Host discovery cache is provider-keyed for about two hours; no cancellation signal reaches the fetch hook | [R5](#r5-omp-1948-recheck), [R10](#r10-omp-1949-compatibility-recheck) | Verified in code |
+| H1 | Reviewed membership is the default; live membership is opt-in and authoritative when enabled, with no host patch | [R5](#r5-omp-1948-recheck), [R6](#r6-stock-host-catalogue-acceptance), [R17](#r17-native-projection-proof-2026-12-09) | Measured |
+| H2 | In live mode, host discovery cache is provider-keyed for about two hours and no cancellation signal reaches the fetch hook; the reviewed default avoids both | [R5](#r5-omp-1948-recheck), [R10](#r10-omp-1949-compatibility-recheck), [R17](#r17-native-projection-proof-2026-12-09) | Verified in code |
 | H3 | Guarded host streaming fixes the 19.4.9 stall/cancel gap | [R10](#r10-omp-1949-compatibility-recheck) | Measured |
 | P1 | The proxy serves four dialects and preserves terminal semantics | [R14](#r14-standalone-proxy) | Measured, Verified in code |
 | P2 | The proxy's rotating refresh is now single-attempt and reports an unresolved grant | [R14](#r14-standalone-proxy) | Verified in code — unreleased working tree |
@@ -142,7 +142,7 @@ POSTs. A lost rotation response still needs one sign-in on either path.
 | List prices and the absence of a cache-write fee | 2026-12-03 | vendor price list and model cards | Documented |
 | Output caps of 128000 for GLM and DeepSeek; none published for the other three | 2026-12-03 | vendor model cards; the catalogue cache records none | Documented |
 | Vibe's declared catalogue supplies reasoning, context, vision, and tool requirements, not prices or output caps | 2026-12-08 | installed `mistral_vibe-3.2.1` source (`_constants.py`, `model_catalog/models.py`) | Verified in code — vendor source, not a live response |
-| A live id with no reviewed row is included with zero rates, the vendor context when present, a 262,144 fallback context, a 16,384 local budget, and an explicit unknown pricing state | 2026-12-08 | `extensions/lib/catalog.ts` read; unit tests | Verified in code |
+| A live id with no reviewed row is included with zero rates, the vendor context when present, a 262,144 fallback context, a 16,384 local budget, and an explicit unknown pricing state — superseded by R17 null limits and modifier | 2026-12-08 | `extensions/lib/catalog.ts` read; unit tests | Verified in code; historical |
 | Thinking streams as typed parts in three phases and needs an undocumented compat key to render | 2026-12 | live stream, host output, and the rendering path | Measured |
 | The prefix cache was observed: after a first turn of 11 437 input tokens, a second turn reported 266 input tokens and 11 264 cached tokens | 2026-12 | host session usage record for a two-turn session | Measured |
 | DeepSeek rejects `medium` and accepts `none`, `low`, `high`, `xhigh`, `max` | 2026-12-08 | live `vibe -p` turn: HTTP 400 listing those values; live `xhigh` turn exited 0 | Measured |
@@ -173,7 +173,7 @@ behavior there.
 | The proxy credential, its data directory, and the OMP cache files carry an ACL with only `SYSTEM`, `BUILTIN\Administrators`, and the account | 2026-12-05 | `icacls` on the two data paths | Measured |
 | Dynamic `ProviderModelConfig` carries cost, thinking, and output cap | 2026-12-08 | cached host `extensibility/extensions/types.ts`; installed-host probe retained rich dynamic prices and thinking | Verified in code — runtimeReproduced host control |
 | Static plus dynamic registration is a union on a stock host, not failure-only fallback | 2026-12-08 | installed-host probe: a retired static row survived successful nonempty and empty live rosters | Verified in code — negative control; does not test a provider with no static rows |
-| Unknown `pricingStatus` is not forwarded by stock `19.4.8`; a zero-rate extension card renders as unknown pricing | 2026-12-08 | host extension-model type, projection allowlist, and cost readout | Verified in code — stock host |
+| Unknown `pricingStatus` is not forwarded by stock `19.4.8`; a zero-rate extension card renders as unknown pricing — superseded by the R17 OAuth modifier | 2026-12-08 | host extension-model type, projection allowlist, and cost readout | Verified in code; historical |
 | Extension-native usage is available on OMP `19.4.8` | 2026-12-08 | host `ProviderConfig.usage`; synthetic adapter in an installed host | Verified in code — runtimeReproduced host control |
 | The native custom monthly quota whitelists `alibaba-token-plan`, `cursor`, and `opencode-go`, not `mistral-vibe` | 2026-12-08 | host `modes/interactive/status-quota.ts` | Verified in code |
 | The API guard must remain informational; PAYG above 100% must not imply blocked-seat health | 2026-12-08 | audit of separate meter semantics and Vibe PAYG footer policy | Verified in code — policy constraint |
@@ -198,7 +198,7 @@ pass made no new live test, used no credential, and made no inference request.
 |---|---|---|
 | F1 `finish_reason: "model_length"` | `19.4.8` reported `stopReason: "length"`; the same stub on `19.4.5` reported `error` with `Provider finish_reason: model_length` | Reproduced; historical negative control retained |
 | F2 Large 4 ladder | Vendor page names `low`, `medium`, `high` and states `none`, `minimal`, `xhigh`, `max` are not aliases. Seven capture-proxy turns: accepted levels passed through; `off`/`minimal` mapped to `low`; `xhigh`/`max` to `high`; no request carried `max_tokens` | Vendor-documented, not a reproduced backend rejection |
-| F3 `fetchDynamicModels` | Hook fires on `19.4.4` and `19.4.8`, receives the resolved key (or `undefined` without a credential), caches a success, tolerates a dead port. Stock static+dynamic is a union | Closed for stock membership and fallback. The extension registers `models: []`, so a successful roster is the whole list. Display limits stay |
+| F3 `fetchDynamicModels` | Hook fires on `19.4.4` and `19.4.8`, receives the resolved key (or `undefined` without a credential), caches a success, tolerates a dead port. Stock static+dynamic is a union | Historical; the current default registers reviewed rows and live discovery is opt-in. The hook still receives no abort signal |
 | F4 invalid `models.yml` entry | One `contextWindow: 0` row skipped with a warning; the valid model, URL, key, and headers survived a stub turn | Recorded runtime control |
 | F5 status after a model switch | A model-only switch did not clear the row | Settled for the plugin on `19.4.9`: a read landing after the selected row changes is revalidated and dropped. A host account-switch event still does not exist |
 | F6 failed refresh versus a peer rotation | Broker race not reproduced. Local `19.4.8` CAS compares parsed JSON with `Bun.deepEquals` after string equality, so whitespace and key order are not a mismatch | Source claim corrected. The broker disable-if-matches fix is separate from generic single-use rotation loss, which stays open |
@@ -217,7 +217,7 @@ or raw meter response was printed or stored.
 
 | Claim | Command or call and observed result | Class |
 |---|---|---|
-| Stock host lists live membership, including an unreviewed id | Loopback catalogue with six reviewed ids plus a novel id: `omp models` listed 7; the novel row had `pricingStatus: "unknown"` and `maxTokens: 16384`; the reviewed paid row read `"fixed"`; the zero-rate reviewed row also read `"unknown"` | Measured — synthetic catalogue, stock host |
+| Stock host lists live membership, including an unreviewed id | Loopback catalogue with six reviewed ids plus a novel id: `omp models` listed 7; the novel row had `pricingStatus: "unknown"` and `maxTokens: 16384`; the reviewed paid row read `"fixed"`; the zero-rate reviewed row also read `"unknown"` — superseded by R17 null limits and the OAuth modifier | Measured — synthetic catalogue, stock host; historical |
 | A malformed row is skipped | `{models:[null]}` produced a successful empty roster (0 rows), not a fallback | Measured |
 | Successful empty is authoritative; a later failure keeps the empty last-good | `{models:[]}` listed 0; then HTTP 500 still listed 0, not the reviewed rows | Measured |
 | A smaller successful roster retires omitted ids | One reviewed id with `max_context_length: 12345` listed exactly that row and context | Measured |
@@ -501,7 +501,24 @@ No paid prompt, live billing, real credential exchange, or fresh TUI capture was
 run for this round. Stock-host catalogue limits and vendor policy remain as
 recorded above.
 
-## R17 Open questions
+## R17 Native projection proof, 2026-12-09
+
+| Claim | Result | Method |
+|---|---|---|
+| Static reviewed default carries exact rows | Six reviewed rows; no discovery request | Isolated OMP 19.4.9 profile, synthetic OAuth credential |
+| OAuth-gated modifier restores per-row pricing | Reviewed free row `pricingStatus: free`; paid rows `fixed`; no sentinel visible | `omp --profile modifier-test models mistral-vibe --json` |
+| Unreviewed null limits | Modifier returns null planning caps/context; unit projection with a synthetic unreviewed row | `bun test` |
+| Existing API-key credential | Modifier is skipped, so the free row remains unknown until an OAuth-shaped re-login | Host source and the stored credential type |
+| Live opt-in with bootstrap | `MISTRAL_VIBE_LIVE_MODELS=1` plus loopback failure returned the six reviewed rows; free row `free`; sentinel absent | Isolated profile; `MISTRAL_VIBE_BASE=http://127.0.0.1:1/v1` |
+| Offline suite after the projection | 324 Bun pass, 838 assertions; 173 proxy pass | `bun test`; `npm run test:proxy` |
+
+The isolated test profile imported a synthetic OAuth credential through the
+supported `omp auth import` path; no real token, network call, or inference was
+used. The profile was disposable and removed after the read. The default static
+path avoids the provider-keyed host cache and host cancellation; live membership
+remains opt-in and still has both limits.
+
+## R18 Open questions
 
 | Question | Why it matters | What would settle it |
 |---|---|---|

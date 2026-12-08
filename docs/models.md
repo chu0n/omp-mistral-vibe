@@ -1,12 +1,22 @@
 # Models, prices, and reasoning
 
-The extension and the standalone proxy both treat the seat's live roster as
-membership and the reviewed table below as enrichment. Vibe `3.2.1` answers
-`/model-catalog?surface=vibe-code` with the ids the signed-in credential may run;
-an id a successful response omits is gone, and an empty successful response is an
-empty picker rather than a failure. The reviewed rows carry what that schema does
-not — prices, output policy, display names, and fallback ladders — and they are
-the labelled cold-start fallback when no live roster has been seen.
+The extension **defaults to the reviewed plan table** below as membership. Vibe
+`3.2.1` can answer `/model-catalog?surface=vibe-code` with the ids the signed-in
+credential may run; `MISTRAL_VIBE_LIVE_MODELS=1` opts into that live membership.
+The reviewed rows carry what that schema does not — prices, output policy, display
+names, and ladders. Live mode keeps reviewed enrichment and the identity-scoped
+fallback, but inherits the host's provider-keyed discovery cache and its missing
+cancellation signal. The default path has neither of those host dependencies.
+
+The extension registers a bootstrap row to enable OMP's supported
+`oauth.modifyModels` projection, then removes it. That projection restores
+`pricingStatus` after the host's custom-row allowlist drops it, so a reviewed
+zero-rate row reads `free`; an unreviewed zero-rate row reads `unknown`; paid rows
+remain `fixed`. The free label requires an OAuth-shaped credential. Browser and
+pasted-key logins are stored in that shape with `mode: "api_key"`; credentials
+created before this change must sign in once more.
+
+When live mode is enabled:
 
 | Attempt outcome | Active membership |
 |---|---|
@@ -21,13 +31,11 @@ captures that identity before its first await. A login or workspace change that
 lands mid-flight therefore cannot publish or persist the reply under another
 identity.
 
-A live id with no reviewed row is still included. It keeps the vendor's context
-window when present, otherwise the plugin's 262,144-token fallback, uses a
-16,384-token local planning budget, and sends no implicit output cap. Stock OMP
-`19.4.8`/`19.4.9` ignores a per-row price state but renders an all-zero rate card
-as unknown rather than free, so the id is not mislabelled. The remaining limit is
-that a genuinely free row and an unreviewed row look the same there; see
-[omp.md](omp.md#catalogue-limits-on-stock-omp).
+An unreviewed live row keeps the vendor context when supplied; otherwise the
+modifier carries `contextWindow: null` and `maxTokens: null`, so the host plans
+without inventing a window or cap. The native wrapper already omits every implicit
+wire cap. A legacy API-key credential, before re-login, still shows a zero-rate
+free row as unknown because OMP skips `modifyModels` for that credential kind.
 
 Prices are USD per million tokens and are Mistral's list prices for the same
 tokens on the API. The seat bills as a subscription, so these numbers are not an
@@ -58,10 +66,10 @@ Three properties are deliberate:
 - The wire-levels column lists what the model accepts on the wire. It is not the
   same as the levels the picker shows; see [Reasoning ladders](#reasoning-ladders).
 
-The table is policy data, not a membership list. A reviewed id the live catalogue
-omits is not registered; a live id the table omits is registered with zero rates,
-the vendor context and ladder, and a 16 384 local budget that is not sent as a
-wire cap.
+The table is the default membership and policy data. In live mode a reviewed id
+the catalogue omits is not registered; a live id the table omits is registered
+with zero rates, the vendor context and ladder, and null planning limits that are
+never sent as a wire cap.
 
 Roster validity follows Vibe's ADR 0014 parser. One malformed entry — bad id,
 label, or capability types, or a non-numeric advertised context — is skipped while
@@ -89,7 +97,7 @@ is in the active roster.
 |---|---|---|
 | `REVIEWED_CATALOG` | `extensions/lib/catalog.ts` | one reviewed row per known model: `id`, `name`, `contextWindow`, `vision`, `cost`, `reasoning`, optional `maxOutput` |
 | `modelConfig()` | `extensions/lib/catalog.ts` | projects a reviewed row, plus any live facts, into the host's model shape |
-| `unpricedModelConfig()` | `extensions/lib/catalog.ts` | projects a live id with zero rates, `pricingStatus: "unknown"`, the vendor context or 262,144, the vendor ladder, and a 16 384 numeric planning budget |
+| `unpricedModelConfig()` | `extensions/lib/catalog.ts` | projects a live id with zero rates, `pricingStatus: "unknown"`, the vendor context or null, the vendor ladder, and null planning limits |
 | `catalogueFromLive()` | `extensions/lib/catalog.ts` | applies membership: reviewed ids keep reviewed policy, every live id is included |
 | `REVIEWED_MODEL_COUNT` | `extensions/lib/catalog.ts` | enrichment length for tests; never reported as live membership |
 | `CATALOG` | `proxy/catalog.mjs` | the same reviewed rows as offline policy data, with the public aliases above |
@@ -103,20 +111,22 @@ procedure is in [CONTRIBUTING.md](../CONTRIBUTING.md#model-price-and-ladder-chan
 
 ## What the host shows
 
-`cost` has four rates: input, output, cache read, cache write. Stock OMP decides
-an extension row's label from those rates alone, and a zero-rate extension card
-renders as unknown pricing, not `free`:
+`cost` has four rates: input, output, cache read, cache write. OMP drops
+`pricingStatus` from an extension registration and from discovered rows. The
+plugin's `oauth.modifyModels` projection runs after that rebuild and restores the
+state:
 
 | Condition | Rendering |
 |---|---|
-| All four rates are zero | Unknown pricing; never `free` |
-| Any rate is non-zero | `$in/out` on the model row; `$in/out per M` in the detail panel |
+| Reviewed all-zero row | `free` after the modifier |
+| Unreviewed all-zero row | `unknown`; never invented as free |
+| Any rate non-zero | `fixed` (the rates alone decide) |
 
-`pricingStatus` is not projected onto an extension row by stock `19.4.8` or
-`19.4.9`, so the plugin cannot label the reviewed free tier as free. It renders as
-unknown, and an unreviewed id with zero rates renders the same way. That
-ambiguity is a stock display limit; membership is still correct and no id is
-hidden. Every reviewed paid id therefore needs non-zero `input` and `output`.
+The modifier is registered because the provider always has a non-empty `models`
+list. OMP gates the hook on an OAuth credential; browser and pasted Vibe keys are
+stored as OAuth credentials with `mode: "api_key"` so the hook applies. Existing
+API-key rows need one re-login. Every reviewed paid id still needs non-zero
+`input` and `output`.
 
 ## Context and output limits
 
@@ -128,7 +138,7 @@ hidden. Every reviewed paid id therefore needs non-zero `input` and `output`.
 | `zai-glm-5-3-flash` | 128000 | 128000 | omitted |
 | `zai-glm-5-3-flash-vibe-free` | none | 32000 | omitted |
 | `deepseek-v4-1-flash-1017` | 128000 | 128000 | omitted |
-| Any unreviewed live id | unknown | 16384 | omitted |
+| Any unreviewed live id | unknown | null | omitted |
 
 `model.maxTokens` is OMP's local planning budget. The native wrapper clears it in
 a request-local model clone and uses `omitMaxOutputTokens` for every implicit
@@ -149,9 +159,9 @@ Live captures of Vibe 3.2.1 confirmed no `max_tokens` on a real Large 4 turn.
 The proxy sends a cap only when the client set one; `/v1/models` still reports a
 published `max_output_tokens` as model metadata, not as a default request cap.
 
-When a live row has no vendor context, the extension supplies 262,144 so OMP's
-planner has a number. The proxy reports `contextWindow: null` instead, because it
-has no registry that requires a number. Neither is a measured vendor limit.
+When a live row has no vendor context, the modifier supplies
+`contextWindow: null` so OMP's planner knows the window is unknown; the proxy
+reports `null` for the same reason. Neither is a measured vendor limit.
 
 ### Context window versus compaction threshold
 
@@ -226,11 +236,11 @@ are in [protocol.md](protocol.md#prompt-cache).
 ## The free tier
 
 `zai-glm-5-3-flash-vibe-free` is the only reviewed zero-priced id. Its four rates
-must stay at 0 so its seat identity stays explicit in the table. On stock OMP it
-renders as unknown pricing rather than free, because the host does not project a
-per-row price state; that is a display limit, not a reason to give the row a fake
-price. It shares the GLM 5.3 Flash ladder (`low`, `high`, `max`) and the
-262,144-token window.
+must stay at 0 so its seat identity stays explicit in the table. The
+`oauth.modifyModels` projection sets `pricingStatus: "free"` after the host rebuild,
+so the picker renders it as free. Existing API-key credentials that predate the
+OAuth-shaped login remain unknown until one re-login. It shares the GLM 5.3 Flash
+ladder (`low`, `high`, `max`) and the 262,144-token window.
 
 The 2026-12-08 live check also observed a seat-meter increase around the free id.
 Zero display prices do not prove zero seat-meter consumption; account-level
@@ -345,7 +355,7 @@ in [protocol.md](protocol.md#typed-content-parts).
 | Reasoning ladders | vendor model cards; the cached catalogue is consistent | Documented, plus live DeepSeek controls |
 | Input, cached, and output prices | vendor price list and model cards, read 2026-12-03 | Documented |
 | Output caps | vendor model cards; the catalogue cache records none | Documented |
-| Zero-rate extension cards render unknown; per-row price state is not projected | host binary and source | Verified in code |
+| OMP drops `pricingStatus`; the OAuth-gated modifier restores free/unknown/fixed | host binary and source; isolated OAuth projection, 2026-12-09 | Verified in code — runtime projection |
 | Typed thinking parts and the compat key | live stream and host behavior | Measured, undocumented |
 
 Prices and caps are a dated snapshot, not a live feed. Still uncertain:
@@ -356,5 +366,6 @@ Prices and caps are a dated snapshot, not a live feed. Still uncertain:
 - A local budget for an id without a published cap is not a measured ceiling.
 - `compat.mistralReasoningContentParts` could change without a release note; a
   missing flag shows up as absent thinking text, not as an error.
-- Membership follows the seat, so a reviewed row can lag a vendor change until
-  the table is edited; an unreviewed live id shows unknown pricing until then.
+- Default membership follows the reviewed table, so a new plan model needs a
+  plugin release; with `MISTRAL_VIBE_LIVE_MODELS=1`, membership follows the seat
+  and an unreviewed id shows unknown pricing until reviewed.

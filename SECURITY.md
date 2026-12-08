@@ -239,9 +239,12 @@ OMP profile rather than relying on strict mode.
   account metadata but no token. The roster cache is a live model catalogue for the
   identity that fetched it and is never shared across credentials, workspaces, or
   endpoints. Reviewed ids, prices, and ladders are hand-maintained; a wrong value
-  misreports cost or makes a model unavailable; it does not grant access. An
-  unreviewed live id is included with zero rates, its vendor context and ladder, and
-  a 16 384-token local budget; no wire cap is sent.
+  misreports cost or makes a model unavailable; it does not grant access. The
+  default uses reviewed rows; with live discovery, an unreviewed id is included
+  with zero rates, its vendor context and ladder when supplied, and null planning
+  caps; no wire cap is sent. Browser/pasted keys are stored in OMP's OAuth slot
+  with `mode: "api_key"` so the supported row modifier can restore pricing; they
+  are still API keys, not refreshable grants.
 
 ## Dependencies and review surface
 

@@ -20,8 +20,8 @@ it is marked as measured.
 |---|---|
 | OMP host | Registers the provider, projects each model through an internal allowlist, owns the credential store, session store, transport, and chat-stream watchdog. Calls `fetchDynamicModels` and resolves a provider header function on every request. |
 | `extensions/index.ts` | Registers the provider stream, usage adapter, login entry, footer lifecycle, and `/mistral-vibe`; no global request hook or independent poll timer. |
-| `extensions/lib/provider.ts` | The provider record: metadata block, header function, per-model compat flags, login entry, and the discovery callback that defers membership to `catalog.ts`. |
-| `extensions/lib/catalog.ts` | Live membership: fetch, boundary validation, reviewed enrichment, unknown-pricing rows, identity-scoped roster cache, and the failure policy. |
+| `extensions/lib/provider.ts` | The provider record: reviewed/default membership, optional live discovery, metadata block, header function, per-model compat flags, login entry, and `oauth.modifyModels`. |
+| `extensions/lib/catalog.ts` | Reviewed membership and policy; optional live fetch, boundary validation, enrichment, unknown rows, identity-scoped roster cache, and failure handling. |
 | `extensions/lib/request.ts` | The per-call rewrite: turn classifier, `reasoning_content` strip, `thinking` removal, strict privacy, and the per-row effort clamp. |
 | `extensions/lib/native.ts` | Composes payload callbacks, applies the selected credential's tenant, passes the active row's ladder, shapes last, and delegates once to the host's guarded OpenAI adapter. |
 | `extensions/lib/usage.ts` | Reads selected-credential quota through the host and returns scoped native usage reports without treating informational counters as enforcement. |
@@ -51,9 +51,9 @@ pi.registerProvider("mistral-vibe", {
   api: "openai-completions",
   baseUrl: "https://api.mistral.ai/v1",
   headers: () => ({ /* resolved per request */ }),
-  models: [],                       // membership comes from discovery
-  fetchDynamicModels: (apiKey, context) => /* ... */,
-  oauth: { name, login, refreshToken, getApiKey },
+  models: /* reviewed rows; default */,
+  fetchDynamicModels: /* only when MISTRAL_VIBE_LIVE_MODELS=1 */,
+  oauth: { name, login, refreshToken, getApiKey, modifyModels },
   stream: providerStream,
   usage: usageProvider,
 });
@@ -65,9 +65,10 @@ pi.registerProvider("mistral-vibe", {
 | `api` | Adapter id, `openai-completions`; the adapter that honours the compat keys |
 | `baseUrl` | Endpoint base, read once at registration from `MISTRAL_VIBE_BASE` |
 | `headers` | A plain object or a function; a function is awaited on every request |
-| `models` | Empty here: every row is discovered, so a successful roster is the whole list |
-| `fetchDynamicModels` | Receives the resolved key. A second argument with `{apiKey, baseUrl, signal}` is optional; stock hosts do not pass it, so no host cancellation reaches the plugin |
+| `models` | Reviewed plan rows by default; a live opt-in registers a bootstrap row and discovery replaces membership |
+| `fetchDynamicModels` | Registered only with `MISTRAL_VIBE_LIVE_MODELS=1`. Receives the resolved key; stock hosts pass no abort signal |
 | `oauth.login` / `refreshToken` / `getApiKey` | The login handler, the refresh before expiry, and the request bearer from a stored credential |
+| `oauth.modifyModels` | Restores per-row `pricingStatus`, and null unreviewed caps/context, after the host rebuilds its allowlisted rows. Browser/pasted keys are stored as OAuth-shaped credentials with `mode: "api_key"` so this supported hook runs |
 | `stream` | Provider-scoped wrapper around prepared model/API-mapped options; delegates once to the public adapter |
 | `usage` | Selected-credential native usage reports consumed by OMP and the thin footer |
 
@@ -92,9 +93,9 @@ A misspelled key has no effect, and the only symptom is missing behavior.
 | `name` | Display label | Reviewed name, else the vendor label |
 | `input` | Accepted modalities; `["text", "image"]` marks vision | Per model |
 | `cost` | Four USD-per-million rates | Reviewed list prices; `cacheWrite` is 0 |
-| `pricingStatus` | Inert on stock hosts; the label comes from `cost` alone | Sent as `free` or `unknown`, never rendered |
-| `contextWindow` | Context budget the host plans against | Vendor value when present, else 262,144 |
-| `maxTokens` | Local planning budget only; no implicit cap is sent | 128 000 where published, 32 000 for a reviewed id without a cap, 16 384 for an unreviewed id |
+| `pricingStatus` | Dropped at registration, restored by `oauth.modifyModels` | `free` for the reviewed free row, `unknown` for an unpriced live row |
+| `contextWindow` | Context budget the host plans against | Reviewed value; null for an unreviewed live row without a vendor window |
+| `maxTokens` | Local planning budget only; no implicit cap is sent | 128 000 where published, 32 000 for a reviewed id without a cap, null for an unreviewed id |
 | `reasoning` / `thinking` | Capability flag and picker ladder | `thinking.mode: "effort"`, `efforts` with `none` filtered out, `effortMap` built from the clamp |
 | `headers` (per model) | Caller/model request headers | Wrapper removes stale tenant copies before adding the selected credential's tenant |
 | `compat.thinkingFormat` | `openai` sends `reasoning_effort` instead of `thinking` | Yes |
@@ -112,10 +113,13 @@ only for a static `models` list, so a dynamic-only provider cannot use it.
 
 ## Catalogue limits on stock OMP
 
-Membership is the live roster, using only the stock extension surface. No host
-patch, capability flag, or host file is required or shipped.
+The default uses reviewed plan rows. No discovery request, host cache, or
+cancellation signal is involved. `oauth.modifyModels` restores the per-row price
+state and null unreviewed limits after the host allowlist rebuild.
 
-The extension registers `models: []` and `fetchDynamicModels`. Consequences:
+Live membership remains an explicit opt-in, `MISTRAL_VIBE_LIVE_MODELS=1`. It
+registers a bootstrap row so the modifier is installed, then discovery replaces
+the row set. Consequences:
 
 | Case | Behavior |
 |---|---|
@@ -128,37 +132,27 @@ The extension registers `models: []` and `fetchDynamicModels`. Consequences:
 | Top-level payload that is not a catalogue | The attempt is a failure and fallback applies |
 | Valid but ineligible entry | Skipped (no tool calls, another provider, plan lock); a roster may therefore be a successful empty one |
 | Corrupt or future-stamped stored row | Skipped or treated as expired; the snapshot is revalidated, not silently shrunk |
-| Unreviewed live id | Included with zero rates, the vendor context when present (else 262,144), its vendor ladder, and a 16 384 local budget; no wire cap. Stock renders the zero card as unknown |
+| Unreviewed live id | Included with zero rates, the vendor context when present (else null), its vendor ladder, and null planning caps; no wire cap. The modifier stamps unknown pricing |
 
 `/mistral-vibe status` reports the host registry's active model count and the
 roster outcome (`live`, `live, cached`, `live, empty`, `cached live roster`,
-`reviewed fallback`, `catalogue auth rejected`, `no credential`,
-`discovery not run`), plus the discovery detail. It never reports the reviewed
-table length as live membership.
+`reviewed fallback`, `reviewed default`, `catalogue auth rejected`,
+`no credential`, `discovery not run`), plus the discovery detail.
 
-Four limits belong to the stock host, not the plugin:
+Remaining limits:
 
-- **Free versus unknown.** A per-row price state cannot be forwarded, so the label
-  cannot distinguish a genuinely free row from one with no reviewed price. Both
-  show as unknown.
-- **Finite planning budget.** Public model registration requires a numeric
-  `maxTokens`. The registry keeps its planning default (32 000 reviewed, 16 384
-  unreviewed); the native wrapper clears it in a request-local clone and omits the
-  implicit limit through `omitMaxOutputTokens`. Explicit caller limits still follow
-  native provider policy.
-- **Provider-keyed discovery cache.** The host's discovery cache is keyed by
-  provider and lives for roughly two hours. Plain `omp models` can show the
-  previous credential's roster until a refresh. `session_start` forces an online
-  refresh; the extension's own roster cache is scoped to profile, endpoint,
-  credential, and workspace.
-- **No cancellation signal.** The host calls `fetchDynamicModels` with the resolved
-  key only; it does not forward its discovery timeout or cancellation. The plugin's
-  own requests have their own deadline, not the host lifecycle's.
+- **Legacy API-key login.** OMP runs `modifyModels` only for an OAuth credential;
+  browser/pasted keys created by this version are stored OAuth-shaped, but an
+  older API-key row must sign in once more before the free row renders as free.
+- **Live opt-in cache/cancellation.** The host's discovery cache is provider-keyed
+  for roughly two hours, and it passes no abort signal to `fetchDynamicModels`.
+  The default reviewed path avoids both. `session_start` still forces an online
+  refresh in live mode; the plugin's own roster cache is identity-scoped.
+- **Vendor policy.** Seat attribution remains measured behavior, not a guarantee.
 
-The plugin-side safeguards are design notes, not host requirements: a zero-rate
-card means unknown (never free); the parser skips a malformed entry while a
-non-catalogue top level fails; the identity is captured before the first await; and
-only the newest discovery attempt may publish status.
+The plugin-side safeguards remain: identity is captured before the first await;
+only the newest discovery attempt may publish status; the parser skips a malformed
+entry while a non-catalogue top level fails.
 
 ## Native usage and the footer
 
@@ -348,8 +342,8 @@ outcome comes before adjusting the provider.
    message id must be identical across the round trip, the second call must report
    `secondary_call`, and the next user turn must increment the index.
 6. **Check the price label.** Every reviewed paid id must render a per-million
-   figure. A zero-rate row renders unknown on stock OMP; the reviewed free tier is
-   expected to look the same.
+   figure, and the reviewed free id must render `free` after an OAuth-shaped
+   login. A legacy API-key credential stays unknown until one re-login.
 7. **Check headers after a sign-in.** In a throwaway home, sign in and run a turn:
    both tenant headers must be present without restarting, and affinity must equal
    the session id.
@@ -387,9 +381,9 @@ outcome comes before adjusting the provider.
 
 | Gap | Effect | Workaround |
 |---|---|---|
-| Free versus unknown labeling | Stock OMP derives the label from `cost` alone | State the limit; a reviewed paid row still shows per-million prices |
-| Provider-keyed discovery cache (about two hours) | Plain `omp models` can show the previous credential's roster | `session_start` forces an online refresh; the plugin cache is identity-scoped |
-| No host cancellation signal for discovery | A slow fetch is bounded only by the plugin deadline | Keep `MISTRAL_VIBE_HTTP_TIMEOUT_MS` above real latency |
+| Legacy API-key label | OMP skips `modifyModels` for an API-key credential | Re-login once; new browser/pasted keys are OAuth-shaped |
+| Live discovery cache (about two hours) | Only with `MISTRAL_VIBE_LIVE_MODELS=1`; plain `omp models` can show a previous credential's roster | Keep the reviewed default; `session_start` forces an online refresh in live mode |
+| No host cancellation signal for discovery | Only with live mode; a slow fetch is bounded by the plugin deadline | Keep the default reviewed path, or set `MISTRAL_VIBE_HTTP_TIMEOUT_MS` above real latency |
 | Reviewed enrichment drift | A price, name, or output policy can lag the vendor page | Re-read the seat catalogue and vendor pages before a release; membership needs no release |
 | Monthly footer | Native whitelist excludes `mistral-vibe` | Keep the thin footer consuming native reports |
 | PAYG/informational limits | Host lacks informational-only limit semantics | Enforce only explicit non-PAYG seat; keep other counters in metadata/notes |

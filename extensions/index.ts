@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import {
   PLAN_PROVIDER_ID,
   createPlanProvider,
+  liveModelsEnabled,
   planSessionId,
 } from "./lib/provider.js";
 import { catalogueStatus, type CatalogueStatus } from "./lib/catalog.js";
@@ -604,6 +605,7 @@ function membershipText(ctx: CommandContext): string {
   let label = source[catalogue.outcome];
   if (catalogue.outcome === "unavailable" && hostStatus === "cached") label = "cached live roster";
   if (catalogue.outcome === "unavailable" && hostStatus === "unavailable") label = "unavailable";
+  if (catalogue.outcome === "unavailable" && !liveModelsEnabled()) label = "reviewed default";
   if (catalogue.outcome === "live" && hostStatus === "cached") label = "live, cached";
   const notes = [catalogue.detail ? catalogue.detail : ""].filter(Boolean);
   const suffix = notes.length > 0 ? ` · ${notes.join(" · ")}` : "";

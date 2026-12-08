@@ -117,11 +117,12 @@ suite; record what you ran and observed in the change description.
 
 ## Model, price, and ladder changes
 
-Membership is live: the extension registers `models: []` with `fetchDynamicModels`
-and applies the seat's successful roster. **Do not add a static host model list or
-edit a `CATALOG` in `provider.ts`; that recipe is obsolete.** Reviewed data is
-enrichment and cold-start fallback, in `REVIEWED_CATALOG` in
-`extensions/lib/catalog.ts`, mirrored in `proxy/catalog.mjs`.
+Membership is the reviewed plan table by default; `MISTRAL_VIBE_LIVE_MODELS=1`
+registers a bootstrap row, `fetchDynamicModels`, and live membership. **Do not
+edit a `CATALOG` in `provider.ts`; that recipe is obsolete.** Reviewed data lives
+in `REVIEWED_CATALOG` in `extensions/lib/catalog.ts`, mirrored in
+`proxy/catalog.mjs`. The provider registers `oauth.modifyModels` to restore
+per-row pricing and null unreviewed limits after OMP's allowlist rebuild.
 
 To add or change a reviewed row:
 
@@ -143,13 +144,16 @@ To add or change a reviewed row:
 5. Update [docs/models.md](docs/models.md) and the dated row in
    [docs/evidence.md](docs/evidence.md).
 6. Run `bun test`, then `npm run test:proxy`, then check what the host displays.
-   Restart OMP after editing the table; reviewed rows are projected from discovery.
+   Restart OMP after editing the table; reviewed rows are the default and the
+   modifier re-stamps their price state.
 
-A live id needs no code change to be usable: it is included with zero rates, the
-vendor context or a 262,144 fallback, the vendor ladder, and a 16,384 local
-budget, and sends no wire cap. Adding a reviewed row is how an id gains a price, a
-display name, and an exact output policy. Stock OMP renders the zero card as
-unknown pricing, never `free`, so do not "fix" the label with a fake price.
+With `MISTRAL_VIBE_LIVE_MODELS=1`, an unreviewed id needs no code change to be
+usable: it is included with zero rates, the vendor context when present (else
+null), the vendor ladder, and null planning caps; no wire cap is sent. Adding a
+reviewed row gives it a price, a display name, and an exact output policy. The
+modifier labels the reviewed free row `free`; do not invent a rate card to force
+the label. An existing API-key credential must re-login once to become the
+OAuth-shaped credential that the host runs the modifier for.
 
 Reasoning ladders: read the accepted values from the model card, do not copy a
 neighbour's ladder, and omit `none` unless the vendor accepts it. `thinking.efforts`

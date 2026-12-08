@@ -6,8 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   archOf,
+  BOOTSTRAP_MODEL_ID,
   createPlanProvider,
+  liveModelsEnabled,
   PLAN_PROVIDER_ID,
+  projectPlanModels,
   terminalOf,
   vibeMetadata,
 } from "../extensions/lib/provider.js";
@@ -44,6 +47,18 @@ import { usageCredentialKey } from "../extensions/lib/usage.js";
 mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
   streamOpenAICompletions: () => { throw new Error("Unit tests must not invoke inference"); },
 }));
+
+
+/** A minted Vibe key is stored as an OAuth slot with no refresh token. */
+const apiKeyCredential = (access: string) => ({
+  access,
+  refresh: "",
+  expires: Number.MAX_SAFE_INTEGER,
+  mode: "api_key" as const,
+});
+function expectApiKey(value: unknown, access: string): void {
+  expect(value).toEqual(apiKeyCredential(access));
+}
 
 /** Supply the host's cached report surface, never a real credential or meter. */
 async function loadPlugin() {
@@ -474,7 +489,7 @@ test("browser login stores only the minted key and clears an old tenant", async 
     "browser",
   );
 
-  expect(credentials).toBe("browser-key");
+  expectApiKey(credentials, "browser-key");
   expect(planHeaders()).toEqual({});
   expect(readQuota("browser-key")).toMatchObject({ usedPercent: 4, budget: 150 });
 });
@@ -508,7 +523,7 @@ test("browser login uses the host's injected fetch", async () => {
     "browser",
   );
 
-  expect(credentials).toBe("host-key");
+  expectApiKey(credentials, "host-key");
 });
 
 /** A console that completes sign-in for whatever origin it is asked about. */
@@ -556,7 +571,7 @@ test("the browser row asks where to sign in before any request or browser action
     "browser",
   );
 
-  expect(credentials).toBe("https://console.example.com-key");
+  expectApiKey(credentials, "https://console.example.com-key");
   expect(prompts[1]).toContain(LOGIN_TEXT.targetMistral);
   expect(prompts[1]).toContain(LOGIN_TEXT.targetOther);
   expect(prompts[2]).toContain(LOGIN_TEXT.targetOrigin);
@@ -578,7 +593,7 @@ test("a host that cannot ask keeps the default console; a bad answer stops befor
     },
     "browser",
   );
-  expect(key).toBe("https://console.mistral.ai-key");
+  expectApiKey(key, "https://console.mistral.ai-key");
   expect(seen[0]).toBe("https://console.mistral.ai/api/vibe/sign-in");
 
   seen.length = 0;
@@ -610,7 +625,7 @@ test("a configured console is preselected, Enter keeps it, and 1 resets to Mistr
     { onPrompt: ask([""]), onAuth: () => {} },
     "browser",
   );
-  expect(kept).toBe("https://console.example.com-key");
+  expectApiKey(kept, "https://console.example.com-key");
   expect(prompts[1]).toContain("https://console.example.com (configured)");
   expect(seen[0]).toBe("https://console.example.com/api/vibe/sign-in");
 
@@ -618,7 +633,7 @@ test("a configured console is preselected, Enter keeps it, and 1 resets to Mistr
     { onPrompt: ask(["1"]), onAuth: () => {} },
     "browser",
   );
-  expect(reset).toBe("https://console.mistral.ai-key");
+  expectApiKey(reset, "https://console.mistral.ai-key");
   expect(seen.filter((url) => url.endsWith("/api/vibe/sign-in")).at(-1)).toBe(
     "https://console.mistral.ai/api/vibe/sign-in",
   );
@@ -627,7 +642,7 @@ test("a configured console is preselected, Enter keeps it, and 1 resets to Mistr
     { onPrompt: ask(["mistral ai"]), onAuth: () => {} },
     "browser",
   );
-  expect(alias).toBe("https://console.mistral.ai-key");
+  expectApiKey(alias, "https://console.mistral.ai-key");
 
   const before = seen.length;
   process.env.MISTRAL_VIBE_CONSOLE = "https://console.example.com/base";
@@ -680,7 +695,7 @@ test("a custom console completes sign-in over real HTTP", async () => {
       },
       "browser",
     );
-    expect(key).toBe("http-key");
+    expectApiKey(key, "http-key");
     expect(opened).toBe(`${origin}/codestral/cli/authenticate?process_id=proc-http`);
     expect(readQuota("http-key")).toMatchObject({ usedPercent: 3, budget: 150 });
   } finally {
@@ -786,7 +801,7 @@ test("API-key login keeps the pasted Vibe key and reads the meters without a ten
   expect(prompts[0].message).toContain("https://legal.mistral.ai/terms");
   expect(prompts[0].message).toContain('Type "yes"');
 
-  expect(credentials).toBe("vibe-key-1234567890");
+  expectApiKey(credentials, "vibe-key-1234567890");
   const intro = prompts[1]!.message;
   expect(intro).toContain(LOGIN_TEXT.keyTitle);
   expect(intro).toContain(LOGIN_TEXT.keyHint);
@@ -1177,7 +1192,7 @@ test("the command reports the cached seat meters", async () => {
 
   expect(text).toStartWith(logoText());
   expect(text).toContain("Mistral Vibe · status");
-  expect(text).toContain("mistral-vibe · 0 models · discovery not run");
+  expect(text).toContain("mistral-vibe · 0 models · reviewed default");
   expect(text).toContain("Vibe plan · 9.05% used · $13.58 / $150.00");
   expect(text).toContain("100.00% used · $15.00 cap");
   expect(text).toContain("2027/01/01");
@@ -1811,8 +1826,9 @@ test("pricing is the real list price, and only the free tier is zero", () => {
   const byId = new Map(models.map((model) => [model.id, model]));
   expect(provider.oauth.name).toBe("Mistral Vibe");
   expect(provider.oauth.getApiKey({ access: "key", refresh: "", expires: 1 })).toBe("key");
-  expect(provider.models).toEqual([]);
-  expect(typeof provider.fetchDynamicModels).toBe("function");
+  expect(provider.models.map((model) => model.id)).toEqual(models.map((model) => model.id));
+  expect(provider.models[0]?.compat?.extraBody?.metadata).toMatchObject({ client_name: "vibe_client" });
+  expect(provider.fetchDynamicModels).toBeUndefined();
   expect(byId.get("mistral-large-4-0")?.cost).toEqual({
     input: 0.7,
     output: 2.1,
@@ -1938,10 +1954,10 @@ test("an unpriced id without a window is always registered", () => {
   expect(snapshot.models[0]).toMatchObject({
     id: "brand-new-model",
     cost: { input: 0, output: 0 },
-    maxTokens: 16_384,
+    maxTokens: null,
     pricingStatus: "unknown",
   });
-  expect(snapshot.models[0]?.contextWindow).toBe(262_144);
+  expect(snapshot.models[0]?.contextWindow).toBeNull();
   expect(
     shapeRequestBody(
       { metadata: { client_name: "vibe_client" }, messages: [{ role: "user" }], model: "brand-new-model" },
@@ -1989,7 +2005,7 @@ test("zero rates with explicit unknown are the missing-price representation", ()
     id: "brand-new-model",
     contextWindow: 200_000,
     cost: { input: 0, output: 0 },
-    maxTokens: 16_384,
+    maxTokens: null,
     pricingStatus: "unknown",
     reasoning: false,
   });
@@ -2117,19 +2133,64 @@ test("a cancelled rejection retires nothing", async () => {
 });
 
 test("the provider hook forwards the host abort signal", async () => {
-  const provider = createPlanProvider();
-  const controller = new AbortController();
-  globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) =>
-    new Promise((_resolve, reject) => {
-      init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
-    })) as unknown as typeof fetch;
-  const pending = provider.fetchDynamicModels!("key-a", {
-    apiKey: "key-a",
-    baseUrl: "https://api.mistral.ai/v1",
-    signal: controller.signal,
-  });
-  controller.abort();
-  await expect(pending).rejects.toThrow();
+  process.env.MISTRAL_VIBE_LIVE_MODELS = "1";
+  try {
+    const provider = createPlanProvider();
+    const controller = new AbortController();
+    globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      })) as unknown as typeof fetch;
+    const pending = provider.fetchDynamicModels!("key-a", {
+      apiKey: "key-a",
+      baseUrl: "https://api.mistral.ai/v1",
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+  } finally {
+    delete process.env.MISTRAL_VIBE_LIVE_MODELS;
+  }
+});
+
+test("live discovery is an explicit opt-in", () => {
+  process.env.MISTRAL_VIBE_LIVE_MODELS = "1";
+  const live = createPlanProvider();
+  delete process.env.MISTRAL_VIBE_LIVE_MODELS;
+  expect(liveModelsEnabled({ MISTRAL_VIBE_LIVE_MODELS: "1" } as NodeJS.ProcessEnv)).toBe(true);
+  expect(liveModelsEnabled({} as NodeJS.ProcessEnv)).toBe(false);
+  expect(live.models.map((model) => model.id)).toEqual([BOOTSTRAP_MODEL_ID]);
+  expect(typeof live.fetchDynamicModels).toBe("function");
+});
+
+test("the modifier restamps zero-rate pricing and drops the bootstrap sentinel", () => {
+  const free = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const rows = [
+    { provider: "other", id: "other-free", cost: free },
+    { provider: PLAN_PROVIDER_ID, id: "zai-glm-5-3-flash-vibe-free", cost: free },
+    {
+      provider: PLAN_PROVIDER_ID,
+      id: "mistral-large-4-0",
+      cost: { input: 0.7, output: 2.1, cacheRead: 0.07, cacheWrite: 0 },
+    },
+    { provider: PLAN_PROVIDER_ID, id: "brand-new-model", cost: free, maxTokens: 16384, contextWindow: 128000 },
+    { provider: PLAN_PROVIDER_ID, id: BOOTSTRAP_MODEL_ID, cost: free },
+  ];
+  const projected = projectPlanModels(rows);
+  expect(projected.map((row) => row.id)).toEqual([
+    "other-free",
+    "zai-glm-5-3-flash-vibe-free",
+    "mistral-large-4-0",
+    "brand-new-model",
+  ]);
+  expect(projected[0]?.pricingStatus).toBeUndefined();
+  expect(projected[1]?.pricingStatus).toBe("free");
+  expect(projected[2]?.pricingStatus).toBeUndefined();
+  expect(projected[3]?.pricingStatus).toBe("unknown");
+  expect(projected[3]?.maxTokens).toBeNull();
+  expect(projected[3]?.contextWindow).toBeNull();
+  // The projection must not mutate the host's snapshot.
+  expect(rows[1]?.pricingStatus).toBeUndefined();
 });
 
 test("a late discovery cannot publish status over a newer one", async () => {
@@ -2402,7 +2463,7 @@ test("the risk gate is its own prompt, then the method menu, browser first", asy
     onAuth: () => {},
   });
 
-  expect(key).toBe("https://console.mistral.ai-key");
+  expectApiKey(key, "https://console.mistral.ai-key");
   expect(prompts).toHaveLength(3);
   expect(prompts[0]).toContain("use at your own risk");
   expect(prompts[0]).toContain("Type \"yes\" to accept the risk");
@@ -2434,9 +2495,10 @@ test("method 2 runs the API-key login and method 3 the device grant", async () =
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
   const answers = ["yes", "2", "pasted-key-123456"];
-  await expect(
-    loginPlan({ onPrompt: async () => answers.shift()!, onAuth: () => {} }),
-  ).resolves.toBe("pasted-key-123456");
+  expectApiKey(
+    await loginPlan({ onPrompt: async () => answers.shift()!, onAuth: () => {} }),
+    "pasted-key-123456",
+  );
   expect(calls).toBe(3);
 
   const token = idToken("sub-1", 2_000_000_000);
@@ -2462,7 +2524,7 @@ test("a host that refuses the method prompt gets the browser flow", async () => 
     },
     onAuth: () => {},
   });
-  expect(key).toBe("https://console.mistral.ai-key");
+  expectApiKey(key, "https://console.mistral.ai-key");
 });
 
 test("a cancelled prompt stops the sign-in instead of picking a flow", async () => {
@@ -2519,9 +2581,10 @@ test("the method prompt accepts the documented env spellings", async () => {
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
   const answers = ["yes", "api_key", "spelled-key-123456"];
-  await expect(
-    loginPlan({ onPrompt: async () => answers.shift()!, onAuth: () => {} }),
-  ).resolves.toBe("spelled-key-123456");
+  expectApiKey(
+    await loginPlan({ onPrompt: async () => answers.shift()!, onAuth: () => {} }),
+    "spelled-key-123456",
+  );
 
   const token = idToken("sub-1", 2_000_000_000);
   globalThis.fetch = scriptFetch({

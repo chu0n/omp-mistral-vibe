@@ -489,9 +489,10 @@ and the response is not shown.
 ```
 
 No implicit `max_tokens` is sent, including on rows with a published vendor
-maximum. The 32 000/16 384 local budgets are planning values only. An explicit
-caller limit survives, and hook replacements still win. The metadata members are
-exactly the values tabulated above; nothing else is added.
+maximum. The 32 000 reviewed budget and the unreviewed `null` value are planning
+values only. An explicit caller limit survives, and hook replacements still win.
+The metadata members are exactly the values tabulated above; nothing else is
+added.
 
 ## Porting checklist
 
