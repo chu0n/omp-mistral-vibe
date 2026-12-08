@@ -337,7 +337,7 @@ matching those prefixes.
 | `No API key found for mistral-vibe` | Wait for the five-minute block, or sign in again if it persists | [diagnostics.md](diagnostics.md#refresh-failures-and-credential-blocks) |
 | `doctor` reports `unreachable` | Check the network, a local proxy, and the deadline | [diagnostics.md](diagnostics.md#reading-the-doctor-output) |
 | Thinking text is missing | Check the chosen level and OMP's typed-thinking support | [models.md](models.md#thinking-content-parts) |
-| The free model shows unknown | A legacy API-key credential skips the live modifier | [models.md](models.md#what-the-host-shows) |
+| The free model shows unknown | A legacy API-key credential or a multi-account store skipped the live modifier | [models.md](models.md#what-the-host-shows) |
 | A model vanished from the picker | Live mode is on and the seat omitted it from a successful roster | [models.md](models.md) |
 | A new live id shows unknown pricing | No reviewed row exists yet; live mode only | [omp.md](omp.md#catalogue-limits-on-stock-omp) |
 | A turn stalls or is slow | Compare the gap profile and the stream watchdog | [diagnostics.md](diagnostics.md#stream-stalls-and-latency) |

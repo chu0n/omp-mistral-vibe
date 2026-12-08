@@ -42,7 +42,14 @@ interface CommandContext {
   hasUI: boolean;
   ui: StatusUi;
   modelRegistry?: {
-    authStorage?: { usage: { reports: (options: { provider: string }) => Promise<UsageReport[] | null> } };
+    authStorage?: {
+      usage: { reports: (options: { provider: string }) => Promise<UsageReport[] | null> };
+      credentials?: {
+        getOAuth?: (provider: string) => unknown;
+        list?: (provider: string) => Array<{ credential?: { type?: string } }>;
+        set?: (provider: string, credential: unknown) => Promise<void>;
+      };
+    };
     getApiKeyForProvider?: (provider: string, sessionId?: string, options?: { modelId?: string }) => Promise<string | undefined>;
     getApiKeyWithCredentialForProvider?: (provider: string, sessionId?: string, options?: { modelId?: string }) => Promise<ResolvedApiKey | undefined>;
     refreshRuntimeProviders?: (strategy: "online" | "offline" | "online-if-uncached") => Promise<void>;
@@ -86,8 +93,36 @@ export default function (pi: ExtensionAPI): void {
     if (revision !== displayRevision) return;
     if (quota) paintStatus(ctx, quota);
   };
+  /**
+   * One-time, supported-API migration for pre-OAuth Vibe logins. OMP runs
+   * `oauth.modifyModels` only for OAuth rows; a legacy API-key row would miss
+   * the pricing/cap/cache projection. Migrate only the unambiguous single
+   * API-key provider row; never touch a multi-account or existing OAuth store.
+   */
+  const migrateLegacyKey = async (ctx: CommandContext): Promise<void> => {
+    try {
+      const storage = ctx.modelRegistry?.authStorage?.credentials;
+      if (!storage?.getOAuth || !storage.list || !storage.set) return;
+      if (storage.getOAuth(PLAN_PROVIDER_ID)) return;
+      const rows = storage.list(PLAN_PROVIDER_ID);
+      if (rows.length !== 1 || rows[0]?.credential?.type !== "api_key") return;
+      const key = await ctx.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID, sessionOf(ctx));
+      if (typeof key !== "string" || key === "") return;
+      await storage.set(PLAN_PROVIDER_ID, {
+        type: "oauth",
+        access: key,
+        refresh: "",
+        expires: Number.MAX_SAFE_INTEGER,
+        mode: "api_key",
+      });
+    } catch {
+      // A host without this API keeps the legacy row; login remains the fallback.
+    }
+  };
+
   const startSession = async (ctx: { hasUI: boolean }) => {
     const host = ctx as unknown as CommandContext;
+    await migrateLegacyKey(host);
     // The host's discovery cache is keyed by provider only. Fetch online once
     // per session so a different account never inherits the previous roster.
     discoveryRefresh = Promise.resolve()

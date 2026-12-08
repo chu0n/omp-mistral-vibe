@@ -154,9 +154,9 @@ planning caps; no wire cap is sent. Adding a reviewed row gives it a price, a
 display name, and an exact output policy. The modifier labels the reviewed free
 row `free`; do not invent a rate card to force the label. `MISTRAL_VIBE_LIVE_MODELS=0`
 uses a provider-wide `pricing-status: free` rule, so a legacy API-key credential
-still renders the free row correctly. In live mode, an existing API-key credential
-must re-login once to become the OAuth-shaped credential that the host runs the
-modifier for.
+still renders the free row correctly. In live mode, session start migrates a
+single unambiguous API-key row through the supported auth API; a multi-account
+store or a host without that API still needs one re-login.
 
 Reasoning ladders: read the accepted values from the model card, do not copy a
 neighbour's ladder, and omit `none` unless the vendor accepts it. `thinking.efforts`

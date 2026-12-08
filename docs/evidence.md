@@ -508,14 +508,15 @@ recorded above.
 | Static reviewed default carries exact rows | Six reviewed rows; no discovery request | Isolated OMP 19.4.9 profile, synthetic OAuth credential |
 | OAuth-gated modifier restores per-row pricing | Reviewed free row `pricingStatus: free`; paid rows `fixed`; no sentinel visible | `omp --profile modifier-test models mistral-vibe --json` |
 | Unreviewed null limits | Modifier returns null planning caps/context; unit projection with a synthetic unreviewed row | `bun test` |
-| Existing API-key credential | The default provider rule labels the static free row; in live mode the OAuth-gated modifier is skipped until re-login | Host source and the stored credential type; `omp --profile omp-dev models` before/after the rule |
+| Existing API-key credential | The default provider rule labels the static free row; live mode migrates a single unambiguous row to OAuth on session start | Host source and the stored credential type; `omp --profile omp-dev models` before/after the rule |
+| Legacy API-key migration | Isolated temp profile imported a synthetic `api_key`; after a session start, `omp token mistral-vibe --list` listed an OAuth credential | Supported host auth API; no token printed |
 | Live bootstrap fallback | Live mode plus loopback failure returned the six reviewed rows; free row `free`; sentinel absent | Isolated profile; `MISTRAL_VIBE_BASE=http://127.0.0.1:1/v1` |
 | Offline suite after the projection | 325 Bun pass, 844 assertions; 173 proxy pass | `bun test`; `npm run test:proxy` |
 | Live paid seat turn | `native-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/deepseek-v4-1-flash-1017 --no-session` |
 | Live free seat turn | `free-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/zai-glm-5-3-flash-vibe-free --no-session` |
 | Live paid turn after the static free rule | `final-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/deepseek-v4-1-flash-1017 --no-session` |
 | Real browser re-login and OAuth projection | Static and live listings both label the free row `free`; live paid turn `oauth-live-ok`, exit 0 | Orca terminal `/logout` then `/login mistral-vibe`; `omp --profile omp-dev models`; `MISTRAL_VIBE_LIVE_MODELS=1 omp ...` |
-| Live default without env override | Free row `free`; paid turn `live-default-ok`, exit 0 | `omp --profile omp-dev models`; `omp --profile omp-dev -p ... --model mistral-vibe/deepseek-v4-1-flash-1017 --no-session` |
+| Live default after migration | Default listing labels free `free`; paid turn `live-default-ok`, exit 0 | `omp --profile omp-dev models`; `omp --profile omp-dev -p ... --no-session` |
 
 The isolated test profile imported a synthetic OAuth credential through the
 supported `omp auth import` path; no real token, network call, or inference was

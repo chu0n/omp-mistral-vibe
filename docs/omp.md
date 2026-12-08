@@ -143,9 +143,10 @@ roster outcome (`live`, `live, cached`, `live, empty`, `cached live roster`,
 Remaining limits:
 
 - **Legacy API-key login in live mode.** OMP runs `modifyModels` only for an OAuth
-  credential; the default static `pricing-status: free` rule labels the free row
-  without that hook. In live mode an older API-key row would need an OAuth-shaped
-  re-login for the modifier; the default path does not.
+  credential. On session start the extension migrates a single unambiguous legacy
+  API-key row through the supported auth API; a multi-account store or an API the
+  host does not expose still needs one re-login. The static opt-out labels the free
+  row without that hook.
 - **Live cache/cancellation.** The host's discovery cache is provider-keyed for
   roughly two hours and can suppress a network refresh, and it passes no abort
   signal to `fetchDynamicModels`. The live projection replaces cached rows with

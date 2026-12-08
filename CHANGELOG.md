@@ -15,8 +15,9 @@ counts and acceptance matrices are not repeated here.
   provider-keyed cached rows with the current credential's scoped roster. — [`5efef84`](https://github.com/chu0n/omp-mistral-vibe/commit/5efef847b50658f5721d6ca1659632f948a72127)
 - Browser and pasted Vibe keys are stored as OAuth-shaped credentials with an
   API-key marker, so OMP's supported `oauth.modifyModels` hook can run in live
-  mode. The `MISTRAL_VIBE_LIVE_MODELS=0` static path uses a provider-wide rule to
-  label the free row without that hook.
+  mode. Session start migrates a single legacy API-key row through the supported
+  auth API; the `MISTRAL_VIBE_LIVE_MODELS=0` static path labels the free row
+  without the hook.
 - The modifier restores `pricingStatus` and null unreviewed planning limits after
   the host allowlist rebuild, and replaces provider-keyed cached rows with the
   current credential's scoped roster; no host patch is used.

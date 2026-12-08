@@ -36,9 +36,9 @@ identity.
 An unreviewed live row keeps the vendor context when supplied; otherwise the
 modifier carries `contextWindow: null` and `maxTokens: null`, so the host plans
 without inventing a window or cap. The native wrapper already omits every implicit
-wire cap. A legacy API-key credential, before re-login, still shows a zero-rate
-free row as unknown only in live mode, because OMP skips `modifyModels` for that
-credential kind; the default static rule still labels it free.
+wire cap. A single legacy API-key row is migrated to the OAuth shape on session
+start; a multi-account store or a host without the auth API still needs one
+re-login for live mode. The static opt-out labels the free row without the hook.
 
 Prices are USD per million tokens and are Mistral's list prices for the same
 tokens on the API. The seat bills as a subscription, so these numbers are not an
