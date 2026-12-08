@@ -14,8 +14,8 @@ counts and acceptance matrices are not repeated here.
   explicit `MISTRAL_VIBE_LIVE_MODELS=1` opt-in. This removes the provider-keyed
   host cache and missing host cancellation from the default path. — [`f79efb4`](https://github.com/chu0n/omp-mistral-vibe/commit/f79efb482fc69d4f34f117b342ce92c8c14c70d6)
 - Browser and pasted Vibe keys are stored as OAuth-shaped credentials with an
-  API-key marker, so OMP's supported `oauth.modifyModels` hook runs. Existing
-  API-key credentials need one re-login to get the per-row free label.
+  API-key marker, so OMP's supported `oauth.modifyModels` hook can run in live
+  mode. The default static rule labels the free row without that hook.
 - The modifier restores `pricingStatus` and null unreviewed planning limits after
   the host allowlist rebuild; no host patch is used.
 - Consolidated the reader-facing documentation to one page per task and one

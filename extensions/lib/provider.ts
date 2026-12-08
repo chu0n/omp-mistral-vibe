@@ -141,6 +141,8 @@ interface PlanProviderConfig {
   baseUrl: string;
   headers: Record<string, string>;
   models: PlanModelConfig[];
+  /** Provider-wide catalog policy; the default static table has one zero-rate row. */
+  rules?: Record<string, unknown>;
   oauth: PlanOAuthConfig;
   fetchDynamicModels?: (
     apiKey: string | undefined,
@@ -224,6 +226,11 @@ export function createPlanProvider(nativeStream?: Parameters<typeof createPlanSt
     // A bootstrap row makes the supported `modifyModels` hook register; the
     // projection removes it. Static reviewed rows are the default membership.
     models: live ? [BOOTSTRAP_MODEL] : reviewedCatalogue(vibeMetadata()).models,
+    // Static membership has exactly one zero-rate row. A provider-wide free
+    // state makes that row render correctly even for a legacy API-key login,
+    // where OMP skips the OAuth-only modifier. Live mode must not use this:
+    // an unreviewed zero-rate id would be mislabelled free.
+    ...(live ? {} : { rules: { "pricing-status": "free" } }),
     ...(live
       ? {
           fetchDynamicModels: (apiKey: string | undefined, context?: CatalogueDiscoveryContext) =>

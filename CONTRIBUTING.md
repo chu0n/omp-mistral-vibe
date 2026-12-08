@@ -152,7 +152,9 @@ usable: it is included with zero rates, the vendor context when present (else
 null), the vendor ladder, and null planning caps; no wire cap is sent. Adding a
 reviewed row gives it a price, a display name, and an exact output policy. The
 modifier labels the reviewed free row `free`; do not invent a rate card to force
-the label. An existing API-key credential must re-login once to become the
+the label. The default static table uses a provider-wide `pricing-status: free`
+rule, so a legacy API-key credential still renders the free row correctly. In
+live mode, an existing API-key credential must re-login once to become the
 OAuth-shaped credential that the host runs the modifier for.
 
 Reasoning ladders: read the accepted values from the model card, do not copy a

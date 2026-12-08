@@ -8,13 +8,13 @@ names, and ladders. Live mode keeps reviewed enrichment and the identity-scoped
 fallback, but inherits the host's provider-keyed discovery cache and its missing
 cancellation signal. The default path has neither of those host dependencies.
 
-The extension registers a bootstrap row to enable OMP's supported
-`oauth.modifyModels` projection, then removes it. That projection restores
-`pricingStatus` after the host's custom-row allowlist drops it, so a reviewed
-zero-rate row reads `free`; an unreviewed zero-rate row reads `unknown`; paid rows
-remain `fixed`. The free label requires an OAuth-shaped credential. Browser and
-pasted-key logins are stored in that shape with `mode: "api_key"`; credentials
-created before this change must sign in once more.
+The default static table also declares a provider-wide `pricing-status: free`
+rule. It has exactly one zero-rate row, so the reviewed free row renders `free`
+even for a legacy API-key credential. In live mode the provider registers a
+bootstrap row to enable OMP's supported `oauth.modifyModels` projection, then
+removes it; the projection restores per-row pricing and null limits after the
+host allowlist rebuild. Browser and pasted keys are stored in OAuth shape with
+`mode: "api_key"` so that live modifier applies.
 
 When live mode is enabled:
 
@@ -35,7 +35,8 @@ An unreviewed live row keeps the vendor context when supplied; otherwise the
 modifier carries `contextWindow: null` and `maxTokens: null`, so the host plans
 without inventing a window or cap. The native wrapper already omits every implicit
 wire cap. A legacy API-key credential, before re-login, still shows a zero-rate
-free row as unknown because OMP skips `modifyModels` for that credential kind.
+free row as unknown only in live mode, because OMP skips `modifyModels` for that
+credential kind; the default static rule still labels it free.
 
 Prices are USD per million tokens and are Mistral's list prices for the same
 tokens on the API. The seat bills as a subscription, so these numbers are not an
@@ -122,11 +123,13 @@ state:
 | Unreviewed all-zero row | `unknown`; never invented as free |
 | Any rate non-zero | `fixed` (the rates alone decide) |
 
-The modifier is registered because the provider always has a non-empty `models`
-list. OMP gates the hook on an OAuth credential; browser and pasted Vibe keys are
-stored as OAuth credentials with `mode: "api_key"` so the hook applies. Existing
-API-key rows need one re-login. Every reviewed paid id still needs non-zero
-`input` and `output`.
+The static default also sets a provider-wide `pricing-status: free` rule. Because
+only the reviewed free row has zero rates, it renders correctly without relying on
+the OAuth-only hook, including for a legacy API-key login. In live mode the
+provider registers a non-empty `models` bootstrap and the OAuth-gated modifier;
+browser and pasted Vibe keys are stored as OAuth credentials with
+`mode: "api_key"`. Every reviewed paid id still needs non-zero `input` and
+`output`.
 
 ## Context and output limits
 
@@ -236,11 +239,10 @@ are in [protocol.md](protocol.md#prompt-cache).
 ## The free tier
 
 `zai-glm-5-3-flash-vibe-free` is the only reviewed zero-priced id. Its four rates
-must stay at 0 so its seat identity stays explicit in the table. The
-`oauth.modifyModels` projection sets `pricingStatus: "free"` after the host rebuild,
-so the picker renders it as free. Existing API-key credentials that predate the
-OAuth-shaped login remain unknown until one re-login. It shares the GLM 5.3 Flash
-ladder (`low`, `high`, `max`) and the 262,144-token window.
+must stay at 0 so its seat identity stays explicit in the table. The default
+provider rule declares the zero-rate state free; in live mode the OAuth-gated
+modifier sets it after the host rebuild. It shares the GLM 5.3 Flash ladder (`low`,
+`high`, `max`) and the 262,144-token window.
 
 The 2026-12-08 live check also observed a seat-meter increase around the free id.
 Zero display prices do not prove zero seat-meter consumption; account-level

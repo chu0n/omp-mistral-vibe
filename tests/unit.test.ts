@@ -2154,12 +2154,15 @@ test("the provider hook forwards the host abort signal", async () => {
 });
 
 test("live discovery is an explicit opt-in", () => {
+  const staticProvider = createPlanProvider();
+  expect(staticProvider.rules).toEqual({ "pricing-status": "free" });
   process.env.MISTRAL_VIBE_LIVE_MODELS = "1";
   const live = createPlanProvider();
   delete process.env.MISTRAL_VIBE_LIVE_MODELS;
   expect(liveModelsEnabled({ MISTRAL_VIBE_LIVE_MODELS: "1" } as NodeJS.ProcessEnv)).toBe(true);
   expect(liveModelsEnabled({} as NodeJS.ProcessEnv)).toBe(false);
   expect(live.models.map((model) => model.id)).toEqual([BOOTSTRAP_MODEL_ID]);
+  expect(live.rules).toBeUndefined();
   expect(typeof live.fetchDynamicModels).toBe("function");
 });
 
