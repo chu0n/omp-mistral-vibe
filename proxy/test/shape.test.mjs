@@ -125,7 +125,7 @@ test('reasoning effort is read from reasoning_effort, reasoning.effort and think
   assert.equal(shape({ reasoning: { effort: 'xhigh' } }).body.reasoning_effort, 'high');
 });
 
-test('the effort clamp follows each model ladder, nearest with ties upward', () => {
+test('the effort clamp follows each model ladder and rounds down', () => {
   const large = findModel('mistral-large-4-0');
   const medium = findModel('mistral-medium-latest');
   const glm = findModel('zai-glm-5-3');
@@ -136,16 +136,16 @@ test('the effort clamp follows each model ladder, nearest with ties upward', () 
   assert.equal(clampEffort(large, 'xhigh'), 'high');
   assert.equal(clampEffort(large, 'off'), undefined);
 
-  assert.equal(clampEffort(medium, 'minimal'), 'none');
+  assert.equal(clampEffort(medium, 'minimal'), 'high');
   assert.equal(clampEffort(medium, 'low'), 'high');
   assert.equal(clampEffort(medium, 'off'), 'none');
 
   assert.equal(clampEffort(glm, 'minimal'), 'low');
-  assert.equal(clampEffort(glm, 'medium'), 'high');
-  assert.equal(clampEffort(glm, 'xhigh'), 'max');
+  assert.equal(clampEffort(glm, 'medium'), 'low');
+  assert.equal(clampEffort(glm, 'xhigh'), 'high');
   assert.equal(clampEffort(glm, 'off'), undefined);
 
-  assert.equal(clampEffort(deepseek, 'xhigh'), 'max');
+  assert.equal(clampEffort(deepseek, 'xhigh'), 'xhigh');
   assert.equal(clampEffort(deepseek, 'off'), 'none');
 
   assert.equal(clampEffort(undefined, 'high'), undefined);

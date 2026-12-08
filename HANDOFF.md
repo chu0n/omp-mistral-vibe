@@ -560,17 +560,17 @@ reference the old id and fall back to the default model.
 
 ### DeepSeek reasoning levels
 
-The provider offers `none`, `low`, `high`, and `max` for
+The provider offers `none`, `low`, `high`, `xhigh`, and `max` for
 `deepseek-v4-1-flash-1017`. The vendor documentation does not publish a complete
-ladder for this id. The four values were accepted by live calls, which is
-measured acceptance, not a vendor contract. The picker omits `none` because OMP
-sends `off` for that case; the clamp maps an unsupported OMP level to the
-nearest accepted one.
+ladder for this id. A live `medium` request returned `400` with those five
+supported values; the installed Vibe harness lists the same positive levels and
+can turn reasoning off. This is measured acceptance, not a vendor contract. The
+picker omits `none` because OMP sends `off` for that case; the clamp rounds an
+unsupported OMP level down, never to `none`.
 
 If the vendor publishes a ladder, use it and remove any level it does not list.
 If a live call rejects a level, remove it, update the clamp tests, and update
-[docs/models.md](docs/models.md). Do not add a fifth level because another
-DeepSeek model accepts it.
+[docs/models.md](docs/models.md).
 
 ### Stream idle timeout
 

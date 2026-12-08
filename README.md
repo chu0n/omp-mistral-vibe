@@ -181,7 +181,7 @@ the membership and fallback rules.
 | `mistral-vibe/zai-glm-5-3` | 1M | 128k | no | low, high, max | 1.40 · 0.14 · 4.40 |
 | `mistral-vibe/zai-glm-5-3-flash` | 1M | 128k | yes | low, high, max | 0.15 · 0.03 · 0.50 |
 | `mistral-vibe/zai-glm-5-3-flash-vibe-free` | 262k | 32k¹ (budget) | yes | low, high, max | 0 (free tier) |
-| `mistral-vibe/deepseek-v4-1-flash-1017` | 1M | 128k | yes | low, high, max | 0.30 · 0.007 · 1.20 |
+| `mistral-vibe/deepseek-v4-1-flash-1017` | 1M | 128k | yes | low, high, xhigh, max | 0.30 · 0.007 · 1.20 |
 
 ¹ These ids publish no output cap. The reviewed row keeps a 32k local budget;
 the plugin sends no `max_tokens` for them, so the API applies its own limit. An

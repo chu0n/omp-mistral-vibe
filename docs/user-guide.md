@@ -138,7 +138,7 @@ omp models mistral-vibe
 | `mistral-vibe/zai-glm-5-3` | low, high, max | No field |
 | `mistral-vibe/zai-glm-5-3-flash` | low, high, max | No field |
 | `mistral-vibe/zai-glm-5-3-flash-vibe-free` | low, high, max | No field |
-| `mistral-vibe/deepseek-v4-1-flash-1017` | low, high, max | `none` |
+| `mistral-vibe/deepseek-v4-1-flash-1017` | low, high, xhigh, max | `none` |
 
 The table lists the reviewed ids. An id the seat returns outside it is listed
 too, with the vendor's own context and ladder, zero rates, and a 16k local
@@ -150,7 +150,7 @@ fallback. [docs/models.md](models.md) owns the rules.
 
 `mistral-medium-latest` is labelled deprecated in the seat catalogue. Its wire ladder also accepts `none`, which is the disabled state rather than a picker level.
 
-Thinking follows the level selected in OMP's picker. If a level is requested that a model does not accept, the provider sends the nearest accepted value instead of failing the turn. For example, `max` on Large 4 becomes `high`, and `medium` on a GLM model becomes `high`.
+Thinking follows the level selected in OMP's picker. If a level is requested that a model does not accept, the provider sends the highest accepted value at or below the request instead of failing the turn. For example, `max` on Large 4 becomes `high`, and `medium` on a GLM model becomes `low`.
 
 `off` is a separate OMP control:
 

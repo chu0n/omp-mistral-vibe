@@ -169,9 +169,9 @@ so a later maintainer knows whether the price is current.
 Change the `reasoning` array in the extension and the mirror in the proxy. The
 model projection maps the picker levels into `thinking.effortMap` and omits
 `none` from `thinking.efforts`, because OMP sends an explicit `off` for that
-case. `thinkingFor()` clamps any wider OMP level to the nearest accepted value,
-so the picker can offer a level the model does not accept without producing a
-rejected request.
+case. `thinkingFor()` rounds any wider OMP level down to the highest accepted
+value at or below it, never to `none`, so the picker can offer a level the model
+does not accept without producing a rejected request.
 
 A documented vendor ladder is the source. An undocumented ladder is an
 inference: record it as such, and remove a level if a live call rejects it.

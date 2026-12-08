@@ -144,7 +144,7 @@ export const REVIEWED_CATALOG: readonly ReviewedModel[] = [
     contextWindow: 1_048_576,
     vision: true,
     cost: { input: 0.3, output: 1.2, cacheRead: 0.007, cacheWrite: 0 },
-    reasoning: ["none", "low", "high", "max"],
+    reasoning: ["none", "low", "high", "xhigh", "max"],
     maxOutput: 128_000,
   },
 ];
@@ -182,16 +182,17 @@ function clampEffort(reasoning: readonly string[], level: string): string | unde
   const rankOf = (value: string) => LEVEL_ORDER.indexOf(value as (typeof LEVEL_ORDER)[number]);
   const wanted = rankOf(level);
   let best: string | undefined;
-  let bestDistance = Number.POSITIVE_INFINITY;
+  let lowest: string | undefined;
   for (const candidate of reasoning) {
-    const distance = Math.abs(rankOf(candidate) - wanted);
-    const tie = distance === bestDistance && best !== undefined && rankOf(candidate) > rankOf(best);
-    if (distance < bestDistance || tie) {
-      best = candidate;
-      bestDistance = distance;
-    }
+    // `none` is the off state, never a downgrade for a level that asks to think.
+    if (candidate === "none") continue;
+    const rank = rankOf(candidate);
+    if (rank < 0) continue;
+    if (lowest === undefined || rank < rankOf(lowest)) lowest = candidate;
+    // Round down: never ask for more reasoning than the requested level.
+    if (rank <= wanted && (best === undefined || rank > rankOf(best))) best = candidate;
   }
-  return best;
+  return best ?? lowest ?? (reasoning.includes("none") ? "none" : undefined);
 }
 
 /** Clamp one level against an explicit ladder; no process-wide state. */

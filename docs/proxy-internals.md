@@ -328,9 +328,11 @@ reports a secondary call.
 `reasoning_effort` is read from `reasoning_effort`, `reasoning.effort`, or a
 `thinking` string, in that order. It is then clamped to the model's accepted
 set: an exact match passes through, `off` becomes `none` where accepted and is
-omitted otherwise, and any other value takes the nearest accepted level with
-ties resolved upward. An unknown level resolves to the lowest accepted level,
-and an unknown model omits the field, so the proxy cannot send a rejected value.
+omitted otherwise, and any other thinking level rounds down to the highest
+accepted level at or below it; `none` is never chosen for a thinking request.
+When no accepted level is at or below, the lowest positive level is used. An
+unknown level resolves to the lowest positive level, and an unknown model omits
+the field, so the proxy cannot send a rejected value.
 
 ## Client dialects
 

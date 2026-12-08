@@ -334,7 +334,7 @@ Accepted values are per model:
 | `mistral-large-4-0` | `low`, `medium`, `high` | `high` |
 | `mistral-medium-latest` | `none`, `high` | not documented |
 | `zai-glm-5-3`, `zai-glm-5-3-flash` | `low`, `high`, `max` | not documented |
-| `deepseek-v4-1-flash-1017` | not documented; `none`, `low`, `high`, `max` accepted live | not documented |
+| `deepseek-v4-1-flash-1017` | `none`, `low`, `high`, `xhigh`, `max` accepted live | not documented |
 
 A host picker is usually wider than any single model's ladder, so clamp in two
 places: the active row's per-model ladder for the picker, and a per-call rewrite
@@ -342,15 +342,16 @@ as the guard. The order is:
 
 1. Order the levels `none < minimal < low < medium < high < xhigh < max`.
 2. Exact match wins.
-3. Otherwise take the nearest accepted level by rank; on a tie, take the higher
-   one.
+3. Otherwise round down: take the highest accepted non-`none` level at or below
+   the request; if none is at or below, take the lowest positive level.
 4. A host-level `off` sends `none` where the model accepts it, and omits the
    field otherwise. `mistral-large-4-0` has no `none`, so omitting the field
    leaves its documented `high` default in force.
 5. An unknown model id omits the field rather than guessing.
 
 The reference maps `minimal` to `low` and `xhigh`/`max` to `high` for
-`mistral-large-4-0`, and maps a `low` pick on `mistral-medium-latest` to `high`.
+`mistral-large-4-0`, maps `medium` to `low` on GLM and DeepSeek, and maps a `low`
+pick on `mistral-medium-latest` to `high`.
 The clamping is covered by unit tests; [models.md](models.md) carries the level
 semantics.
 

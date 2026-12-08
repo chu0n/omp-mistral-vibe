@@ -331,7 +331,7 @@ The table below is reviewed policy, not the expected roster:
 | `zai-glm-5-3` | 1,048,576 | 128k | no | low, high, max | 1.40 / 0.14 / 4.40 |
 | `zai-glm-5-3-flash` | 1,048,576 | 128k | yes | low, high, max | 0.15 / 0.03 / 0.50 |
 | `zai-glm-5-3-flash-vibe-free` | 262,144 | 32k | yes | low, high, max | 0 / 0 / 0 |
-| `deepseek-v4-1-flash-1017` | 1,048,576 | 128k | yes | none, low, high, max | 0.30 / 0.007 / 1.20 |
+| `deepseek-v4-1-flash-1017` | 1,048,576 | 128k | yes | none, low, high, xhigh, max | 0.30 / 0.007 / 1.20 |
 
 Context values follow a filtered local cached catalogue read, not a live
 backend-limit test. Cached metadata may be stale; explicit compaction thresholds

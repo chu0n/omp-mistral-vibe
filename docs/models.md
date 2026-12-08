@@ -44,7 +44,7 @@ invoice; they exist so the host's cost readout reports a real figure instead of
 | `zai-glm-5-3` | GLM 5.3 (Mistral Hosted) | 1,048,576 | 128000 | no | low, high, max | 1.40 | 0.14 | 4.40 |
 | `zai-glm-5-3-flash` | GLM 5.3 Flash | 1,048,576 | 128000 | yes | low, high, max | 0.15 | 0.03 | 0.50 |
 | `zai-glm-5-3-flash-vibe-free` | GLM 5.3 Flash (Vibe free) | 262,144 | 32000 ¹ | yes | low, high, max | 0 | 0 | 0 |
-| `deepseek-v4-1-flash-1017` | DeepSeek V4.1 Flash | 1,048,576 | 128000 | yes | none, low, high, max | 0.30 | 0.007 | 1.20 |
+| `deepseek-v4-1-flash-1017` | DeepSeek V4.1 Flash | 1,048,576 | 128000 | yes | none, low, high, xhigh, max | 0.30 | 0.007 | 1.20 |
 
 ¹ Local budget for context planning. The vendor publishes no output limit for
 this id, so no `max_tokens` is sent; 32000 is not a backend cap.
@@ -257,12 +257,14 @@ set differs per id and must not be copied from a neighbour.
 | `zai-glm-5-3` | low, high, max | not documented |
 | `zai-glm-5-3-flash` | low, high, max | not documented |
 | `zai-glm-5-3-flash-vibe-free` | low, high, max | not documented |
-| `deepseek-v4-1-flash-1017` | none, low, high, max | not documented |
+| `deepseek-v4-1-flash-1017` | none, low, high, xhigh, max | not documented |
 
 Only Large 4 publishes a default. For the other ids an omitted field is left to
 the vendor, and the provider never relies on a particular outcome. DeepSeek's row
-is the one inference in the table: the vendor documents no levels, and the
-provider offers four based on live calls that accepted all four.
+is measured from the API: a live `medium` request returned `400` with
+`supported values: ['none', 'low', 'high', 'xhigh', 'max']`; the vendor page
+still documents no ladder. The installed Vibe harness lists the same positive
+levels and rounds an unsupported setting down (`medium` to `low`).
 
 ### The wire field
 
@@ -304,9 +306,9 @@ An abridged GLM 5.3 model, as the provider projects it:
     "effortMap": {
       "minimal": "low",
       "low": "low",
-      "medium": "high",
+      "medium": "low",
       "high": "high",
-      "xhigh": "max",
+      "xhigh": "high",
       "max": "max"
     }
   },
@@ -335,37 +337,38 @@ because the provider stream passes the active row's own ladder to
 entry = the row's live ladder, else the reviewed row for modelId
 if level == "off": return "none" if the ladder accepts it, else undefined
 if the ladder accepts level: return level
-wanted = position of level in LEVEL_ORDER, or -1 when unknown
-return the accepted level with the smallest rank distance;
-       on a tie, the higher-ranked accepted level
+take the highest accepted level at or below `level`, ignoring `none`;
+       if no level is at or below, take the lowest accepted positive level;
+       only a ladder with no positive level falls back to `none`
 ```
 
 The ladder travels per request from the prepared model row, so a discovery for a
 different credential cannot change an in-flight turn's clamp.
 
-Three properties follow from the rule:
+Four properties follow from the rule:
 
 - An accepted level passes through unchanged; the clamp is not a remapping table.
-- A tie resolves upward. `medium` on GLM lands on `high`, because `low` and
-  `high` are one step away and `high` ranks higher.
-- An unrecognised level ranks at -1, below `none`, and clamps to the lowest
-  accepted level. The clamp never returns a value the model rejects; an unknown
-  model id returns `undefined` and the field is omitted.
+- A level rounds down. `medium` on GLM and DeepSeek lands on `low`, because the
+  request must not ask for more reasoning than the selected level.
+- `minimal` maps to the lowest positive level, never to the `none` off state.
+- An unrecognised level ranks at -1 and clamps to the lowest positive level.
+  The clamp never returns a value the model rejects; an unknown model id returns
+  `undefined` and the field is omitted.
 
 The result for every level the host can request:
 
 | Requested | Large 4 | Medium 3.5 | GLM 5.3, Flash, free | DeepSeek |
 |---|---|---|---|---|
-| `minimal` | low | none | low | low |
+| `minimal` | low | high | low | low |
 | `low` | low | high | low | low |
-| `medium` | medium | high | high | high |
+| `medium` | medium | high | low | low |
 | `high` | high | high | high | high |
-| `xhigh` | high | high | max | max |
+| `xhigh` | high | high | high | xhigh |
 | `max` | high | high | max | max |
 
-Two cells deserve attention. `minimal` disables reasoning on Medium 3.5, because
-`none` is one step away and `high` is three. `low` on Medium 3.5 becomes `high`
-for the tie reason above.
+Two cells deserve attention. `minimal` on Medium 3.5 becomes `high`: `none` is
+the off state, so a request that asks to think takes the only positive level.
+`medium` on GLM and DeepSeek becomes `low` because the clamp rounds down.
 
 ### `off` and models that cannot disable reasoning
 
@@ -513,8 +516,9 @@ DeepSeek card's slug differs from the wire id `deepseek-v4-1-flash-1017`.
 Prices and caps are a dated snapshot, not a live feed. The following remains
 uncertain:
 
-- DeepSeek V4.1 Flash's documented levels are unknown; the four-value ladder is
-  an inference from accepted live calls.
+- DeepSeek V4.1 Flash's documented levels are unknown; the five-value ladder is
+  measured from the API's rejection list for `medium` and a successful live
+  `xhigh` turn.
 - The wire default for GLM 5.3, GLM 5.3 Flash, GLM 5.3 Flash (Vibe free), Medium
   3.5 and DeepSeek is not published, so the effect of omitting `reasoning_effort`
   is unknown for those ids.

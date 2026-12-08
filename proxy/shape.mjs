@@ -155,8 +155,9 @@ export function turnFieldsFor(messages, sessionId) {
 }
 
 /**
- * Nearest accepted level, ties resolved upward; `off` becomes `none` where the
- * model accepts it and is omitted otherwise. Never returns a rejected value.
+ * Round down to the highest accepted level at or below the request; `off`
+ * becomes `none` where the model accepts it and is omitted otherwise. Never
+ * returns a rejected value, and never downgrades a thinking level to `none`.
  */
 export function clampEffort(model, level) {
   const accepted = model?.reasoning;
@@ -172,16 +173,15 @@ export function clampEffort(model, level) {
   };
   const wanted = rankOf(normalized);
   let best;
-  let bestDistance = Number.POSITIVE_INFINITY;
+  let lowest;
   for (const candidate of accepted) {
-    const distance = Math.abs(rankOf(candidate) - wanted);
-    const tie = distance === bestDistance && best !== undefined && rankOf(candidate) > rankOf(best);
-    if (distance < bestDistance || tie) {
-      best = candidate;
-      bestDistance = distance;
-    }
+    if (candidate === 'none') continue;
+    const rank = rankOf(candidate);
+    if (rank < 0) continue;
+    if (lowest === undefined || rank < rankOf(lowest)) lowest = candidate;
+    if (rank <= wanted && (best === undefined || rank > rankOf(best))) best = candidate;
   }
-  return best;
+  return best ?? lowest ?? (accepted.includes('none') ? 'none' : undefined);
 }
 
 function effortFromRequest(request) {

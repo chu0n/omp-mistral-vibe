@@ -60,7 +60,7 @@ export const CATALOG = [
     contextWindow: 1_048_576,
     vision: true,
     maxOutput: 128_000,
-    reasoning: ['none', 'low', 'high', 'max'],
+    reasoning: ['none', 'low', 'high', 'xhigh', 'max'],
     pricing: { input: 0.3, output: 1.2, cache_read: 0.007, cache_write: 0 },
   },
 ];

@@ -1692,7 +1692,27 @@ test("the thinking field follows the model's own levels", () => {
   expect(thinkingFor("mistral-large-4-0", "minimal")).toBe("low");
   expect(thinkingFor("mistral-large-4-0", "xhigh")).toBe("high");
   expect(thinkingFor("mistral-large-4-0", "max")).toBe("high");
+  expect(thinkingFor("zai-glm-5-3", "medium")).toBe("low");
+  expect(thinkingFor("zai-glm-5-3", "xhigh")).toBe("high");
   expect(thinkingFor("zai-glm-5-3", "max")).toBe("max");
+  expect(thinkingFor("deepseek-v4-1-flash-1017", "minimal")).toBe("low");
+  expect(thinkingFor("deepseek-v4-1-flash-1017", "medium")).toBe("low");
+  expect(thinkingFor("deepseek-v4-1-flash-1017", "xhigh")).toBe("xhigh");
+  const deepseekLiveMedium = shapeRequestBody(
+    { ...base, model: "deepseek-v4-1-flash-1017" },
+    "s",
+    "medium",
+    ["low", "high", "xhigh", "max"],
+  ) as { reasoning_effort?: string };
+  expect(deepseekLiveMedium.reasoning_effort).toBe("low");
+  const deepseekLiveXhigh = shapeRequestBody(
+    { ...base, model: "deepseek-v4-1-flash-1017" },
+    "s",
+    "xhigh",
+    ["low", "high", "xhigh", "max"],
+  ) as { reasoning_effort?: string };
+  expect(deepseekLiveXhigh.reasoning_effort).toBe("xhigh");
+  expect(thinkingFor("mistral-medium-latest", "minimal")).toBe("high");
   expect(thinkingFor("not-a-model", "high")).toBeUndefined();
 });
 
@@ -1740,6 +1760,7 @@ test("pricing is the real list price, and only the free tier is zero", () => {
   expect(byId.get("zai-glm-5-3-flash-vibe-free")?.cost.input).toBe(0);
   expect(byId.get("zai-glm-5-3")?.maxTokens).toBe(128_000);
   expect(byId.get("mistral-large-4-0")?.thinking?.efforts).toEqual(["low", "medium", "high"]);
+  expect(byId.get("deepseek-v4-1-flash-1017")?.thinking?.efforts).toEqual(["low", "high", "xhigh", "max"]);
   expect(byId.get("mistral-large-4-0")?.thinking?.effortMap).toEqual({
     minimal: "low",
     low: "low",

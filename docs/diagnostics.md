@@ -331,7 +331,7 @@ without one, which is why a base-URL change and a tenant fix behave differently.
 | `422` with `loc ["body","store"]` | OMP added `store: false` because the endpoint is not a known provider host, and the API forbids unknown keys | Keep `compat.supportsStore: false` on every model |
 | `422` with `loc ["body","thinking"]` | A `thinking` field reached the API; Mistral's field is `reasoning_effort` | Keep the final provider-stream shaper's deletion and `compat.thinkingFormat: "openai"` |
 | `422 extra_forbidden` naming `reasoning_content` | A replayed assistant message carried OpenAI's field | Confirm the provider stream shaped its final payload and no proxy re-added it |
-| `422` naming `reasoning_effort` | A level the model does not accept reached the API | The provider clamps to the nearest accepted level; if it still fails, that model's ladder is wrong |
+| `422` naming `reasoning_effort` | A level the model does not accept reached the API | The provider rounds down to the highest accepted level at or below the request; if it still fails, that model's ladder is wrong |
 | `422` after pointing the base URL at a proxy | A proxy re-serialized the body and added fields | Capture both paths and compare the bodies |
 | A request without `temperature` | Final provider-stream shaping did not run, or a proxy rewrote the body | Inspect the capture; the CLI parity default is `temperature: 1` |
 
