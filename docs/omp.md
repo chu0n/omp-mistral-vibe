@@ -36,8 +36,8 @@ pi.registerProvider("mistral-vibe", {
 | `baseUrl` | Endpoint base, read once at registration from `MISTRAL_VIBE_BASE` |
 | `headers` | A plain object or a function; a function is awaited on every request |
 | `models` | Empty here: every row is discovered, so a successful roster is the whole list |
-| `fetchDynamicModels` | Receives the resolved key and, on a patched host, `{apiKey, baseUrl, signal}` |
-| `dynamicModelsCacheScope` | Opaque credential/workspace scope; the host hashes it with provider and base URL |
+| `fetchDynamicModels` | Receives the resolved key; a second argument with `{apiKey, baseUrl, signal}` is optional and absent on stock `19.4.8` |
+| `dynamicModelsCacheScope` | Optional identity hint for a host that namespaces discovery caches; stock `19.4.8` ignores it, and the extension scopes its own cache regardless |
 | `oauth.login` | The device-grant or key handler behind a login row |
 | `oauth.refreshToken` | Called as `(credentials, signal)` before expiry |
 | `oauth.getApiKey` | Called by the host to obtain the request bearer from a stored credential |
@@ -202,9 +202,8 @@ is host behaviour, not something the extension can change.
 `registerProvider` projects each model record through an internal allowlist, so
 keys outside it are dropped silently: no warning, no event, no registration error.
 A misspelled key or one copied from the type definitions has no effect, and the
-only symptom is missing behaviour. The list below describes the patched host;
-stock `19.4.8` drops `pricingStatus`, defaults a missing limit, and takes
-membership from a static-plus-dynamic union.
+only symptom is missing behaviour. The list below is the stock `19.4.8` surface;
+`pricingStatus` is inert there and an explicit null output cap cannot be carried.
 
 | Key | Effect | Used here |
 |---|---|---|
@@ -212,10 +211,9 @@ membership from a static-plus-dynamic union.
 | `name` | Display label | Reviewed name, else the vendor label |
 | `input` | Accepted modalities; `["text", "image"]` marks vision | Per model |
 | `cost` | Four USD-per-million rates: `input`, `output`, `cacheRead`, `cacheWrite` | Reviewed list prices; `cacheWrite` is `0` because there is no cache-write fee |
-| `pricingStatus` | Per-row price state, forwarded by the patched host | `free` on the reviewed free tier, `unknown` on an unreviewed live id, otherwise absent |
-| `contextWindow` | Context budget the host plans against; `null` means unknown | Per model; `null` only where the vendor is silent |
-| `maxTokens` | Output cap, requested through `compat.maxTokensField`; `null` means unknown and sends no cap | 128 000 or 32 000 on reviewed rows, `null` on an unreviewed id |
-| `omitMaxOutputTokens` | Patch-side flag that drops the wire cap instead of substituting one | Not set; `maxTokens: null` already expresses it |
+| `pricingStatus` | Inert on stock `19.4.8`; the row label comes from `cost` alone | Sent as `free` or `unknown`, never rendered |
+| `contextWindow` | Context budget the host plans against | Vendor value when present; absent means the host default |
+| `maxTokens` | Output cap, requested through the field named by `compat.maxTokensField` | 128 000 or 32 000 on reviewed rows, 32 000 policy on an unreviewed id |
 | `reasoning` | Capability flag on the record | `true` on every registered row; the ladder comes from `thinking.efforts` |
 | `thinking.mode` | Selects the effort ladder; must be `effort` | Yes |
 | `thinking.efforts` | Levels the picker offers | Per model, with `none` filtered out |
@@ -238,7 +236,7 @@ Keys that do nothing here:
 | `thinkingLevelMap` | Type-definition only; no host implementation |
 | `before_provider_headers` | A hook that does not exist; a `headers` function is the supported route |
 | `samplingParams` | Not whitelisted, so it is dropped like any other unknown key |
-| `pricingStatus` on stock `19.4.8` | Catalogue-only; never copied onto an extension model. The host patch forwards it |
+| `pricingStatus` on stock `19.4.8` | Catalogue-only and inert on an extension row |
 
 ## Thinking
 
@@ -271,35 +269,21 @@ which is why both are checked by behaviour rather than by status code.
 
 ## Pricing
 
-On stock OMP `19.4.8`, `pricingStatus` is read from the host catalogue and never
-copied onto an extension model. The label is derived from `cost` alone: the host
-prints `free` when all four rates are zero and a per-million input/output figure
-otherwise. Non-zero list prices are therefore the only way to stop a paid model
-from rendering as free, and an unknown dynamic price cannot safely be represented
-at all.
-
-The host patch adds a per-row `pricingStatus` and a nullable `maxTokens`:
-`free` stays free on the reviewed free tier, a reviewed paid row keeps its
-per-million figure, and an unreviewed live id is `unknown` and sends no invented
-output cap. Provider-wide price rules do not substitute for this; they cannot
-distinguish one row from another. OAuth `modifyModels` does not either: the
-browser and pasted-key paths store API-key credentials, not OAuth rows, so a fix
-placed only on the OAuth path leaves those users uncovered. See
-[models.md](models.md#what-the-host-shows).
+Stock OMP `19.4.8` reads `pricingStatus` only from its own catalogue and does not
+copy it onto an extension model. An extension row's label therefore comes from
+`cost` alone: non-zero rates render a per-million input/output figure, while an
+all-zero card renders as unknown pricing rather than `free`. That means an
+unreviewed live id does not appear free when it is registered with zero rates,
+and the reviewed free tier also renders as unknown on stock OMP. The label is a
+display limit, not a membership decision.
 
 The figure is what the same tokens would cost on the API, not the subscription
 charge. Rates and their sources are in [models.md](models.md).
 
-## Authoritative catalogue contract
+## Catalogue limits on stock OMP
 
-Membership is the live roster. This section is the contract the extension and
-proxy assume, and the host surface that makes it honest. It is implemented as a
-retained patch over OMP `v19.4.8`, commit
-`72d16a4da381d0a95df762298decd38a9cb060c1`. A build of that patch passes the
-coordinator's catalogue controls (live membership, retirement, empty versus
-failure, unknown pricing, null limits, and identity-scoped cache across restart).
-It is not part of any published OMP release or the installed Scoop binary, and
-the unpatched host keeps the fail-closed behavior described below.
+Membership is the live roster, using only the stock `19.4.8` extension surface.
+No host patch, capability flag, or host file is required or shipped.
 
 The extension registers `models: []` and `fetchDynamicModels`. Consequences:
 
@@ -313,69 +297,33 @@ The extension registers `models: []` and `fetchDynamicModels`. Consequences:
 | Malformed live entry | The payload is not a catalogue: the attempt is a failure and fallback applies |
 | Valid but ineligible entry | Skipped (no tool calls, another provider, plan lock); a roster may therefore be a successful empty one |
 | Corrupt stored roster | Treated as absent, so fallback runs rather than a silently shrunken roster |
-| Unreviewed live id | Registered with `pricingStatus: unknown`, `maxTokens: null`, `contextWindow: null` when absent, and its vendor ladder when the host preserves them; otherwise withheld and counted in `/mistral-vibe status` |
+| Unreviewed live id | Included with zero rates, its vendor context window when present, its vendor ladder, and the 32 000-token output policy. Stock renders the zero card as unknown |
 
 `/mistral-vibe status` reports the host registry's active model count and the
-roster outcome (`live`, `live, cached`, `live, empty`, `cached live roster`, `reviewed fallback`,
-`catalogue auth rejected`, `no credential`, `discovery not run`), the number
-of withheld ids, and a `host cache not credential-scoped` note on a stock host.
-It never reports the reviewed table length as live membership.
+roster outcome (`live`, `live, cached`, `live, empty`, `cached live roster`,
+`reviewed fallback`, `catalogue auth rejected`, `no credential`,
+`discovery not run`), plus the discovery detail. It never reports the reviewed
+table length as live membership.
 
-The minimal host patch is retained as
-[`host-patches/omp-19.4.8-dynamic-catalogue.patch`](../host-patches/omp-19.4.8-dynamic-catalogue.patch),
-a 10-file unified diff over the pinned commit:
+Three limits belong to the stock host, not the plugin:
 
-| Unit | Change |
-|---|---|
-| `packages/coding-agent/src/extensibility/extensions/types.ts` | `ProviderModelConfig` gains `pricingStatus`, `omitMaxOutputTokens`, and nullable `contextWindow`/`maxTokens`; `ProviderConfig` gains `dynamicModelsCacheScope` and a second `fetchDynamicModels` argument `{apiKey, baseUrl, signal}` |
-| `packages/coding-agent/src/config/model-registry.ts` | Resolves the discovery identity once per attempt, hashes provider + base URL + scope into the cache namespace, and fails closed when an opted-in scope is missing |
-| `packages/catalog/src/model-manager.ts` | Reads the scoped cache after identity resolution, passes the captured identity to the scoped fetcher, and never falls back to a shared provider-id cache when a scope was requested |
-| `packages/coding-agent/src/config/custom-models.ts` | Carries `pricingStatus` and preserves an explicit `null` limit instead of defaulting it |
-| `packages/coding-agent/src/config/model-patch.ts` | Keeps the same per-row metadata through the merge path |
+- **Free versus unknown.** A per-row price state cannot be forwarded, so the
+  label cannot distinguish a genuinely free row from a row with no reviewed
+  price. Both show as unknown.
+- **Unknown cap.** The host cannot carry an unknown output limit. Every model
+  sends a finite cap; 32 000 tokens is the plugin's defensive policy for a model
+  with no published cap, not a measured backend ceiling.
+- **Host model cache.** The host's discovery cache is keyed by provider and
+  lives for roughly two hours. Plain `omp models` can show the previous
+  credential's roster until a refresh. `session_start` forces an online refresh;
+  the extension's own roster cache is scoped to profile, endpoint, credential,
+  and workspace, so it never supplies another credential's models to a later
+  discovery attempt.
 
-Properties of that API:
-
-- The host advertises `pi.capabilities.modelCatalog` as
-  `{perModelPricingStatus, unknownCaps, scopedDiscoveryCache}`, all required for
-  a full-support claim. These are immutable flags read at registration; a
-  provider must not infer one from a scope callback running.
-  `perModelPricingStatus && unknownCaps` gate inclusion of an unpriced live id.
-  Missing pricing withholds those ids and says `host lacks per-model pricing`;
-  missing `scopedDiscoveryCache` only drops the cache-isolation claim and says
-  `host cache not credential-scoped`.
-- Omitted options keep the old extension API: a provider that registers static
-  rows, a one-argument hook, or no scope behaves as before.
-- Cached rosters are keyed by provider, effective base URL, and the opaque scope.
-  Raw credentials and tenant ids are hashed, never stored as keys or logged.
-- The scope is resolved before every cache read — online, offline start, and
-  restart. An undefined, blank, thrown, or timed-out scope fails closed: no cache
-  read, fetch, publish, or legacy-namespace fallback, and the discovery state
-  reports the failure.
-- Without the patch, the extension still lists live membership, but an unreviewed
-  id is withheld with `host lacks per-model pricing` in the status note. That is
-  the documented fail-closed state, not a claim of full behavior.
-
-### Reproducing the patched host
-
-The coordinator built this checkout and ran the acceptance controls in
-[evidence.md](evidence.md#dynamic-catalogue-joined-acceptance-2026-12-08).
-From a clean clone of the upstream repository:
-
-```sh
-git clone https://github.com/can1357/oh-my-pi.git omp-host
-git -C omp-host checkout 72d16a4da381d0a95df762298decd38a9cb060c1
-git -C omp-host apply <path-to>/host-patches/omp-19.4.8-dynamic-catalogue.patch
-cd omp-host && bun install --frozen-lockfile
-cd packages/coding-agent && bun run build
-./dist/omp.exe --version
-```
-
-The build also needs the matching native addon at
-`packages/natives/native/pi_natives.win32-x64.node` for this platform; it is
-git-ignored upstream and is not part of the patch. Run the built executable from
-an isolated profile with a disposable `HOME`; do not replace the installed
-Scoop binary. The host tests named in the patch cover the projection, fail-closed
-scope, cache isolation, and null-limit cases.
+The plugin-side safeguards are design notes, not host requirements: a zero-rate
+card means unknown (never free); malformed catalogue entries are failures while
+valid but ineligible entries are skipped; the identity is captured before the
+first await; and only the newest discovery attempt may publish status.
 
 ## Native usage and compaction policy
 
@@ -485,8 +433,7 @@ sends the text to the model instead:
 |---|---|---|---|
 | OMP | 19.4.4 | Tested reference | Workspace, login dialog, thinking parts, and the status surface were rechecked here |
 | OMP | 19.4.5 | Supported | Same extension surface as 19.4.4 (published 2026-12-05); the one addition, `UsageApi.setRefreshInterval`, is not exposed to extensions |
-| OMP | 19.4.8 | Tested current stock host | Joined host/TUI controls, browser login, and all six live catalogue turns; paid turns increased the observed seat meter while the exhausted API meter stayed unchanged. Live membership works; unknown pricing and unknown caps are withheld |
-| OMP | 19.4.8 + catalogue patch | Contract reference, pinned source only | Adds per-row pricing status, nullable limits, and identity-scoped discovery cache. Not released or installed; a built host still needs the acceptance run in [evidence.md](evidence.md) |
+| OMP | 19.4.8 | Tested current stock host | Joined host/TUI controls, browser login, and all six live catalogue turns; paid turns increased the observed seat meter while the exhausted API meter stayed unchanged. Live membership and fallback work; free-versus-unknown labeling and unknown caps are stock display limits |
 | OMP | 19.4.1 to 19.4.2 | Supported | Same extension surface; 19.4.2 changed internals this provider does not import |
 | OMP | 18.14.0 or newer | Minimum claimed for typed thinking parts | The compat key exists from this release; the repository has not run it |
 | OMP | Older than 18.14.0 | Unsupported | Typed thinking parts cannot be parsed, so reasoning text is lost |
@@ -542,7 +489,6 @@ outcome comes before adjusting the provider.
    | `thinkingLevelMap` | 0 | Type-definition only; a non-zero count changes the thinking story |
    | `before_provider_headers` | 0 | A non-zero count means a per-request header hook may exist |
    | `discoverModels`, `fetchDynamicModels` | At least 1 each | Both still present. This provider registers `fetchDynamicModels`; `discoverModels` is the built-in takeover hook |
-   | `dynamicModelsCacheScope` | At least 1 on a patched host, 0 on stock | The patch marker; zero means the provider runs in its fail-closed stock mode |
 
    Do not search for the projection's internal identifier: it is a minified name
    and changes between builds. Test the projection behaviourally instead, through a
@@ -560,8 +506,9 @@ outcome comes before adjusting the provider.
 5. **Run one two-call turn.** Force a tool call and capture both requests: the
    message id must be identical across the round trip, the second call must report
    `secondary_call`, and the next user turn must increment the index.
-6. **Check the price label.** Every paid id must render a per-million figure; only
-   the free-tier id may render `free`.
+6. **Check the price label.** Every reviewed paid id must render a per-million
+   figure. A zero-rate row renders unknown on stock OMP; the reviewed free tier
+   is expected to look the same, so do not expect a `free` label.
 7. **Check headers after a sign-in.** In a throwaway home, sign in and run a turn:
    both tenant headers must be present without restarting, and affinity must stay
    one UUID for the process.
@@ -587,7 +534,7 @@ outcome comes before adjusting the provider.
 - A stream delivers only a string, never a typed list, or the reverse.
 - The two calls of one round trip carry different message ids, or the second
   reports `main_call`.
-- A reviewed paid id renders as free, a reviewed id the seat still serves is
+- A reviewed paid id has no per-million figure, a reviewed id the seat still serves is
   missing, or a reviewed id the seat now omits is still listed.
 - `store`, `thinking`, or `reasoning_content` appears in a captured request body.
 - The tenant headers are absent after a successful sign-in, or a restart restores
@@ -603,8 +550,9 @@ outcome comes before adjusting the provider.
 | Gap | Effect | Workaround |
 |---|---|---|
 | Process-scoped affinity | Header identity remains one UUID per process | Native prompt-cache policy can carry a session key; explicit keys/retention none remain authoritative |
-| Stock host drops per-row pricing status and explicit null limits | An unreviewed live id cannot be shown honestly, so it is withheld with a diagnostic | Use a host carrying the catalogue patch; do not substitute zero rates |
-| Stock host discovery cache is provider-keyed | A cached roster could otherwise outlive an account switch | The extension refreshes online at session start; the patch scopes the cache |
+| Free versus unknown labeling | Stock OMP derives the label from `cost` alone, so the reviewed free tier and an unreviewed id both render as unknown | State the limit; a reviewed paid row still shows per-million prices |
+| Unknown output cap | Stock OMP cannot carry an unknown cap; every row sends a finite one | 32 000 is documented as plugin policy, not a backend ceiling |
+| Stock host discovery cache is provider-keyed (about two hours) | Plain `omp models` can show the previous credential's roster until a refresh | `session_start` forces an online refresh; the extension's own cache is identity-scoped |
 | Reviewed enrichment drift | A price, name, or output policy can lag the vendor page | Re-read the seat catalogue and vendor pages before a release; live membership itself needs no release |
 | Monthly footer | Native whitelist excludes `mistral-vibe` | Keep thin custom footer consuming native reports |
 | PAYG/informational limits | Host lacks informational-only limit semantics | Emit enforcement only for explicit non-PAYG seat; keep other counters in metadata/notes |

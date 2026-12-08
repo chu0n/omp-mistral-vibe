@@ -259,7 +259,7 @@ browser-minted or static API key reads the meters without it.
 | No child process, no Python, no keyring slot | The API accepts the minted Vibe API key and the Vibe client shape directly. The device grant remains as an explicit fallback. | The provider reproduces the client identity itself, and any surface the official CLI gains later has to be reimplemented here. |
 | One login entry, gate then method | OMP's list shows one row per OAuth id, and a row per method would put the risk gate behind the host's method screen. | The sheet asks the gate first, then the method list; `MISTRAL_VIBE_METHOD` selects a method for automation, and a host that refuses a prompt falls back to its default. |
 | Provider-scoped stream | Prepared request options carry the selected key and native policy. | Provider headers keep identity/affinity only; wrapper supplies exact selected-tenant headers and delegates once to the public adapter. |
-| Live membership with reviewed enrichment | The seat's `/model-catalog` is the only authority on which ids a credential may run, while its schema has no prices or output caps. | `models: []` plus discovery make a successful roster authoritative; reviewed rows supply price/output policy and the labelled cold-start fallback. Unknown ids are included only where the host preserves unknown pricing and null limits. See [models.md](models.md). |
+| Live membership with reviewed enrichment | The seat's `/model-catalog` is the only authority on which ids a credential may run, while its schema has no prices or output caps. | `models: []` plus discovery make a successful roster authoritative; reviewed rows supply price/output policy and the labelled cold-start fallback. Unreviewed ids are included with zero rates and the 32k policy; stock renders them as unknown pricing. See [models.md](models.md). |
 | Shape prepared payload last | Caller effort, callbacks, and native cache policy must remain authoritative. | Compose `onPayload`; no session-picker override, global request hook, or shaper-inserted cache key. |
 | Strip `reasoning_content` from the transcript | The API's assistant schema has no such field and answers `422` to a replayed one. | The shaper edits the caller's messages. Reasoning that the transcript carries as typed parts is untouched. |
 | Transcript-derived turn identity | A turn-start event fires per model call, so it cannot delimit a user turn. | No per-session counter is kept, and a host that trims the transcript yields a different message id. |
@@ -280,9 +280,9 @@ browser-minted or static API key reads the meters without it.
 | `422 extra_forbidden` inside a message | A replayed transcript carried `reasoning_content` | The shaper deletes it from every message before the body leaves. |
 | No thinking text in the host UI | The typed-parts compat key is absent or no longer honoured | Set on every model; verify with a print-thoughts run as described in [diagnostics.md](diagnostics.md). |
 | Slow or stalled turn | Upstream silence beyond the host's stream watchdog | Capture timing, then lower `providers.streamIdleTimeoutSeconds` to force a retry. |
-| A model shows `free` | All four cost rates are zero | Give every reviewed paid id its list price; an unreviewed id needs the host patch, not a zero row; see [models.md](models.md). |
+| A zero-rate row shows unknown pricing | Stock OMP does not project a per-row price state, so free and unreviewed look alike | Expected display limit; give reviewed paid ids their list price and document the ambiguity; see [models.md](models.md). |
 | A model the seat dropped is still listed | A host-side static overlay survived a successful roster | The extension registers `models: []`; check that the linked build has no static rows left |
-| A live id is missing and the status says withheld | Stock host lacks per-row pricing, so an unreviewed id cannot be shown honestly | Use a host carrying the catalogue patch; the id stays withheld rather than shown at zero |
+| A live id is missing from a plain listing but present after a restart | The stock discovery cache is provider-keyed for about two hours | Expected; `session_start` forces an online refresh |
 | Every model vanishes after a successful empty roster | The seat returned an empty catalogue for this credential | Expected; it is distinct from a network failure, which falls back to the scoped roster |
 | A message id repeats across user turns, or a tool round trip reports `main_call` | The classifier received a trimmed message list | Keep the classifier on the outgoing `messages` array; verify with a two-call capture. |
 | `Decompression error: BrotliDecompressionError` on a proxied turn, answer still arrives | Seen once behind the capture proxy with no compressed upstream body | Retry if output stops; keep the proxy off production traffic. |
@@ -309,11 +309,12 @@ ignored, not migrated.
   unread, and no supported path migrates it; one sign-in follows a rename.
 - The host's model projection drops unknown keys silently, so a typo in a
   catalogue key produces a model with missing features rather than an error.
-- On a stock host, per-row pricing status and explicit null limits are dropped,
-  and a discovery cache is keyed by provider alone. The extension therefore
-  withholds unreviewed ids and refreshes online at session start; full behaviour
-  needs the host contract in [omp.md](omp.md#authoritative-catalogue-contract).
-  Reviewed table edits still need a restart or a discovery refresh.
+- Stock OMP cannot project a per-row price state or an unknown output cap, and
+  its discovery cache is keyed by provider for roughly two hours. The extension
+  includes every live id, sends zero rates for an unreviewed one, refreshes
+  online at session start, and scopes its own roster cache by identity. These
+  are documented limits, not a host requirement. Reviewed table edits still
+  need a restart or a discovery refresh.
 - The extension wraps provider dispatch but owns no HTTP/SSE parser or session
   store. It delegates once to OMP's public adapter and preserves native policy.
 - The extension cannot write host settings. Where a setting would help, the

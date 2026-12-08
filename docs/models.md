@@ -22,18 +22,13 @@ lands mid-flight therefore cannot publish or persist the reply under another
 identity.
 
 Vibe's declared schema supplies reasoning levels, context windows, vision, and
-tool requirements, not prices or output caps. Reviewed enrichment is what keeps
-a paid model from rendering as free. Unknown live ids are never guessed: an id
-with no reviewed row is listed with the vendor's own context and ladder,
-`pricingStatus: unknown`, and no invented output cap — when the host preserves
-per-row pricing state and nullable limits. Stock OMP `19.4.8` drops both, so
-there such an id is withheld and counted in `/mistral-vibe status` instead of
-being registered at zero. A built host carrying the retained
-[`host-patches/omp-19.4.8-dynamic-catalogue.patch`](../host-patches/omp-19.4.8-dynamic-catalogue.patch)
-was measured listing such an id with `unknown` pricing and null context/output;
-the host contract and its opt-in behavior are in
-[omp.md](omp.md#authoritative-catalogue-contract), and the dated controls are in
-[evidence.md](evidence.md#dynamic-catalogue-joined-acceptance-2026-12-08).
+tool requirements, not prices or output caps. Reviewed enrichment supplies known
+prices and output policy. An id with no reviewed row is still included: it keeps
+the vendor's context window and ladder, sends zero rates, and uses the plugin's
+32 000-token policy. Stock OMP `19.4.8` ignores a per-row price state, but renders
+an all-zero rate card as unknown rather than free, so the id is not mislabelled.
+The one limit is that a genuinely free row and an unreviewed row look the same
+there; see [omp.md](omp.md#catalogue-limits-on-stock-omp).
 
 Prices are USD per million tokens and are Mistral's list prices for the same
 tokens on the API. The seat bills as a subscription, so these numbers are not an
@@ -68,9 +63,9 @@ Three properties of the table are deliberate:
   the same as the levels the picker shows.
 
 The table is policy data, not a membership list. A reviewed id that the live
-catalogue omits is not registered; a live id that the table omits is registered
-with unknown pricing and no invented cap where the host supports that, and
-withheld with a diagnostic where it does not.
+catalogue omits is not registered; a live id that the table omits is still
+registered, with zero rates, the vendor context and ladder, and the 32k output
+policy.
 
 Roster validity has two failure kinds. A malformed entry — bad id, label, or
 capability types, or a non-numeric advertised context — means the payload is not
@@ -111,29 +106,23 @@ independently and neither imports the other.
 
 ## What the host shows
 
-`cost` has four rates: input, output, cache read, cache write. On a stock host
-OMP decides the label from those rates alone:
+`cost` has four rates: input, output, cache read, cache write. Stock OMP decides
+an extension row's label from those rates alone, and a zero-rate extension card
+renders as unknown pricing, not `free`:
 
 | Condition | Rendering |
 |---|---|
-| All four rates are zero | `free` |
+| All four rates are zero | Unknown pricing; never `free` |
 | Any rate is non-zero | `$in/out` on the model row; `$in/out per M` in the detail panel |
 
-Stock OMP `19.4.8` reads `pricingStatus` only from its own catalogue and never
-copies it to an extension row, so an extension cannot label a model "included"
-or "free tier", and an unpriced live id would render as free. That is why the
-extension withholds an unreviewed id on such a host rather than registering
-zero rates.
-
-A host carrying the catalogue patch forwards `pricingStatus` per row and
-preserves an explicit `null` limit. Then a reviewed paid row renders a
-per-million figure, the reviewed free tier renders `free`, and an unreviewed id
-renders `unknown` instead of `free` while its request carries no invented output
-cap. See [omp.md](omp.md#authoritative-catalogue-contract).
+`pricingStatus` is not projected onto an extension row by stock `19.4.8`, so the
+plugin cannot label the reviewed free tier as free. It renders as unknown, and an
+unreviewed id with zero rates renders the same way. That ambiguity is a stock
+display limit; the membership is still correct, and no id is hidden.
 
 The maintenance consequence is direct: every reviewed paid id needs a non-zero
-`input` and `output`. Zero rates render as free, and a live id has no reviewed
-price until its row is added.
+`input` and `output`. A live id has no reviewed price until its row is added;
+until then its zero card is shown as unknown rather than guessed.
 
 ## Context and output limits
 
@@ -145,17 +134,18 @@ price until its row is added.
 | `zai-glm-5-3-flash` | 128000 | 128000 |
 | `zai-glm-5-3-flash-vibe-free` | none | 32000 |
 | `deepseek-v4-1-flash-1017` | 128000 | 128000 |
-| Any unreviewed live id | unknown | none; the host omits the field |
+| Any unreviewed live id | unknown | 32000 policy |
 
 The value travels as `max_tokens`, a field the official CLI never sends and OMP
-always does. Treat 32000 as a defensive value for a reviewed id without a
-published ceiling, not as a per-model finding. An unreviewed id carries `null`,
-and the patched host omits the wire cap instead of substituting a default.
+always does. Treat 32000 as a defensive policy for any id without a published
+ceiling, not as a per-model finding. Stock OMP cannot carry an unknown cap, so
+the plugin sends the same policy for an unreviewed id instead of an explicit
+unknown.
 
-The proxy applies the same rule through `effectiveMaxOutput()`: a reviewed row
-without a published cap keeps 32000, an unreviewed row returns `undefined`, and
-`/v1/models` then omits `max_output_tokens` for it. A client `max_tokens` or
-`max_completion_tokens` still wins over the table.
+The proxy applies the same reviewed policy through `effectiveMaxOutput()`: a
+reviewed row without a published cap keeps 32000, an unreviewed row returns
+`undefined`, and `/v1/models` then omits `max_output_tokens` for it. A client
+`max_tokens` or `max_completion_tokens` still wins over the table.
 
 ### Context window versus compaction threshold
 
@@ -235,11 +225,13 @@ defaults, explicit request keys, and `cacheRetention: "none"` remain authoritati
 
 ## The free tier
 
-`zai-glm-5-3-flash-vibe-free` is the only zero-priced id and therefore the only
-model the host renders as free. It shares the GLM 5.3 Flash reasoning ladder
-(`low`, `high`, `max`) and the 262,144-token window of the other non-1M ids. Its
-four rates must stay at 0: giving it a price would make the free tier look like a
-paid model and change what the host reports for it.
+`zai-glm-5-3-flash-vibe-free` is the only reviewed zero-priced id. Its four
+rates must stay at 0 so its seat identity stays explicit in the table. On stock
+OMP `19.4.8` the row renders as unknown pricing rather than free, because the
+host does not project a per-row price state; that is a display limit, not a
+reason to give the row a fake price. It shares the GLM 5.3 Flash reasoning
+ladder (`low`, `high`, `max`) and the 262,144-token window of the other non-1M
+ids.
 
 The 2026-12-08 live check also observed a seat-meter increase around the free
 id. Zero display prices do not prove zero seat-meter consumption; account-level
@@ -506,7 +498,7 @@ Re-test after any ladder or clamp change:
 | Reasoning ladders | vendor model cards; the cached catalogue is consistent with them | Documented |
 | Input, cached and output prices | vendor price list and model cards, read 2026-12-03 | Documented |
 | Output caps | vendor model cards, read 2026-12-03; the catalogue cache records none | Documented |
-| Free-only rendering on stock hosts; per-row pricing and nullable limits on the patched host | host binary and pinned host patch source | Verified in code |
+| Zero-rate extension cards render as unknown pricing; per-row price state is not projected | host binary | Verified in code |
 | Cached-rate ratios | vendor documentation; values derived from list prices | Documented |
 | Typed thinking parts and the compat key | live stream and host behaviour | Measured, undocumented |
 
@@ -531,10 +523,10 @@ uncertain:
   the next discovery. Reviewed prices and ladders for the ids that remain are a
   dated snapshot until the table is edited; an unreviewed live id shows unknown
   pricing until a row is added.
-- An unreviewed live id may arrive without a context window. Both packages keep
-  it and send unknown: the extension uses `null` context and output, and the
-  proxy reports `contextWindow: null` with no `max_output_tokens`. The fix is
-  worker-reported; a coordinator runtime check is still owed.
+- An unreviewed live id may arrive without a context window. The extension omits
+  the field, so stock OMP applies its own default window; the proxy reports
+  `contextWindow: null`. That default is a host behavior, not a measured vendor
+  limit.
 
 ## Related documents
 

@@ -22,7 +22,7 @@ unit test compares their catalogues.
 
 | Requirement | Detail |
 |---|---|
-| OMP | Current checkout tested on `19.4.8`: joined offline host/TUI controls, browser login, and six live model turns with meter comparisons. Live membership uses `models: []` plus `fetchDynamicModels`; per-row unknown pricing and nullable limits need the host contract in [omp.md](omp.md#authoritative-catalogue-contract), which is not in a published release. Older `19.4.4`, `19.4.1`, and `19.4.2` observations remain historical; see [evidence.md](evidence.md). |
+| OMP | Current checkout tested on `19.4.8`: joined offline host/TUI controls, browser login, and six live model turns with meter comparisons. Live membership uses the stock `models: []` plus `fetchDynamicModels` surface; no host patch is required. Free-versus-unknown labeling and unknown caps remain stock display limits, described in [omp.md](omp.md#catalogue-limits-on-stock-omp). Older `19.4.4`, `19.4.1`, and `19.4.2` observations remain historical; see [evidence.md](evidence.md). |
 | Bun | Runs the extension suite and the capture proxy; OMP loads the extension itself |
 | Node.js | `20.10` or newer for `proxy/`; the entry point refuses an older runtime |
 | Dependencies | None in either package; no build step |
@@ -111,7 +111,7 @@ directory described in [proxy/README.md](../proxy/README.md).
 
 | Path | Contents |
 |---|---|
-| `extensions/index.ts` | Provider stream/usage registration, login entry, thin footer lifecycle, `/mistral-vibe`; capability flags read before discovery; no global request hook or independent quota timer |
+| `extensions/index.ts` | Provider stream/usage registration, login entry, thin footer lifecycle, `/mistral-vibe`; no global request hook or independent quota timer |
 | `extensions/lib/provider.ts` | Provider record, model projection, client identity block, header function, discovery callback, and the login entry |
 | `extensions/lib/catalog.ts` | Live membership: fetch, boundary validation, reviewed enrichment, unknown-price rows, identity-scoped roster cache, and the failure policy |
 | `extensions/lib/request.ts` | Per-call payload rewrite, turn classifier, `reasoning_content` removal |
@@ -140,7 +140,7 @@ directory described in [proxy/README.md](../proxy/README.md).
 | `cd proxy && node --test test/` | The proxy on the runtime it ships on | Nothing; offline |
 | `omp plugin doctor` | The linked package parses; manifest, version, and health | Nothing; offline |
 | `omp models mistral-vibe` | The credential's live roster with reviewed context, cap, and ladder | A stored credential |
-| `/mistral-vibe status` | The active roster source and count, including withheld ids | A stored credential |
+| `/mistral-vibe status` | The active roster source and count, plus discovery detail | A stored credential |
 | `/mistral-vibe doctor` | Live budget and model probes, status codes only | A signed-in credential |
 
 `bun test` discovers the proxy files, so a proxy edit fails at the root. The
@@ -175,9 +175,9 @@ literal. Add the row to [models.md](models.md) and the ledger row to
 Three edits: the extension `REVIEWED_CATALOG`, `proxy/catalog.mjs`, and
 [models.md](models.md). Then amend the ledger row with its read date. Every
 record carries four rates and `cacheWrite` is zero for every reviewed id. A
-reviewed paid id must not end up with four zero rates, or OMP labels it free.
-An unreviewed live id carries no rates at all and is labelled `unknown` by a
-patched host.
+reviewed paid id must not end up with four zero rates; stock OMP renders a
+zero-rate extension card as unknown pricing, not free. An unreviewed live id is
+included with zero rates and the 32k output policy.
 
 ### Changing a reasoning ladder
 
@@ -188,25 +188,21 @@ the reviewed fallback. `thinking.efforts` omits `none`, which OMP sends as
 documented ladder is the source; an undocumented one stays open until a live
 call accepts every level. Extend the clamp tests and
 [models.md](models.md). A vendor-declared live ladder reaches the picker without
-a table edit when the host preserves it; a reviewed row still wins for a
-reviewed id.
+a table edit when the vendor declares one in the live catalogue; a reviewed
+row still wins for a reviewed id.
 
-### Verifying a catalogue change and the host patch
+### Verifying a catalogue change
 
-`bun test` covers the parser boundaries, empty-versus-failure, cache
-corruption, and discovery scope. A host change needs a real run: build a host
-carrying
-[`host-patches/omp-19.4.8-dynamic-catalogue.patch`](../host-patches/omp-19.4.8-dynamic-catalogue.patch)
-(instructions in [omp.md](omp.md#reproducing-the-patched-host)) and drive
-`models -e <probe> mistral-vibe --json` from an isolated profile with a
-disposable `HOME`. Check, in order: a novel id with no reviewed row is present
-with `unknown` pricing and `null` limits; a malformed body falls back to the
-last good roster; `{models:[]}` lists nothing; a later failure keeps that empty
-last-good; a smaller roster retires the omitted ids; and a second credential
-never sees the first one's cached roster. The exact dated run is in
-[evidence.md](evidence.md#dynamic-catalogue-joined-acceptance-2026-12-08).
-Unpatched hosts must withhold the novel id instead. Do not commit a generated
-host build, native addon, or probe artifact.
+`bun test` covers the parser boundaries, empty-versus-failure, cache corruption,
+and discovery identity. A live check uses a disposable profile:
+`omp --profile <scratch> models -e <checkout>/extensions/index.ts mistral-vibe`
+after a credential exists. Check, in order: a novel id with no reviewed row is
+listed with zero rates; a malformed body falls back to the last good roster;
+`{models:[]}` lists nothing; a later failure keeps that empty last-good; a
+smaller roster retires the omitted ids; and a second credential never sees the
+first one's cached roster. Remember the stock host cache: plain `omp models` may
+show the previous credential's roster for roughly two hours, while `session_start`
+forces an online refresh. Do not commit a probe artifact.
 
 ### Adding a command verb
 

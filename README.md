@@ -187,9 +187,17 @@ the membership and fallback rules.
 32k policy. An id with no reviewed row sends no output cap at all rather than
 inventing one.
 
-`mistral-medium-latest` is labelled deprecated in the seat catalogue. Its wire ladder accepts `none` and `high`; the picker offers `high` because `off` is a separate control. The free tier is the only reviewed id with zero rates, which is what makes OMP label it free.
+`mistral-medium-latest` is labelled deprecated in the seat catalogue. Its wire ladder accepts `none` and `high`; the picker offers `high` because `off` is a separate control. The free tier is the only reviewed id with zero rates; stock OMP shows it as unknown pricing rather than free, so its zero card is a statement about the seat, not a rendered label.
 
-A live id outside the table is listed with the vendor's context window and ladder, `pricingStatus: unknown`, and no output cap — never a guessed price or a zero that would render as free. That needs a host that forwards per-row pricing state and nullable limits; on stock OMP `19.4.8` such an id is withheld and counted in `/mistral-vibe status` instead. The requirement and its fail-closed behavior are in [docs/omp.md](docs/omp.md#authoritative-catalogue-contract).
+A live id outside the table is listed too: reviewed enrichment supplies the
+known ids, and an unreviewed id keeps the vendor's context window and ladder
+with zero rates, which stock OMP `19.4.8` renders as unknown pricing rather than
+free. The plugin sends a defensive 32k output policy because the vendor
+publishes no cap for it; that is plugin policy, not a backend fact. Stock OMP
+cannot distinguish free from unknown for any row and cannot express an unknown
+cap, so the reviewed free tier also renders as unknown there. Membership and
+fallback rules are in [docs/models.md](docs/models.md), and the stock display
+limits in [docs/omp.md](docs/omp.md#catalogue-limits-on-stock-omp).
 
 Prices are Mistral's public list rates for the same tokens on the API. The seat bills as a subscription, so these figures exist to keep OMP's spend display meaningful, not to predict an invoice. Full catalogue and update procedure: [docs/models.md](docs/models.md).
 
@@ -236,7 +244,7 @@ The threat model, logging rules, proxy exposure model, and private reporting cha
 
 | Requirement | Detail |
 |---|---|
-| OMP | `19.4.8` is the tested host, including live catalogue and billing checks. Live membership needs the dynamic-catalogue surface (`models: []` plus `fetchDynamicModels`). Honest unknown pricing and unknown caps additionally need the per-row host contract described in [docs/omp.md](docs/omp.md#authoritative-catalogue-contract); no published OMP release carries it yet, and an unpatched host withholds unreviewed live ids with a diagnostic. Earlier `19.4.4` checks remain historical. `18.14.0` or newer is required for typed thinking parts; that minimum is not a full compatibility test. |
+| OMP | `19.4.8` is the tested host, including live catalogue and billing checks. Membership uses the stock dynamic-catalogue surface (`models: []` plus `fetchDynamicModels`). Stock OMP cannot label a per-row price as free versus unknown or carry an unknown output cap, so `/mistral-vibe status` and the picker state those limits; the plugin does not require a host patch. Earlier `19.4.4` checks remain historical. `18.14.0` or newer is required for typed thinking parts; that minimum is not a full compatibility test. |
 | A Mistral account with an active Vibe plan, or a Vibe API key | A key is generated from Code › Vibe CLI; it must expose a Vibe budget. |
 | Bun | Runs the test suite and the capture proxy. OMP loads the TypeScript extension itself. |
 | Node.js `20.10` or newer | Only for the optional standalone proxy. |
@@ -270,10 +278,11 @@ cd proxy && node --test test/
 omp plugin doctor
 ```
 
-Last verified state: `bun test` (288 tests) and the proxy suite (162 tests) pass,
+Last verified state: `bun test` (287 tests) and the proxy suite (162 tests) pass,
 and `omp plugin doctor` reports zero errors in the test profile — compare the
-error count, not the total, which includes every installed plugin. The built-host
-catalogue acceptance and dates are in [docs/evidence.md](docs/evidence.md).
+error count, not the total, which includes every installed plugin. Stock-host
+catalogue controls and one short paid turn are dated in
+[docs/evidence.md](docs/evidence.md).
 
 ```text
 extensions/          provider registration, commands, request shaping, auth

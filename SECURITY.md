@@ -303,9 +303,10 @@ than relying on strict mode.
   fetched over TLS from the configured API base, validated at the boundary, and
   never written into a log with account identifiers. Reviewed ids, prices, and
   ladders are maintained by hand; a wrong value misreports cost or makes a model
-  unavailable; it does not grant access. An unreviewed live id is included only
-  with explicit unknown pricing and no invented limit, and only on a host that
-  preserves that state; otherwise it is withheld. A wrong base URL is a
+  unavailable; it does not grant access. An unreviewed live id is included with
+  zero rates, its vendor context and ladder, and the plugin's 32 000-token
+  policy; stock OMP shows the zero card as unknown pricing, so it is not
+  presented as free. A wrong base URL is a
   credential-leak path, which is why the base override is treated as a trust
   boundary.
 

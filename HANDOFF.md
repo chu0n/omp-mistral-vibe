@@ -2,11 +2,10 @@
 
 Status: local fixes last passed offline checks and real six-model billing checks on
 OMP `19.4.8`, but remain unreleased. Model membership is the seat's live roster
-with reviewed enrichment. Honest unknown pricing and unknown caps are proven on
-a built host carrying the retained
-[`host-patches/omp-19.4.8-dynamic-catalogue.patch`](host-patches/omp-19.4.8-dynamic-catalogue.patch);
-the stock Scoop binary stays fail-closed. Release tables are historical records,
-not publication approval or a new registry check.
+with reviewed enrichment, plugin-only on stock OMP `19.4.8`; no host patch is
+required or shipped. Stock cannot label free versus unknown or express an
+unknown cap, so the docs state those display limits. Release tables are
+historical records, not publication approval or a new registry check.
 
 The OMP `19.4.6`–`19.4.8` recheck remains open for its other findings and is
 recorded in
@@ -32,7 +31,7 @@ classes are in
 | Provider id | `mistral-vibe` |
 | Login entry | `mistral-vibe` (one row; two prompts: the risk gate, then the method) |
 | Models | Live membership from `/model-catalog?surface=vibe-code`; `REVIEWED_CATALOG` in `extensions/lib/catalog.ts` supplies names, prices, output policy, and the labelled fallback. Status reports active membership, never the enrichment length |
-| Host catalogue support | Retained 10-file patch over pinned `19.4.8` (`72d16a4…`): `host-patches/omp-19.4.8-dynamic-catalogue.patch`. Adds per-row `pricingStatus`, nullable context/output, exactly three capability flags, and identity-scoped discovery cache. A built host from this patch passed the coordinator's catalogue controls; it is not installed or published, and stock Scoop `19.4.8` stays fail-closed |
+| Host catalogue behavior | Stock OMP `19.4.8` ignores a per-row `pricingStatus` and cannot carry an unknown cap. The plugin still includes every returned id, sends zero rates for an unreviewed one, and relies on the host's all-zero rendering as unknown. No host patch, capability flag, or host file is required |
 | Tested OMP | Current checkout: `19.4.8`; older `19.4.4`, `19.4.1`, and `19.4.2` observations describe the earlier release, not a fresh compatibility check |
 | Installed, tested | `19.4.8`: offline host/TUI controls, owner-approved browser login, and live turns on all six ids then returned in `omp-dev` on 2026-12-08; paid turns increased the observed USD 150 seat meter while the exhausted USD 15 API meter stayed unchanged. These measurements predate the dynamic-membership commit |
 | Test profile | `omp --profile omp-dev`, symlinked to this checkout; the default profile keeps the npm copy |
@@ -40,7 +39,7 @@ classes are in
 | Proxy version | `0.1.0`, `private: true`, source only |
 | Runtime dependencies | None in either package |
 | License | MIT, held by the repository owner |
-| Offline tests | Coordinator rerun after the final catalogue edits: `bun test` 288 pass, 0 fail, 705 assertions, 10 files; `npm run test:proxy` 162 pass, 0 fail. Earlier 105/76, 238/142, and worker-reported 285/160 counts remain historical |
+| Offline tests | Coordinator rerun on the plugin-only tree: `bun test` 287 pass, 0 fail, 696 assertions, 10 files; `npm run test:proxy` 162 pass, 0 fail. Earlier 105/76, 238/142, and 288/162 counts remain historical |
 | Host plugin doctor | `omp --profile omp-dev plugin doctor`: 3 ok, expected `package_manifest: Not created yet` warning, 0 errors; keep the checkout link |
 | Release status | `0.1.2` is `latest` on npm with signed provenance; every version has a GitHub release |
 | CI | `.github/workflows/release.yml`, triggered by a `v*` tag |
@@ -90,24 +89,25 @@ reviewed tables row by row; each package discovers membership independently.
 
 ### Live catalogue membership
 
-The working tree no longer registers a fixed list. The extension registers
-`models: []` with `fetchDynamicModels`, and reads
+The plugin registers no fixed list. It uses the stock OMP `19.4.8` surface:
+`models: []` with `fetchDynamicModels`, reading
 `/model-catalog?surface=vibe-code` with the resolved key and tenant headers:
 
 | Outcome | Active membership |
 |---|---|
 | Successful roster | Exactly those ids; a reviewed id keeps its reviewed name, price, and output policy |
 | Successful empty roster | No models, and never the reviewed rows |
-| Network, HTTP, or parse failure | The last roster stored for the same profile, endpoint, credential, and tenant; with none, the reviewed rows labelled as fallback |
+| Network, HTTP, or parse failure | The last roster stored by the extension for the same profile, endpoint, credential, and tenant; with none, the reviewed rows labelled as fallback |
 | `401` / `403` | No models |
 | Cancellation or deadline | Nothing published or written |
 
 The reviewed rows in `extensions/lib/catalog.ts` keep price and output policy;
-they are not a membership list. An unreviewed live id is included with
-`pricingStatus: unknown`, `maxTokens: null`, and its vendor context and ladder
-only when the host preserves per-row state; a stock `19.4.8` withholds it and
-`/mistral-vibe status` counts it. Status reports the host's active model count
-and the roster outcome; it never reports the reviewed-table length.
+they are not a membership list. An unreviewed live id is included with zero
+rates, its vendor context when present, a vendor ladder, and the plugin's
+defensive 32 000-token output policy. Stock OMP `19.4.8` ignores a per-row
+`pricingStatus`, but its source renders an all-zero rate card as unknown pricing,
+so the new id does not appear free. Status reports the active model count and the
+roster outcome; it never reports the reviewed-table length.
 
 The proxy does the same independently in `proxy/roster.mjs`: fetch at startup
 and on request with a 15-minute reuse window, an identity-scoped cache file
@@ -115,26 +115,23 @@ named by a digest of upstream, credential, and tenant, the reviewed rows as
 fallback, and the same list/detail/alias/request-acceptance consequences. Its
 `models` command prints reviewed policy data and says so.
 
-The host side needs a patch, held as a source checkout pinned to `19.4.8`
-(`72d16a4da381d0a95df762298decd38a9cb060c1`):
+Stock limits are display and cap limits, not membership limits:
 
-- `ProviderModelConfig` gains per-row `pricingStatus` and `omitMaxOutputTokens`,
-  with nullable `contextWindow`/`maxTokens` and explicit null preserved.
-- `ProviderConfig` gains `dynamicModelsCacheScope` and a second
-  `fetchDynamicModels` argument `{apiKey, baseUrl, signal}`.
-- `pi.capabilities.modelCatalog` is a frozen capability record:
-  `{perModelPricingStatus: true, unknownCaps: true, scopedDiscoveryCache: true}`.
-  The extension reads those flags at registration; the scope callback is
-  identity only, never proof of a capability.
-- The cache namespace is a hash of provider, base URL, and scope. A missing
-  scope on an opted-in provider fails closed, including offline starts.
-- Omitted options preserve the old extension API, so unrelated providers are
-  unaffected.
+- A row's price label cannot distinguish free from unknown. The reviewed free
+  tier and an unreviewed id both render as unknown on stock OMP; the reviewed
+  paid rows render per-million figures.
+- An unknown output cap cannot be expressed. Every row sends a finite policy;
+  32 000 tokens is the plugin's defensive value for a model with no published
+  cap, not a backend fact.
+- The host's own model cache is keyed by provider for roughly two hours. Plain
+  `omp models` can therefore show the previous credential's roster until a
+  refresh; `session_start` forces an online refresh. The extension's own roster
+  cache is identity-scoped and never supplies another credential's models.
 
-No published OMP release or installed binary carries this patch, and the
-Scoop/default host was not changed. The coordinator runs the built-host
-acceptance; until that result is recorded, this section is a source-level
-contract and the stock-host limitations above stand.
+The extension-side design notes learned from the concurrency work: a malformed
+catalogue payload is a failure while a valid but ineligible entry is skipped, a
+corrupt stored roster is treated as absent, discovery captures the identity
+before its first await, and only the newest attempt may publish status.
 
 ### Historical shipped behavior and verification
 
@@ -286,7 +283,7 @@ fixes. Record the coordinator's final scoped checks after integration.
 | Recommend browser sign-in, keep the manual key | Browser sign-in is the official console flow and mints the same long-lived API-key credential, so it removes the refresh path, the rotation loss, and the five-minute credential block without asking the user to create a key first. Manual paste remains for users who already own one. | The browser row is marked recommended; the API-key row stays supported, and both store an `api_key` credential. |
 | Put the risk gate in the extension | OMP's own login warning is read from the built-in provider catalogue and does not apply to a custom provider. | The extension sends the warning itself and requires a typed answer (`yes`/`1`, `2`, `3`); a refusal stores nothing and opens nothing. |
 | Preserve the captured client shape exactly | The seat-versus-API decision is measured on the request shape, not on the credential type or the editor. | The metadata, user agent, affinity, tenant headers, and compat flags are billing-critical and must not be simplified. |
-| Live membership with reviewed enrichment | Vibe's declared model-catalog schema lacks prices and output caps, while the seat is the only authority on which ids a credential may run. | `models: []` plus discovery makes the roster authoritative; reviewed rows keep price/output policy and the labelled fallback. Unknown ids are included with explicit unknown state on a patched host and withheld on a stock one. |
+| Live membership with reviewed enrichment | Vibe's declared model-catalog schema lacks prices and output caps, while the seat is the only authority on which ids a credential may run. | `models: []` plus discovery makes the roster authoritative; reviewed rows keep price/output policy and the labelled fallback. An unreviewed id is included with zero rates, vendor context when present, and the 32k output policy; stock renders zero rates as unknown. |
 | Selected-credential tenant headers | Provider-scoped stream receives the exact request key and prepared native options. | Remove stale model/caller tenant copies and add only that identity's explicit tenant; retain process affinity and native cache policy. |
 | Resolve the tenant before spending the refresh token | OMP persists the rotated pair only after the handler returns; the refresh token is single-use. | A discovery failure aborts before the token POST and leaves one sign-in as recovery. |
 | Keep the proxy as a separate package | The extension serves OMP; the proxy serves clients that cannot load an extension. | No shared import, no shared credential store, two independently discovered rosters, one reviewed-table contract test. |
@@ -315,9 +312,8 @@ runtime changes being edited concurrently.
   in the recorded local control.
 - `fetchDynamicModels` fires and preserves rich cost/thinking/output metadata.
   The extension registers `models: []`, so a successful roster is the whole
-  list. A built host from the retained patch passed membership, retirement,
-  empty-versus-failure, unknown-pricing, null-limit, and restart/cache isolation
-  controls; unchanged Scoop `19.4.8` keeps the fail-closed behavior.
+  list on stock `19.4.8`; no host change is needed or shipped. Its display
+  limits are unknown-versus-free labeling and an inexpressible unknown cap.
 - F2 is a vendor-documented ladder, not a reproduced backend rejection.
 - The built-in `mistral` sign-in and this provider's `mistral-vibe` row are two
   login entries with different ids and separate credentials.
@@ -530,32 +526,24 @@ is empty; a failure reads the last roster for the same profile, endpoint,
 credential, and tenant, then the labelled reviewed fallback. `401`/`403` empties
 the roster. See the current-state section above for the full table.
 
-A live id with no reviewed row carries unknown pricing and no invented output
-cap. On a stock `19.4.8` host, `pricingStatus` and explicit null limits are
-dropped, so the extension withholds the id and counts it in `/mistral-vibe
-status` rather than registering zero rates. That is the documented fail-closed
-state.
+A live id with no reviewed row is included with zero rates, its vendor context
+when present, and the 32k defensive output policy. Stock `19.4.8` ignores the
+per-row `pricingStatus` field but renders an all-zero rate card as unknown, so
+the id does not appear free. The plugin never withholds a live id.
 
 What still needs attention:
 
-- **Capability gating is aligned in source.** The extension reads the advertised
-  `pi.capabilities.modelCatalog` flags at registration and no longer infers
-  capabilities from the scope callback; the host patch freezes those flags in
-  the loader. This still needs the built acceptance run.
-- **Host patch acceptance.** The per-row contract is implemented only in the
-  pinned checkout `.git/omp-native-audit/host-fix` and follows the canonical
-  handshake in `.git/omp-native-audit/host-contract/contract.md`. The
-  implementation worker reports its host and proxy unit tests passing offline,
-  but a built host must still pass the coordinator's discovery, price-label,
-  null-limit, A→B cache, and empty/failure controls, plus the UI/restart proof,
-  before this page can call it verified.
+- **Display limits on stock OMP.** Free versus unknown cannot be distinguished
+  per row, and an unknown output cap cannot be expressed. The reviewed free
+  tier also renders unknown, and every row sends a finite cap; 32k is plugin
+  policy, not a backend fact.
+- **Host model cache.** The stock host caches a discovery result under the
+  provider id for roughly two hours. Plain `omp models` can show the previous
+  credential's roster until a refresh; `session_start` forces an online refresh,
+  and the extension's own cache is identity-scoped.
 - **Reviewed data drift.** Prices, display names, and output policy remain
   hand-maintained, and reviewed ids still resolve their ladder from the reviewed
   row. A vendor change is a data edit, not a release-blocking membership edit.
-- **Unknown context and output limits.** Both packages keep an unreviewed id
-  whose catalogue entry has no context window: the extension sends `null`
-  context and output, and the proxy emits `contextWindow: null` and omits
-  `max_output_tokens`. Neither invents a value.
 - **Malformed versus ineligible.** A malformed roster entry invalidates the
   payload, so the attempt is a failure and fallback applies. A valid but
   unrunnable entry is skipped, so a roster can legitimately be empty. A corrupt
@@ -664,10 +652,10 @@ percentage stayed unchanged. No new inference failure was observed.
 
 These checks do not authorize publication or close the remaining gates:
 
-1. **Host catalogue distribution:** the retained patch passed the coordinator's
-   built-host catalogue controls, but no OMP release carries it and the installed
-   Scoop binary remains stock. Distributing it is an upstream/publishing
-   decision. Until then, stock hosts withhold unpriced live ids.
+1. **Stock catalogue display and cache limits:** OMP cannot distinguish free
+   from unknown per row or express an unknown cap, and its model cache is
+   provider-keyed for roughly two hours. These are host limits the plugin
+   documents, not plugin defects and not a reason for a host patch.
 2. **Account and credential races:** a real in-flight account switch, broker
    rotation race, and lost-rotation persistence path remain untested. Use
    disposable synthetic credentials, never edit the credential database.
@@ -683,9 +671,8 @@ These checks do not authorize publication or close the remaining gates:
    level, invalid-level rejection, advertised token ceilings, or a new proxy
    billing control. Historical proxy results remain dated observations.
 
-Keep F2 vendorDocumented, F3 closed only for the tested membership and
-built-host contract (stock host fail-closed), and F5/F6/F7 open for their exact
-remaining cases.
+Keep F2 vendorDocumented, F3 closed for stock membership and fallback (display
+and cap limits noted), and F5/F6/F7 open for their exact remaining cases.
 Preserve negative controls. Record any new test in
 [docs/evidence.md](docs/evidence.md) before changing a claim. Do not push,
 tag, publish, or release from local `dev`.
@@ -702,7 +689,8 @@ tag, publish, or release from local `dev`.
 | Proxy exposure | A non-loopback bind without a token, a leaked client token, or a permissive Origin | Another process or user can spend the seat | Loopback by default, require a token, keep the Origin allowlist, terminate TLS in a trusted reverse proxy. |
 | Base or issuer override | `MISTRAL_VIBE_BASE`, `--upstream`, or an OIDC override points at an untrusted or plaintext host | Bearer, tenant headers, device code, or refresh token is exposed | Treat the override as a trust boundary; use it only for a local capture or a controlled host. |
 | Live-roster or enrichment drift | A seat model, context window, cap, or reviewed price changes | A stale reviewed price misreports spend; a stale assumption about membership is corrected by discovery | Re-read the seat catalogue and vendor pages before every release; update both reviewed tables and the parity test. Membership itself needs no release |
-| Host patch mistaken for shipped behavior | The retained patch is described as if a published OMP carries it | Users expect unknown-pricing rows and scoped caches on a stock host | Name the patch as retained-but-not-installed and keep the stock-host fail-closed sentence in every relevant page |
+| Host display feature mistaken for plugin behavior | A host price label or cap behavior is described as something the plugin guarantees | Users expect free/unknown distinction or an unknown cap the stock host cannot provide | Describe display limits; the plugin only guarantees membership, fallback, and a finite output policy |
+| Stock model cache is provider-keyed | The host caches a discovery result for about two hours under the provider id | Plain `omp models` can show the previous credential's roster until a refresh; the extension's own cache is identity-scoped | `session_start` forces an online refresh; treat a stale plain listing as a host-cache effect, not a plugin claim |
 | Documentation or evidence drift | A behavior changes without the owning page or evidence entry | Users and maintainers act on a stale claim | Update the owning page and the evidence entry in the same commit; review links. |
 | Joined fixes lack final evidence | Concurrent edits outpace the historical check record | An unverified checkout is mistaken for release-ready | Record scoped auth/native/proxy checks, package contents, links, and evidence after integration. |
 | Windows ACL | A local cache or proxy data directory is created on NTFS | POSIX `0600` is advisory | Verify the profile ACL; do not claim POSIX-equivalent protection. |
