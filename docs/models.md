@@ -25,7 +25,7 @@ Vibe's declared schema supplies reasoning levels, context windows, vision, and
 tool requirements, not prices or output caps. Reviewed enrichment supplies known
 prices and output policy. An id with no reviewed row is still included: it keeps
 the vendor's context window and ladder, sends zero rates, and uses the plugin's
-32 000-token policy. Stock OMP `19.4.8` ignores a per-row price state, but renders
+16 384-token policy. Stock OMP `19.4.8` ignores a per-row price state, but renders
 an all-zero rate card as unknown rather than free, so the id is not mislabelled.
 The one limit is that a genuinely free row and an unreviewed row look the same
 there; see [omp.md](omp.md#catalogue-limits-on-stock-omp).
@@ -134,17 +134,17 @@ until then its zero card is shown as unknown rather than guessed.
 | `zai-glm-5-3-flash` | 128000 | 128000 |
 | `zai-glm-5-3-flash-vibe-free` | none | 32000 |
 | `deepseek-v4-1-flash-1017` | 128000 | 128000 |
-| Any unreviewed live id | unknown | 32000 policy |
+| Any unreviewed live id | unknown | 16384 policy |
 
 The value travels as `max_tokens`, a field the official CLI never sends and OMP
-always does. Treat 32000 as a defensive policy for any id without a published
-ceiling, not as a per-model finding. Stock OMP cannot carry an unknown cap, so
-the plugin sends the same policy for an unreviewed id instead of an explicit
-unknown.
+always does. Treat 32000 as a defensive policy for a reviewed id without a
+published ceiling, not as a per-model finding. Stock OMP cannot carry an unknown
+cap, so an unreviewed id uses a lower 16384 policy to reduce the chance of
+requesting more output than that model allows. Neither value is a backend fact.
 
 The proxy applies the same reviewed policy through `effectiveMaxOutput()`: a
 reviewed row without a published cap keeps 32000, an unreviewed row returns
-`undefined`, and `/v1/models` then omits `max_output_tokens` for it. A client
+`undefined` (the extension sends 16384 because stock OMP cannot omit the field), and `/v1/models` then omits `max_output_tokens` for it. A client
 `max_tokens` or `max_completion_tokens` still wins over the table.
 
 ### Context window versus compaction threshold

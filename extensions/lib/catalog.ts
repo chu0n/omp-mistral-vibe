@@ -157,6 +157,13 @@ const REVIEWED = new Map(REVIEWED_CATALOG.map((entry) => [entry.id, entry]));
 
 /** The CLI's default output request; a reviewed policy, not a backend cap. */
 const DEFAULT_MAX_OUTPUT = 32_000;
+/**
+ * Conservative request budget for an unread model. Stock OMP cannot omit the
+ * cap or mark it unknown, and a value above the model's real ceiling can fail
+ * the request, so stay at the host's default rather than the 32k policy used
+ * for reviewed models known to accept it.
+ */
+const UNREVIEWED_MAX_OUTPUT = 16_384;
 const MAX_RESPONSE_BYTES = 2_000_000;
 const MAX_ID_LENGTH = 128;
 const MAX_LABEL_LENGTH = 200;
@@ -356,8 +363,8 @@ function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string
     // The explicit field is harmless there and truthful on a patched host.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
-    // Reviewed defensive policy for a model with no published cap, not a fact.
-    maxTokens: DEFAULT_MAX_OUTPUT,
+    // Conservative policy for an unread model, not a backend fact.
+    maxTokens: UNREVIEWED_MAX_OUTPUT,
     pricingStatus: "unknown",
     reasoning: reasoning !== undefined,
     ...(reasoning

@@ -184,15 +184,15 @@ the membership and fallback rules.
 | `mistral-vibe/deepseek-v4-1-flash-1017` | 1M | 128k | yes | low, high, max | 0.30 · 0.007 · 1.20 |
 
 ¹ These ids publish no output cap; the reviewed row keeps the CLI's defensive
-32k policy. An id with no reviewed row sends no output cap at all rather than
-inventing one.
+32k policy. An id with no reviewed row uses a lower 16k conservative policy
+because its real ceiling is unknown.
 
 `mistral-medium-latest` is labelled deprecated in the seat catalogue. Its wire ladder accepts `none` and `high`; the picker offers `high` because `off` is a separate control. The free tier is the only reviewed id with zero rates; stock OMP shows it as unknown pricing rather than free, so its zero card is a statement about the seat, not a rendered label.
 
 A live id outside the table is listed too: reviewed enrichment supplies the
 known ids, and an unreviewed id keeps the vendor's context window and ladder
 with zero rates, which stock OMP `19.4.8` renders as unknown pricing rather than
-free. The plugin sends a defensive 32k output policy because the vendor
+free. The plugin sends a conservative 16k output policy because the vendor
 publishes no cap for it; that is plugin policy, not a backend fact. Stock OMP
 cannot distinguish free from unknown for any row and cannot express an unknown
 cap, so the reviewed free tier also renders as unknown there. Membership and

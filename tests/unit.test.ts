@@ -1848,7 +1848,7 @@ test("an unpriced id without a window is always registered", () => {
   expect(snapshot.models[0]).toMatchObject({
     id: "brand-new-model",
     cost: { input: 0, output: 0 },
-    maxTokens: 32_000,
+    maxTokens: 16_384,
     pricingStatus: "unknown",
   });
   expect(snapshot.models[0]?.contextWindow).toBeUndefined();
@@ -1899,7 +1899,7 @@ test("zero rates with explicit unknown are the missing-price representation", ()
     id: "brand-new-model",
     contextWindow: 200_000,
     cost: { input: 0, output: 0 },
-    maxTokens: 32_000,
+    maxTokens: 16_384,
     pricingStatus: "unknown",
     reasoning: false,
   });

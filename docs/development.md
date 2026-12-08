@@ -177,7 +177,7 @@ Three edits: the extension `REVIEWED_CATALOG`, `proxy/catalog.mjs`, and
 record carries four rates and `cacheWrite` is zero for every reviewed id. A
 reviewed paid id must not end up with four zero rates; stock OMP renders a
 zero-rate extension card as unknown pricing, not free. An unreviewed live id is
-included with zero rates and the 32k output policy.
+included with zero rates and the 16k output policy.
 
 ### Changing a reasoning ladder
 

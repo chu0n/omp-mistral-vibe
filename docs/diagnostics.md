@@ -368,7 +368,7 @@ and the provider registers `models: []`, so a reviewed row the seat omits is not
 listed and a live id the table omits is included. Vibe's declared model-catalog
 schema does not supply prices or output caps, so reviewed enrichment stays. An
 unreviewed id is registered with zero rates, its vendor context and ladder, and
-the 32k output policy; stock OMP renders that zero card as unknown rather than
+the 16k output policy; stock OMP renders that zero card as unknown rather than
 free. The display and cache limits are in
 [omp.md](omp.md#catalogue-limits-on-stock-omp); reviewed price and compaction
 policy is in [models.md](models.md).

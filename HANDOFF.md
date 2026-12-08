@@ -104,7 +104,7 @@ The plugin registers no fixed list. It uses the stock OMP `19.4.8` surface:
 The reviewed rows in `extensions/lib/catalog.ts` keep price and output policy;
 they are not a membership list. An unreviewed live id is included with zero
 rates, its vendor context when present, a vendor ladder, and the plugin's
-defensive 32 000-token output policy. Stock OMP `19.4.8` ignores a per-row
+conservative 16 384-token output policy. Stock OMP `19.4.8` ignores a per-row
 `pricingStatus`, but its source renders an all-zero rate card as unknown pricing,
 so the new id does not appear free. Status reports the active model count and the
 roster outcome; it never reports the reviewed-table length.
@@ -527,7 +527,7 @@ credential, and tenant, then the labelled reviewed fallback. `401`/`403` empties
 the roster. See the current-state section above for the full table.
 
 A live id with no reviewed row is included with zero rates, its vendor context
-when present, and the 32k defensive output policy. Stock `19.4.8` ignores the
+when present, and the 16k conservative output policy. Stock `19.4.8` ignores the
 per-row `pricingStatus` field but renders an all-zero rate card as unknown, so
 the id does not appear free. The plugin never withholds a live id.
 
@@ -535,8 +535,9 @@ What still needs attention:
 
 - **Display limits on stock OMP.** Free versus unknown cannot be distinguished
   per row, and an unknown output cap cannot be expressed. The reviewed free
-  tier also renders unknown, and every row sends a finite cap; 32k is plugin
-  policy, not a backend fact.
+  tier also renders unknown, and every row sends a finite cap; 32k is the reviewed
+  policy, 16k the conservative policy for unreviewed ids, and neither is a
+  backend fact.
 - **Host model cache.** The stock host caches a discovery result under the
   provider id for roughly two hours. Plain `omp models` can show the previous
   credential's roster until a refresh; `session_start` forces an online refresh,
