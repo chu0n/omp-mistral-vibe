@@ -31,4 +31,7 @@ jobs:
       - name: Version matches the tag
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
 
+      - name: Package contents
+        run: npm run check:pack
+
       - run: npm publish --provenance --access public

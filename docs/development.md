@@ -472,11 +472,16 @@ bump plus a tag.
 1. `bun test` must pass.
 2. The tag is compared with `package.json`. `v0.2.0` against `0.2.0` passes; a
    mismatch fails before anything is uploaded.
-3. `npm publish --provenance` uploads the tarball with a signed statement naming
+3. `npm run check:pack` lists the tarball and requires every shipped extension
+   source, the wordmark, README, licence, and manifest, with no test, proxy, or
+   repository files.
+4. `npm publish --provenance` uploads the tarball with a signed statement naming
    this repository and commit. npm accepts it because the package lists that
    workflow under Settings → Trusted Publishers, so there is no token, no
    one-time code, and no security key in the release path.
 
+`.github/workflows/check.yml` runs the same suite and pack check on every push
+to `main` and on pull requests, so a broken tree fails before a tag exists.
 Watch a release with `gh run list --workflow release.yml`, then
 `gh run watch <id>`, or on the Actions tab.
 
