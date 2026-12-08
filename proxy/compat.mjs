@@ -764,10 +764,8 @@ export function createResponsesStream({ id, model, createdAt, request }) {
       call_id: typeof call.id === 'string' && call.id !== '' ? call.id : itemId('call'),
       name: '',
       arguments: '',
-      outputIndex: nextOutputIndex++,
     };
     tools.set(key, tool);
-    output.push(tool);
     return tool;
   };
 
@@ -854,37 +852,33 @@ export function createResponsesStream({ id, model, createdAt, request }) {
         }));
         events.push(event('response.output_item.done', { output_index: index, item: message }));
       }
-      for (const tool of [...tools.values()].sort((a, b) => a.outputIndex - b.outputIndex)) {
-        // Chat has no complete-name marker: publish only after all name deltas arrive.
+      for (const tool of tools.values()) {
+        // Chat has no complete-name marker: assign the index only when the complete name publishes.
+        const index = nextOutputIndex++;
         events.push(event('response.output_item.added', {
-          output_index: tool.outputIndex,
-          item: { ...tool, arguments: '', outputIndex: undefined },
+          output_index: index,
+          item: { ...tool, arguments: '' },
         }));
         if (tool.arguments !== '') {
           events.push(event('response.function_call_arguments.delta', {
             item_id: tool.id,
-            output_index: tool.outputIndex,
+            output_index: index,
             delta: tool.arguments,
           }));
         }
         tool.status = 'completed';
         events.push(event('response.function_call_arguments.done', {
           item_id: tool.id,
-          output_index: tool.outputIndex,
+          output_index: index,
           arguments: tool.arguments,
         }));
-        const item = { ...tool };
-        delete item.outputIndex;
-        events.push(event('response.output_item.done', { output_index: tool.outputIndex, item }));
+        output.push(tool);
+        events.push(event('response.output_item.done', { output_index: index, item: { ...tool } }));
       }
 
       const status = responseStatus(finishReason);
       const final = skeleton(status);
-      final.output = output.map((item) => {
-        const clean = { ...item };
-        delete clean.outputIndex;
-        return clean;
-      });
+      final.output = output.map((item) => ({ ...item }));
       final.output_text = message ? message.content[0].text : '';
       final.usage = responseUsage(usage);
       if (status === 'incomplete') final.incomplete_details = { reason: 'max_output_tokens' };

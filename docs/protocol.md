@@ -455,6 +455,10 @@ close because Chat has no name-complete marker. The adapter then emits the added
 item with its complete name before argument delta/done and item-done events.
 Ordinary text continues to stream. A terminal done item is not assumed to repair
 a name already published in an added event.
+Output indexes are assigned when an item is published, not when the first
+unpublished tool fragment arrives. The terminal `response.output` therefore
+keeps the same positions as streamed added items even when a tool precedes text
+or reasoning upstream.
 
 For non-OK HTTP responses, the proxy retains the request deadline during the
 capped error-body read. Expiry preserves upstream HTTP classification and

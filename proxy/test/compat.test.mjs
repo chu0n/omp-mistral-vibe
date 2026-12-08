@@ -249,6 +249,44 @@ test('Responses keeps interleaved tool identities, names, arguments and event or
   assert.deepEqual(events.map((event) => event.data.sequence_number), events.map((_, index) => index));
 });
 
+test('Responses publishes indexes in publication order when a tool precedes reasoning and text', () => {
+  const writer = createResponsesStream({ id: 'resp_1', model: 'mistral-large-4-0', request: {} });
+  const events = writer.start();
+  const push = (delta, finish_reason = null) => {
+    const pushed = JSON.parse(JSON.stringify(writer.push({ chunks: [{ choices: [{ index: 0, delta, finish_reason }] }] })));
+    events.push(...pushed);
+    return pushed;
+  };
+
+  assert.deepEqual(push({ tool_calls: [{ index: 0, function: { name: 'get_' } }] }), []);
+  const reasoningChunk = push({ reasoning_content: 'think', tool_calls: [{ index: 0, function: { name: 'weather', arguments: '{"city":' } }] });
+  assert.deepEqual(reasoningChunk.map((event) => event.type), [
+    'response.output_item.added',
+    'response.reasoning_summary_text.delta',
+  ]);
+  const textChunk = push({ content: 'Hello', tool_calls: [{ index: 0, id: 'call_1', function: { arguments: '"Paris"}' } }] });
+  assert.deepEqual(textChunk.map((event) => event.type), [
+    'response.output_item.added',
+    'response.content_part.added',
+    'response.output_text.delta',
+  ]);
+  assert.equal(textChunk.some((event) => event.data.item?.type === 'function_call'), false);
+  events.push(...JSON.parse(JSON.stringify(writer.close())));
+
+  const added = events.filter((event) => event.type === 'response.output_item.added');
+  assert.deepEqual(added.map((event) => event.data.output_index), [0, 1, 2]);
+  const response = events.at(-1).data.response;
+  assert.deepEqual(response.output.map((item) => item.type), ['reasoning', 'message', 'function_call']);
+  assert.equal(response.output_text, 'Hello');
+  assert.deepEqual(
+    { name: response.output[2].name, call_id: response.output[2].call_id, arguments: response.output[2].arguments },
+    { name: 'get_weather', call_id: 'call_1', arguments: '{"city":"Paris"}' },
+  );
+  for (const event of added) {
+    assert.equal(response.output[event.data.output_index].type, event.data.item.type);
+  }
+});
+
 test('Anthropic messages, images, tool use and tool results become Chat messages', () => {
   const chat = anthropicToChat({
     model: 'mistral-large-4-0',
