@@ -10,12 +10,7 @@ import {
   createPlanProvider,
   planSessionId,
 } from "./lib/provider.js";
-import {
-  catalogueStatus,
-  hostSupportsPerModelPricing,
-  hostSupportsScopedDiscoveryCache,
-  type CatalogueStatus,
-} from "./lib/catalog.js";
+import { catalogueStatus, type CatalogueStatus } from "./lib/catalog.js";
 import {
   planBaseUrl,
   planHeaders,
@@ -75,24 +70,7 @@ interface StatusContext {
 
 /** One model provider and one login entry, no child process. */
 export default function (pi: ExtensionAPI): void {
-  const host = pi as unknown as {
-    capabilities?: {
-      modelCatalog?: {
-        perModelPricingStatus?: boolean;
-        unknownCaps?: boolean;
-        scopedDiscoveryCache?: boolean;
-      };
-    };
-  };
-  // Explicit host declaration only. The cache-scope callback is identity, not
-  // proof of pricing, null-cap, or cache-namespace support.
-  const catalog = host.capabilities?.modelCatalog;
-  const perModelPricing = catalog?.perModelPricingStatus === true && catalog?.unknownCaps === true;
-  const scopedDiscoveryCache = catalog?.scopedDiscoveryCache === true;
-  pi.registerProvider(
-    PLAN_PROVIDER_ID,
-    createPlanProvider(streamOpenAICompletions, { perModelPricing, scopedDiscoveryCache }),
-  );
+  pi.registerProvider(PLAN_PROVIDER_ID, createPlanProvider(streamOpenAICompletions));
 
   let displayCredentialId: number | undefined;
   let displayRevision = 0;
@@ -559,12 +537,7 @@ function membershipText(ctx: CommandContext): string {
   if (catalogue.outcome === "unavailable" && hostStatus === "cached") label = "cached live roster";
   if (catalogue.outcome === "unavailable" && hostStatus === "unavailable") label = "unavailable";
   if (catalogue.outcome === "live" && hostStatus === "cached") label = "live, cached";
-  const notes = [
-    catalogue.withheld.length > 0 ? `${catalogue.withheld.length} live ids withheld` : "",
-    !hostSupportsPerModelPricing() ? "host lacks per-model pricing" : "",
-    !hostSupportsScopedDiscoveryCache() ? "host cache not credential-scoped" : "",
-    catalogue.detail ? catalogue.detail : "",
-  ].filter(Boolean);
+  const notes = [catalogue.detail ? catalogue.detail : ""].filter(Boolean);
   const suffix = notes.length > 0 ? ` · ${notes.join(" · ")}` : "";
   return `${count} models · ${label}${suffix}`;
 }

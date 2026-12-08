@@ -6,9 +6,10 @@
  * The reviewed rows here carry what the vendor schema does not — prices and
  * output caps — and are the explicit fallback when no live roster exists yet.
  *
- * A live id with no reviewed price is withheld, never registered at zero. The
- * host cannot label an extension row's price unknown (`pricingStatus` is
- * catalogue-only), so zero rates would render as a free model.
+ * A live id with no reviewed price is still registered: zero rates with
+ * `pricingStatus: "unknown"` are the honest representation. Stock 19.4.8
+ * ignores the field, but its cost readout already treats a zero-rate card as
+ * unknown rather than free.
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -36,10 +37,9 @@ export interface PlanModelConfig {
   name: string;
   input: ("text" | "image")[];
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
-  /** `null` means the live catalogue supplied no window. */
-  contextWindow: number | null;
-  /** `null` means unknown; the host must not substitute a default cap. */
-  maxTokens?: number | null;
+  /** Omitted when the live catalogue supplied no window. */
+  contextWindow?: number;
+  maxTokens?: number;
   /** Explicit price state for a row whose rates alone would lie. */
   pricingStatus?: "free" | "included" | "variable" | "unknown";
   reasoning: boolean;
@@ -70,8 +70,6 @@ export interface LiveCatalogueEntry {
 export interface CatalogueSnapshot {
   models: PlanModelConfig[];
   ids: string[];
-  /** Live ids not registered because their price is not reviewed. */
-  withheld: string[];
 }
 
 export type CatalogueOutcome =
@@ -87,7 +85,6 @@ export interface CatalogueStatus {
   outcome: CatalogueOutcome;
   at: number;
   ids: string[];
-  withheld: string[];
   detail?: string;
   /** When a fallback roster was last fetched successfully. */
   rosterAt?: number;
@@ -157,29 +154,6 @@ export const REVIEWED_MODEL_COUNT = REVIEWED_CATALOG.length;
 
 const REVIEWED = new Map(REVIEWED_CATALOG.map((entry) => [entry.id, entry]));
 
-/**
- * Whether the host preserves a per-row `pricingStatus` and an explicit null
- * output cap. Without it, an unpriced live id would render as free, so it is
- * withheld with a diagnostic instead.
- */
-let perModelPricing = false;
-let scopedDiscoveryCache = false;
-
-export function setHostPricingSupport(supported: boolean): void {
-  perModelPricing = supported;
-}
-
-export function hostSupportsPerModelPricing(): boolean {
-  return perModelPricing;
-}
-
-export function setHostScopedDiscoverySupport(supported: boolean): void {
-  scopedDiscoveryCache = supported;
-}
-
-export function hostSupportsScopedDiscoveryCache(): boolean {
-  return scopedDiscoveryCache;
-}
 
 /** The CLI's default output request; a reviewed policy, not a backend cap. */
 const DEFAULT_MAX_OUTPUT = 32_000;
@@ -378,11 +352,12 @@ function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string
     id: entry.id,
     name: entry.name,
     input: entry.vision ? ["text", "image"] : ["text"],
-    // Zero rates plus explicit unknown is the only host representation of a
-    // missing rate card; a non-zero rate would still resolve to fixed.
+    // Stock 19.4.8 treats a zero-rate card without `pricingStatus` as unknown.
+    // The explicit field is harmless there and truthful on a patched host.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: entry.contextWindow ?? null,
-    maxTokens: null,
+    ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
+    // Reviewed defensive policy for a model with no published cap, not a fact.
+    maxTokens: DEFAULT_MAX_OUTPUT,
     pricingStatus: "unknown",
     reasoning: reasoning !== undefined,
     ...(reasoning
@@ -409,35 +384,25 @@ function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string
 
 /**
  * Successful membership is the live roster. A reviewed id keeps its reviewed
- * price and display name. An unreviewed id is registered with explicit
- * unknown pricing only when the host preserves that state and the vendor
- * supplied a context window; otherwise it is withheld with a diagnostic.
+ * price and display name; an unreviewed id is registered with zero rates and
+ * an explicit unknown pricing state.
  */
 export function catalogueFromLive(
   entries: readonly LiveCatalogueEntry[],
   extraBody: Record<string, unknown> = {},
 ): CatalogueSnapshot {
   const models: PlanModelConfig[] = [];
-  const withheld: string[] = [];
   for (const entry of entries) {
     const reviewed = REVIEWED.get(entry.id);
-    if (reviewed) {
-      models.push(modelConfig(reviewed, entry, extraBody));
-      continue;
-    }
-    if (!perModelPricing) {
-      withheld.push(entry.id);
-      continue;
-    }
-    models.push(unpricedModelConfig(entry, extraBody));
+    models.push(reviewed ? modelConfig(reviewed, entry, extraBody) : unpricedModelConfig(entry, extraBody));
   }
-  return { models, ids: models.map((model) => model.id), withheld };
+  return { models, ids: models.map((model) => model.id) };
 }
 
 /** Reviewed rows for the cold-start failure policy; never the union. */
 function reviewedSnapshot(extraBody: Record<string, unknown>): CatalogueSnapshot {
   const models = REVIEWED_CATALOG.map((entry) => modelConfig(entry, undefined, extraBody));
-  return { models, ids: models.map((model) => model.id), withheld: [] };
+  return { models, ids: models.map((model) => model.id) };
 }
 
 /** The reviewed enrichment projected as host rows; the documented fallback. */
@@ -449,7 +414,6 @@ export function reviewedCatalogue(extraBody: Record<string, unknown> = {}): Cata
 interface StoredRoster {
   at: number;
   entries: LiveCatalogueEntry[];
-  withheld: string[];
 }
 
 function readRoster(path: string): StoredRoster | undefined {
@@ -482,25 +446,23 @@ function readRoster(path: string): StoredRoster | undefined {
         reasoning,
       });
     }
-    if (!Array.isArray(parsed.withheld)) return undefined;
-    if (!parsed.withheld.every((id): id is string => typeof id === "string")) return undefined;
-    return { at: parsed.at as number, entries, withheld: parsed.withheld };
+    return { at: parsed.at as number, entries };
   } catch {
     return undefined;
   }
 }
 
-function writeRoster(path: string, entries: readonly LiveCatalogueEntry[], withheld: readonly string[]): void {
+function writeRoster(path: string, entries: readonly LiveCatalogueEntry[]): void {
   try {
     mkdirSync(dirname(path), { recursive: true });
-    const stored: StoredRoster = { at: Date.now(), entries: [...entries], withheld: [...withheld] };
+    const stored: StoredRoster = { at: Date.now(), entries: [...entries] };
     writeFileSync(path, JSON.stringify(stored), { mode: 0o600 });
   } catch {
     // A live roster is valid even when the convenience cache is unwritable.
   }
 }
 
-let lastStatus: CatalogueStatus = { outcome: "unavailable", at: 0, ids: [], withheld: [] };
+let lastStatus: CatalogueStatus = { outcome: "unavailable", at: 0, ids: [] };
 /** Only the newest discovery attempt may publish status; older replies still return. */
 let statusGeneration = 0;
 
@@ -512,7 +474,7 @@ export function catalogueStatus(): CatalogueStatus {
 /** Tests and diagnostics only; never printed with a credential value. */
 export function resetCatalogueState(): void {
   ++statusGeneration;
-  lastStatus = { outcome: "unavailable", at: 0, ids: [], withheld: [] };
+  lastStatus = { outcome: "unavailable", at: 0, ids: [] };
 }
 
 function setStatus(
@@ -527,7 +489,6 @@ function setStatus(
     outcome,
     at: Date.now(),
     ids: snapshot.ids,
-    withheld: snapshot.withheld,
     ...(detail ? { detail } : {}),
     ...(rosterAt ? { rosterAt } : {}),
   };
@@ -573,7 +534,7 @@ export async function fetchLiveCatalogue(
 ): Promise<PlanModelConfig[]> {
   const generation = ++statusGeneration;
   if (typeof apiKey !== "string" || apiKey === "") {
-    setStatus(generation, "missing-credential", { models: [], ids: [], withheld: [] }, "no credential");
+    setStatus(generation, "missing-credential", { models: [], ids: [] }, "no credential");
     return [];
   }
   signal?.throwIfAborted();
@@ -606,7 +567,7 @@ export async function fetchLiveCatalogue(
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel().catch(() => {});
     signal?.throwIfAborted();
-    const empty: CatalogueSnapshot = { models: [], ids: [], withheld: [] };
+    const empty: CatalogueSnapshot = { models: [], ids: [] };
     setStatus(generation, "auth-rejected", empty, `HTTP ${response.status}`);
     return [];
   }
@@ -641,7 +602,7 @@ export async function fetchLiveCatalogue(
 
   const snapshot = catalogueFromLive(entries, extraBody);
   signal?.throwIfAborted();
-  writeRoster(cachePath, entries, snapshot.withheld);
+  writeRoster(cachePath, entries);
   signal?.throwIfAborted();
   setStatus(generation, snapshot.models.length > 0 ? "live" : "empty", snapshot, undefined, Date.now());
   return snapshot.models;
@@ -659,9 +620,8 @@ function failureRoster(
   const stored = readRoster(cachePath);
   if (stored) {
     const snapshot = catalogueFromLive(stored.entries, extraBody);
-    const withheld = [...new Set([...snapshot.withheld, ...stored.withheld])];
     signal?.throwIfAborted();
-    setStatus(generation, "fallback-live", { ...snapshot, withheld }, detail, stored.at);
+    setStatus(generation, "fallback-live", snapshot, detail, stored.at);
     return snapshot.models;
   }
   const snapshot = reviewedSnapshot(extraBody);

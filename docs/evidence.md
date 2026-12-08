@@ -406,6 +406,27 @@ read is not a runtime result; the coordinator's acceptance run is still owed.
 | Relative documentation file targets and heading anchors exist after the catalogue edits | 2026-12-08 | Python standard-library check over README, HANDOFF, SECURITY, proxy README, and `docs/*.md`: 18 files, 281 relative links, 0 missing targets; 34 fragment references, 0 broken anchors | Verified in code |
 | Catalogue fixes pass the offline suites | 2026-12-08 | Implementation worker report: `bun test` 285 pass, Node proxy 160 pass, 0 failures, after concurrency, abort, body-cap, corrupt-cache, missing-context, and malformed-versus-ineligible fixes | Worker-reported; not joined or coordinator rerun |
 
+## Stock-host catalogue acceptance 2026-12-08
+
+The coordinator drove the stock Scoop `omp` (`19.4.8`) with a disposable
+`HOME`, synthetic runtime keys, and a loopback catalogue. No credential value,
+tenant id, or raw meter response was printed or stored.
+
+| Claim | Date | Command or call and observed result | Class |
+|---|---|---|---|
+| Stock host lists live membership, including an unreviewed id | 2026-12-08 | Loopback catalogue with six reviewed ids plus a synthetic novel id; `omp models -e <probe> mistral-vibe --json` listed 7 ids; novel row had `pricingStatus: "unknown"` and `maxTokens: 32000`; paid row `"fixed"`; the zero-rate reviewed row also read `"unknown"` because stock drops per-row pricing | Measured — synthetic catalogue, stock host |
+| Malformed catalogue falls back to last-good | 2026-12-08 | `{models:[null]}` after a good roster: `models refresh` returned the previous 7 rows | Measured — synthetic catalogue |
+| Successful empty is authoritative; later failure keeps empty last-good | 2026-12-08 | `{models:[]}`: 0 rows; then HTTP 500: 0 rows, not reviewed rows | Measured — synthetic catalogue |
+| A smaller successful roster retires omitted ids | 2026-12-08 | Single reviewed id with `max_context_length: 12345`: exactly that row, context 12345 | Measured — synthetic catalogue |
+| Extension fallback is identity-scoped; stock host cache is a known limit | 2026-12-08 | Upstream stopped: key A listed its 7-row roster from the extension cache; key B with a forced refresh listed the 6 reviewed fallback rows and never the novel id. A bare `models` for B inside the host model-cache TTL can still serve A's roster because stock caches dynamic rows by provider id | Measured — synthetic keys; limitation reproduced |
+| Live paid turn on the final plugin keeps the seat | 2026-12-08 | Real `omp-dev` credential, `mistral-vibe/zai-glm-5-3-flash`, one short RPC turn; observer reported `assistantStop: stop`, text `live-ok`, USD 150 seat window stable and increased, USD 15 API meter already ≥100% and unchanged; no raw meter or credential emitted | Measured — live account, one paid turn |
+
+Harness details: `.git/omp-native-audit/joined/run-stock.ts` and
+`.git/omp-native-audit/live2/` (untracked). `-e` is a `models` subcommand flag,
+and the catalogue field is `label`. The earlier patched-host experiment was
+removed from the repository at owner request; only these stock-host results are
+acceptance evidence.
+
 The reviewed rows remain the price and output policy. Their presence in the
 extension and proxy tables does not establish membership, and the host patch's
 source presence does not establish built behavior.

@@ -31,12 +31,7 @@ import {
 import type { ProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
 import { createPlanStream } from "./native.js";
 import { planUsageProvider } from "./usage.js";
-import {
-  fetchLiveCatalogue,
-  setHostPricingSupport,
-  setHostScopedDiscoverySupport,
-  type PlanModelConfig,
-} from "./catalog.js";
+import { fetchLiveCatalogue, type PlanModelConfig } from "./catalog.js";
 
 /** The exact discovery context a patched host supplies; 19.4.8 passes none. */
 export interface CatalogueDiscoveryContext {
@@ -145,12 +140,7 @@ export function vibeMetadata(): Record<string, string> {
   };
 }
 
-export function createPlanProvider(
-  nativeStream?: Parameters<typeof createPlanStream>[0],
-  capabilities?: { perModelPricing?: boolean; scopedDiscoveryCache?: boolean },
-): PlanProviderConfig {
-  setHostPricingSupport(capabilities?.perModelPricing === true);
-  setHostScopedDiscoverySupport(capabilities?.scopedDiscoveryCache === true);
+export function createPlanProvider(nativeStream?: Parameters<typeof createPlanStream>[0]): PlanProviderConfig {
   return {
     name: "Mistral Vibe",
     api: "openai-completions",
