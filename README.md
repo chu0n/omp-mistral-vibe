@@ -313,3 +313,5 @@ The full procedure, including what a published version means and why nothing pub
 MIT, see [LICENSE](LICENSE).
 
 This is an unofficial integration. It is not affiliated with or endorsed by Mistral AI or the Oh My Pi project. It uses Mistral's public console sign-in and the public API surface that the Mistral Vibe CLI uses, with the account holder's own subscription. Vendor changes can break the request shape; the seat-versus-allowance routing is a measured behavior, not a contractual guarantee.
+
+Logos are shown only to identify the software involved: the Mistral mark belongs to Mistral AI, and the Oh My Pi mark belongs to the Oh My Pi project ([can1357/oh-my-pi](https://github.com/can1357/oh-my-pi), omp.sh). No trademark right is claimed over either.

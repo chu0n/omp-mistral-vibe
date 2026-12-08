@@ -1,54 +1,145 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="omp-mistral-vibe: Mistral Vibe as a native Oh My Pi provider">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="296" viewBox="0 0 1200 296" role="img" aria-label="omp-mistral-vibe: Mistral Vibe as a native Oh My Pi provider">
   <defs>
-    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#ff7000"/>
-      <stop offset="0.55" stop-color="#ffa02f"/>
-      <stop offset="1" stop-color="#ff7000"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0a0b0d"/>
+      <stop offset="0.55" stop-color="#0c0d10"/>
+      <stop offset="1" stop-color="#0e0f12"/>
     </linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#ff7000" stop-opacity="0.20"/>
-      <stop offset="1" stop-color="#ff7000" stop-opacity="0"/>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0V40M0 40H40" fill="none" stroke="#ffffff" stroke-opacity="0.03" stroke-width="1"/>
+    </pattern>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.015"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
     </radialGradient>
+    <pattern id="shade" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect width="2" height="2" fill="#313540"/>
+    </pattern>
+    <linearGradient id="ompmark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f84fcc"/>
+      <stop offset="0.5" stop-color="#9362f4"/>
+      <stop offset="1" stop-color="#00dbe4"/>
+    </linearGradient>
     <style>
       .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; }
-      .title { font-size: 52px; font-weight: 700; fill: #fafafa; letter-spacing: -0.5px; }
-      .sub { font-size: 20px; fill: #a1a1aa; }
-      .chip { font-size: 14px; fill: #d4d4d8; }
-      .foot { font-size: 14px; fill: #71717a; }
-      .art { font-size: 22px; fill: #ff7000; }
-      .pi { font-size: 260px; fill: #ff7000; fill-opacity: 0.08; font-weight: 700; }
+      .title { font-size: 44px; font-weight: 700; fill: #fafafa; letter-spacing: -0.6px; }
+      .sub { font-size: 15px; fill: #a1a1aa; }
+      .chip { font-size: 13.5px; fill: #d4d4d8; }
+      .foot { font-size: 10.5px; fill: #55575d; letter-spacing: 0.2px; }
+      .term { font-size: 12.5px; }
+      @keyframes l2 { 0%, 6.5% { opacity: 0 } 6.8%, 93.5% { opacity: 1 } 94.5%, 100% { opacity: 0 } }
+      @keyframes l3 { 0%, 10.5% { opacity: 0 } 10.8%, 93.5% { opacity: 1 } 94.5%, 100% { opacity: 0 } }
+      @keyframes l5 { 0%, 21.1% { opacity: 0 } 21.4%, 93.5% { opacity: 1 } 94.5%, 100% { opacity: 0 } }
+      @media (prefers-reduced-motion: no-preference) {
+        .l2 { animation: l2 15s linear infinite; }
+        .l3 { animation: l3 15s linear infinite; }
+        .l5 { animation: l5 15s linear infinite; }
+      }
+      @keyframes blink { 0%, 49% { opacity: 1 } 50%, 100% { opacity: 0 } }
+      @keyframes pulse { 0%, 100% { opacity: 1 } 50% { opacity: 0.3 } }
+      .caret { animation: blink 1.05s steps(1, end) infinite; }
+      .live { animation: pulse 2.6s ease-in-out infinite; }
+      @media (prefers-reduced-motion: reduce) {
+        .caret, .live { animation: none; }
+        .tg { clip-path: none !important; }
+      }
     </style>
+  <clipPath id="pclip1"><rect x="566" y="200" width="0" height="16"><animate attributeName="width" dur="15s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.01333;0.01815;0.02296;0.02778;0.03259;0.03741;0.04222;0.04704;0.05185;0.05667;0.06148;0.0663;0.07111;0.07593;0.08074;0.08556;0.09037;0.09519;0.1;0.10667;0.94667;1" values="0;0;7.5;15;22.5;30;37.5;45;52.5;60;67.5;75;82.5;90;97.5;105;112.5;120;127.5;135;135;0;0"/></rect></clipPath>
+  <clipPath id="pclip2"><rect x="566" y="200" width="0" height="16"><animate attributeName="width" dur="15s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.18667;0.18967;0.19267;0.19567;0.19867;0.20167;0.20467;0.20767;0.21067;0.21367;0.21667;0.21967;0.22267;0.22567;0.22867;0.23167;0.23467;0.23767;0.24067;0.24367;0.24667;0.25333;0.94667;1" values="0;0;7.5;15;22.5;30;37.5;45;52.5;60;67.5;75;82.5;90;97.5;105;112.5;120;127.5;135;142.5;150;150;0;0"/></rect></clipPath>
   </defs>
 
-  <rect width="1200" height="320" rx="20" fill="#0b0b0d"/>
-  <rect x="0.5" y="0.5" width="1199" height="319" rx="19.5" fill="none" stroke="#26262b"/>
+  <rect width="1200" height="296" fill="url(#bg)"/>
+  <rect width="1200" height="296" fill="url(#grid)"/>
+  <ellipse cx="620" cy="140" rx="620" ry="280" fill="url(#halo)"/>
+  <rect width="1200" height="1" fill="#ffffff" opacity="0.05"/>
 
-  <circle cx="1010" cy="150" r="230" fill="url(#glow)"/>
-  <text class="mono pi" x="1005" y="205" text-anchor="middle">&#960;</text>
-
-  <text class="mono art" x="56" y="112">&#9608;&#9604; &#9604;&#9608;</text>
-  <text class="mono art" x="56" y="140">&#9608;&#9600;&#9608;&#9600;&#9608;</text>
-  <text class="mono art" x="56" y="168">&#9600;&#9600;&#9600; &#9600;&#9600;&#9600;</text>
-
-  <text class="mono title" x="196" y="132">omp-mistral-vibe</text>
-  <text class="mono sub" x="198" y="168">Mistral Vibe as a native Oh My Pi provider</text>
-
-  <g class="mono chip">
-    <rect x="198" y="196" width="104" height="30" rx="15" fill="#16161a" stroke="#2b2b31"/>
-    <text x="250" y="216" text-anchor="middle">6 models</text>
-
-    <rect x="312" y="196" width="122" height="30" rx="15" fill="#16161a" stroke="#2b2b31"/>
-    <text x="373" y="216" text-anchor="middle">seat meter</text>
-
-    <rect x="444" y="196" width="150" height="30" rx="15" fill="#16161a" stroke="#2b2b31"/>
-    <text x="519" y="216" text-anchor="middle">no side process</text>
-
-    <rect x="604" y="196" width="182" height="30" rx="15" fill="#16161a" stroke="#2b2b31"/>
-    <text x="695" y="216" text-anchor="middle">3 sign-in methods</text>
+  <g fill="none" stroke="#ffffff" stroke-opacity="0.07">
+    <path d="M24 38V24H38"/>
+    <path d="M1162 24H1176V38"/>
+    <path d="M24 258V272H38"/>
+    <path d="M1162 272H1176V258"/>
   </g>
 
-  <text class="mono foot" x="198" y="266">github.com/chu0n/omp-mistral-vibe</text>
-  <text class="mono foot" x="1000" y="266" text-anchor="end">MIT &#183; unofficial</text>
+  <rect x="64.5" y="56.5" width="43" height="43" fill="#141416" stroke="#2b2b31"/>
+  <g transform="translate(71.9,61.9) scale(1.17)" fill="#ff7000">
+    <path d="M17.143 3.429v3.428h-3.429v3.429h-3.428V6.857H6.857V3.43H3.43v13.714H0v3.428h10.286v-3.428H6.857v-3.429h3.429v3.429h3.429v-3.429h3.428v3.429h-3.428v3.428H24v-3.428h-3.43V3.429z"/>
+  </g>
 
-  <rect x="20" y="296" width="1160" height="6" rx="3" fill="url(#edge)"/>
+  <g fill="#7a7a83">
+    <rect x="112" y="76" width="16" height="4"/>
+    <rect x="118" y="70" width="4" height="16"/>
+  </g>
+
+  <rect x="132.5" y="56.5" width="43" height="43" fill="#141416" stroke="#2b2b31"/>
+  <g transform="translate(135.3,54.6) scale(0.667)">
+    <path fill="url(#ompmark)" d="M10 14h45v9h-9v33h-9V23h-9v22h-9V23h-9z"/>
+  </g>
+
+  <text class="mono title" x="64" y="140">omp-mistral-vibe</text>
+  <text class="mono sub" x="66" y="164">Mistral Vibe as a native Oh My Pi provider</text>
+
+  <g class="mono chip">
+    <rect x="64" y="180" width="145" height="28" fill="#141416" stroke="#2b2b31"/>
+    <text x="136" y="199" text-anchor="middle">native provider</text>
+    <rect x="219" y="180" width="137" height="28" fill="#141416" stroke="#2b2b31"/>
+    <text x="287" y="199" text-anchor="middle">pick your plan</text>
+    <rect x="366" y="180" width="106" height="28" fill="#141416" stroke="#2b2b31"/>
+    <text x="419" y="199" text-anchor="middle">seat meter</text>
+  </g>
+
+  <rect x="540.5" y="32.5" width="595" height="239" fill="#0c0d0f" stroke="#2a2c31"/>
+  <rect x="541" y="33" width="594" height="32" fill="#111316"/>
+  <line x1="541" y1="65.5" x2="1135" y2="65.5" stroke="#232529"/>
+  <text class="mono term" x="556" y="53"><tspan fill="#9aa0a8">&gt;_</tspan><tspan fill="#646a72"> &#960; </tspan><tspan fill="#fafafa">omp</tspan></text>
+
+  <g class="mono term">
+    <text x="556" y="166" opacity="0"><tspan fill="#646a72">&gt;</tspan><tspan fill="#e5e5e5"> /login mistral-vibe</tspan>
+      <animate attributeName="y" dur="15s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.10667;0.12;0.14667;0.25333;0.26667;1" values="166;166;148;130;112;94;94"/>
+      <animate attributeName="opacity" dur="15s" repeatCount="indefinite" keyTimes="0;0.10533;0.10667;0.93333;0.94667;1" values="0;0;1;1;0;0"/>
+    </text>
+    <text x="556" y="166" opacity="0"><tspan fill="#22c55e">✓</tspan><tspan fill="#8b9199"> logged in to mistral-vibe</tspan>
+      <animate attributeName="y" dur="15s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.12;0.14667;0.25333;0.26667;1" values="166;166;148;130;112;112"/>
+      <animate attributeName="opacity" dur="15s" repeatCount="indefinite" keyTimes="0;0.11867;0.12;0.93333;0.94667;1" values="0;0;1;1;0;0"/>
+    </text>
+    <text x="556" y="166" opacity="0"><tspan fill="#646a72">Provider: </tspan><tspan fill="#d4d4d8">mistral-vibe</tspan><tspan fill="#646a72"> · seat endpoint</tspan>
+      <animate attributeName="y" dur="15s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.14667;0.25333;0.26667;1" values="166;166;148;130;130"/>
+      <animate attributeName="opacity" dur="15s" repeatCount="indefinite" keyTimes="0;0.14533;0.14667;0.93333;0.94667;1" values="0;0;1;1;0;0"/>
+    </text>
+    <text x="556" y="166" opacity="0"><tspan fill="#646a72">&gt;</tspan><tspan fill="#e5e5e5"> which model am I on?</tspan>
+      <animate attributeName="y" dur="15s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.25333;0.26667;1" values="166;166;148;148"/>
+      <animate attributeName="opacity" dur="15s" repeatCount="indefinite" keyTimes="0;0.252;0.25333;0.93333;0.94667;1" values="0;0;1;1;0;0"/>
+    </text>
+    <text x="556" y="166" opacity="0"><tspan fill="#fafafa">Mistral Large 4</tspan><tspan fill="#646a72"> · from your seat</tspan>
+      <animate attributeName="y" dur="15s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.26667;1" values="166;166;166"/>
+      <animate attributeName="opacity" dur="15s" repeatCount="indefinite" keyTimes="0;0.26533;0.26667;0.93333;0.94667;1" values="0;0;1;1;0;0"/>
+    </text>
+  </g>
+
+  <text class="mono term" x="556" y="212" fill="#646a72">&gt;</text>
+  <g class="tg" clip-path="url(#pclip1)"><text class="mono term" x="566" y="212" fill="#e5e5e5">/login mistral-vibe<animate attributeName="opacity" dur="15s" repeatCount="indefinite" keyTimes="0;0.01267;0.01333;0.10667;0.108;1" values="0;0;1;1;0;0"/></text></g>
+  <g class="tg" clip-path="url(#pclip2)"><text class="mono term" x="566" y="212" fill="#e5e5e5">which model am I on?<animate attributeName="opacity" dur="15s" repeatCount="indefinite" keyTimes="0;0.186;0.18667;0.25333;0.25467;1" values="0;0;1;1;0;0"/></text></g>
+
+  <rect x="566" y="202" width="7" height="13" fill="#d4d4d8" opacity="0">
+    <animate attributeName="x" dur="15s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.01333;0.01815;0.02296;0.02778;0.03259;0.03741;0.04222;0.04704;0.05185;0.05667;0.06148;0.0663;0.07111;0.07593;0.08074;0.08556;0.09037;0.09519;0.1;0.10667;1" values="566;566;573.5;581;588.5;596;603.5;611;618.5;626;633.5;641;648.5;656;663.5;671;678.5;686;693.5;701;701;701"/>
+    <animate attributeName="opacity" dur="15s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.012;0.01333;0.09667;0.1;1" values="0;0;1;1;0;0"/>
+  </rect>
+  <rect x="566" y="202" width="7" height="13" fill="#d4d4d8" opacity="0">
+    <animate attributeName="x" dur="15s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.18667;0.18967;0.19267;0.19567;0.19867;0.20167;0.20467;0.20767;0.21067;0.21367;0.21667;0.21967;0.22267;0.22567;0.22867;0.23167;0.23467;0.23767;0.24067;0.24367;0.24667;0.25333;1" values="566;566;573.5;581;588.5;596;603.5;611;618.5;626;633.5;641;648.5;656;663.5;671;678.5;686;693.5;701;708.5;716;716;716"/>
+    <animate attributeName="opacity" dur="15s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.18533;0.18667;0.24333;0.24667;1" values="0;0;1;1;0;0"/>
+  </rect>
+  <g opacity="0">
+    <animate attributeName="opacity" dur="15s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.10333;0.10667;0.186;0.18667;0.25267;0.25333;0.93333;0.94667;1" values="0;0;1;1;0;0;1;1;0;0"/>
+    <rect class="caret" x="566" y="202" width="7" height="13" fill="#d4d4d8"/>
+  </g>
+
+  <line x1="556" y1="222.5" x2="1122" y2="222.5" stroke="#1e2126"/>
+
+  <circle class="live" cx="559" cy="246" r="3.5" fill="#22c55e"/>
+  <text class="mono term" x="570" y="250" fill="#d4d4d8">&#129418; Mistral Vibe (Student):</text>
+  <rect x="754" y="242" width="120" height="9" fill="url(#shade)"/>
+  <rect x="754" y="242" width="36" height="9" fill="#ff7000"/>
+  <text class="mono term" x="886" y="250" fill="#d4d4d8">30%</text>
+
+  <text class="mono foot" x="64" y="272">Not affiliated with Mistral AI or Oh My Pi. Marks belong to their owners.</text>
+  <rect y="292" width="1200" height="2" fill="#ff7000" opacity="0.16"/>
 </svg>
