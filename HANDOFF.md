@@ -1,15 +1,16 @@
 # Handoff
 
-Status: local fixes pass offline checks and a real free-model smoke check on
+Status: local fixes pass offline checks and real six-model billing checks on
 OMP `19.4.8`, but remain unreleased. Release tables are historical records, not
 publication approval or a new registry check.
 
 The OMP `19.4.6`–`19.4.8` recheck is **reopened** in
 [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md). Joined local auth,
-native, proxy, packaged-asset, and TUI controls now pass; catalogue adoption,
-live billing, account/refresh races, and interactive keyring gates remain.
-Commands and confidence classes are in
-[docs/evidence.md](docs/evidence.md#live-omp-dev-check-2026-12-08).
+native, proxy, packaged-asset, and TUI controls now pass. Real catalogue turns
+move the observed Vibe meter while the exhausted API meter stays unchanged;
+authoritative catalogue adoption, account/refresh races, and interactive
+keyring gates remain. Commands and confidence classes are in
+[docs/evidence.md](docs/evidence.md#paid-catalogue-and-billing-recheck-2026-12-08).
 
 ## Snapshot
 
@@ -26,7 +27,7 @@ Commands and confidence classes are in
 | Login entry | `mistral-vibe` (one row; two prompts: the risk gate, then the method) |
 | Models | The rows in `extensions/lib/provider.ts`; the count is derived by `PLAN_MODEL_COUNT`, never written by hand |
 | Tested OMP | Current checkout: `19.4.8`; older `19.4.4`, `19.4.1`, and `19.4.2` observations describe the earlier release, not a fresh compatibility check |
-| Installed, tested | `19.4.8`: offline host/TUI controls plus owner-approved browser login and a real free-model turn in `omp-dev` on 2026-12-08; billing attribution was not rechecked |
+| Installed, tested | `19.4.8`: offline host/TUI controls, owner-approved browser login, and live turns on all six catalogue ids in `omp-dev` on 2026-12-08; paid turns increased the observed USD 150 seat meter while the exhausted USD 15 API meter stayed unchanged |
 | Test profile | `omp --profile omp-dev`, symlinked to this checkout; the default profile keeps the npm copy |
 | Extension version | `0.1.2`, published to npm |
 | Proxy version | `0.1.0`, `private: true`, source only |
@@ -205,7 +206,7 @@ fixes. Record the coordinator's final scoped checks after integration.
 | Model menu prices | The suite cannot assert a rendered menu. The rule it depends on is recorded: the host marks a row free only when all four cost rates are zero, and the five paid ids carry non-zero input and output rates. | Optional visual confirmation in the model picker; no code change needed. |
 | Terminal key echo | Read in upstream source at `142a6b6`: `cli/oauth-terminal.ts` prompts with plain `readline` and applies no mask, so a terminal sign-in with the API-key method echoes the pasted key. The TUI masks the same prompt. | Use the TUI for the key method; the terminal form is for automation. |
 | OMP credential CAS on `19.4.4` | Read in upstream source at `142a6b6`: refresh persists through `tryUpdateAuthCredentialIfMatches` with a lease, and a lost compare-and-set logs `OAuth refresh lost its compare-and-set; exchanged token not saved` instead of overwriting a peer rotation. No such line appears in this session's logs, but a refresh race was not reproduced. | Reproduce only in a disposable profile with two processes refreshing one credential. |
-| Native usage and thin footer | The plugin registers selected-credential native usage. The custom monthly row consumes host report cache because native monthly rendering excludes `mistral-vibe`; no independent quota poll timer remains. | Worker reports scoped regressions, but coordinator installed-host import/dispatch, disposal, utility coverage, and visual checks remain pending. |
+| Native usage and thin footer | Joined native usage and synthetic-meter TUI display controls passed on `19.4.8`; the custom monthly row remains necessary because native monthly rendering excludes `mistral-vibe`. | Real in-flight account switching and immediate idle logout notification remain separate gates; see the joined evidence. |
 | Effective stream idle timeout | OMP's default `providers.streamIdleTimeoutSeconds = -1` defers to provider and environment defaults; the effective value is unmeasured. | Run a deliberately silent mock stream and time the abort, or set `120` explicitly and document that value. |
 | Capture-proxy redaction | The header mapper lives inside the Bun server, so it has no unit test; a manual run on 2026-12-05 logged `authorization` as `Bearer len=19` and `<redacted>` for `cookie`, `x-api-key`, and both `x-external-*` headers. | Repeat the manual capture after any change to the mapper, or move it into a module the Node suite can import. |
 | Windows file modes | `0600` is requested, but NTFS treats POSIX mode as advisory. A check on 2026-12-05 found `credentials.json`, the proxy data directory, and the OMP quota cache inheriting only `SYSTEM`, `BUILTIN\Administrators`, and the account itself. | Re-read `icacls` after any move to a shared or non-profile directory. |
@@ -341,13 +342,13 @@ revision guards reject stale repaint after invalidation or shutdown.
 is still blocked on a public removal event. The next read without credentials
 clears the row.
 
-Auth's final scoped report records 21 passing regressions; native's records
-74 across its two scoped files. These are worker-reported synthetic results,
-not coordinator-installed-host, package-consumer, visual, or live billing proof.
-Static authoritative roster/unknown-price/scoped-discovery, monthly rendering,
-and informational/PAYG-limit semantics remain host constraints. Only explicit
-non-PAYG seat allowance becomes an enforced limit; API guard and true/unknown
-PAYG remain metadata/notes. No routing strategy or spend cap is invented.
+Joined coordinator checks supersede the earlier worker-only reports:
+238 Bun tests and 142 Node tests passed, alongside installed-host stream,
+utility-call, usage, and TUI controls. These synthetic checks are separate
+from the later live billing measurement. Authoritative roster/unknown-price/
+scoped-discovery, monthly rendering, and informational/PAYG-limit semantics
+remain host constraints. Only explicit non-PAYG seat allowance becomes an
+enforced limit; API guard and true/unknown PAYG remain metadata/notes.
 
 ### OIDC refresh host dependency
 
@@ -567,61 +568,37 @@ exercised with the official SDKs during development, but those checks are not
 in the automated suite. Add fixture or integration tests before claiming
 continuous SDK compatibility.
 
-## Blockers
+## Remaining gates
 
-Publication status above is historical. The current checkout still needs
-joined runtime verification, package contents, documentation links, and evidence
-checks. These are not settled by the earlier test counts.
+Joined offline, installed-host, package-content, documentation-link, and
+synthetic TUI checks are recorded in the evidence ledger. Owner-approved live
+turns on all six current ids also completed on `19.4.8`; before/after readings
+showed the USD 150 seat percentage increasing while the exhausted USD 15 API
+percentage stayed unchanged. No new inference failure was observed.
 
-1. **Real non-Vibe key rejection is untested.** The unit tests mock the budget
-   response. The refusal that stops a Studio key from being stored as a seat
-   credential has not been exercised with a real key.
-2. **The proxy live control is historical, not a new-fix check.** The
-   2026-12-05 paid-turn control is recorded in the ledger; no live turn was
-   authorized or performed in this pass.
-3. **The TUI visual checks are not recorded.** The key mask, the wordmark, and
-   the paid-model price rendering are manual surfaces. The suite cannot prove
-   them. The prompt panels and their rules were seen in a real terminal on
-   2026-12-05; the plan label was verified through the command handler rather
-   than in a real footer.
+These checks do not authorize publication or close the remaining gates:
 
-Unknown dynamic pricing remains a blocker while the host drops `pricingStatus`.
-Native monthly-footer coverage, API-guard/PAYG semantics, account-switch races,
-and interactive-keyring behavior must not be represented as universally settled.
-The coordinator owns the final integration decision and scoped check record.
+1. **Authoritative catalogue adoption:** host union/cache/context and unknown
+   pricing semantics still block safe replacement of the reviewed static rows.
+2. **Account and credential races:** a real in-flight account switch, broker
+   rotation race, and lost-rotation persistence path remain untested. Use
+   disposable synthetic credentials, never edit the credential database.
+3. **Interactive keyring:** this Windows platform has no interactive Secret
+   Service prompt, so its negative results cannot settle that platform's race.
+4. **Non-Vibe key rejection:** mocked validation passes, but no real key from an
+   account without a Vibe budget was supplied for the negative control.
+5. **Host UI limits:** native monthly rendering, informational/PAYG semantics,
+   and immediate idle logout notification still require public host support.
+   Synthetic footer toggles passed; key-mask and paid-picker visual checks
+   remain distinct from the command and catalogue tests.
+6. **Live coverage limits:** catalogue smoke checks do not test every reasoning
+   level, invalid-level rejection, advertised token ceilings, or a new proxy
+   billing control. Historical proxy results remain dated observations.
 
-## Required next steps
-
-Keep runtime behavior claims provisional until the auth, native, and proxy
-workers report and the coordinator joins their results. The procedures below
-are future account-holder checks, not authorization to run them in this pass.
-
-1. **Run the provider live checks in an isolated profile.** Sign in with the API
-   key first, then with the browser flow in a separate profile. Check
-   `omp models mistral-vibe`, one streaming turn, `/mistral-vibe doctor`,
-   `/mistral-vibe quota`, `/mistral-vibe status`, and the display modes.
-   Acceptance: six rows, a thinking-then-text stream, a seat meter with a reset
-   date, a `Subscription` row naming the plan, and no credential in any output.
-2. **Run the real non-Vibe key rejection test.** Follow the procedure in the open
-   issue. Acceptance: the exact refusal message, no stored credential, and the
-   key deleted from the vendor console.
-3. **Run the proxy live checks.** Sign in with `node main.mjs login`, serve on
-   loopback with a token and a data directory outside the repository, and send
-   one turn through each dialect you intend to claim. Read `/v1/proxy/quota`
-   before and after. Acceptance: the seat meter moves, the API meter does not,
-   and the static-key refusal is observed with a key that has no `vibe_budget`.
-4. **Re-check the billing control only if a vendor notice or a shape change
-   requires it.** Use a dedicated account and a short turn. Acceptance: a dated
-   entry in [docs/evidence.md](docs/evidence.md) with the two meter readings and
-   the account class, no account identifier.
-5. **Recheck refresh and polling races only in disposable synthetic controls.**
-   The `19.4.8` source disproves the byte-format CAS premise; generic lost
-   rotations and in-flight account switching remain distinct risks.
-6. **Append the joined results to the evidence ledger.** F2 remains
-   vendorDocumented until a permitted backend test; F3, F5, F6, and F7 are
-   reopened, with their negative controls retained. Record which path each
-   scoped check actually covers; do not promote source inspection into a race
-   reproduction.
+Keep F2 vendorDocumented and F3/F5/F6/F7 open for their exact remaining cases.
+Preserve negative controls. Record any new test in
+[docs/evidence.md](docs/evidence.md) before changing a claim. Do not push,
+tag, publish, or release from local `dev`.
 
 ## Risks
 

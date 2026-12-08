@@ -11,8 +11,11 @@ how to read a `402`, the vendor-policy risk, and the loop that confirms a build
 still lands on the seat. It applies to the OMP extension and to the standalone
 proxy; where the two differ, the difference is named.
 
-The wire shape was captured from Vibe CLI 3.2.1 against `api.mistral.ai`. The
-live control is dated 2026-12-04. The build behind it is tested with OMP 19.4.4.
+The wire shape was captured from Vibe CLI 3.2.1 against `api.mistral.ai`.
+The metadata-ablation control is dated 2026-12-04. On 2026-12-08, six live
+catalogue turns through the current checkout on OMP 19.4.8 completed while
+the exhausted USD 15 API meter stayed unchanged and the observed USD 150
+Vibe meter increased. See the [dated evidence](evidence.md#paid-catalogue-and-billing-recheck-2026-12-08).
 This repository records no credential value, account id, or tenant id.
 
 ## Two allowances

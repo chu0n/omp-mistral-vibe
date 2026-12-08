@@ -199,6 +199,11 @@ model the host renders as free. It shares the GLM 5.3 Flash reasoning ladder
 four rates must stay at 0: giving it a price would make the free tier look like a
 paid model and change what the host reports for it.
 
+The 2026-12-08 live check also observed a seat-meter increase around the free
+id. Zero display prices do not prove zero seat-meter consumption; account-level
+readings can include delayed or concurrent usage. See the
+[live evidence](evidence.md#paid-catalogue-and-billing-recheck-2026-12-08).
+
 The free tier is a seat model, not an anonymous one: a turn on it still carries
 the client shape and the tenant headers.
 

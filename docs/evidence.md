@@ -294,10 +294,40 @@ profile and its credentials were not copied into the test profile.
 | Browser login produces a credential usable by a later test-profile process | 2026-12-08 | `omp --profile omp-dev login mistral-vibe`, owner-approved risk gate, browser method, and Mistral AI target; the subsequent independent CLI process authenticated successfully | Measured |
 | The checkout completes a real free-model turn on installed OMP 19.4.8 | 2026-12-08 | `omp --profile omp-dev --no-session --model mistral-vibe/zai-glm-5-3-flash-vibe-free --thinking low -p 'Reply exactly: live-ok. Do not use tools.'` returned `live-ok` with exit code 0; tool elapsed 1.82 seconds | Measured |
 
-No paid-model turn, before/after meter comparison, refresh-race experiment, or
-interactive-keyring control ran. Successful authentication and inference do
-not establish which allowance changed. No credential, tenant identifier, or
-meter response was printed, copied, exported, or committed.
+That free-model check included no paid turn, before/after meter comparison,
+refresh-race experiment, or interactive-keyring control. Authentication and
+inference alone did not establish which allowance changed. No credential,
+tenant identifier, or raw meter response was printed, exported, or committed.
+
+## Paid catalogue and billing recheck 2026-12-08
+
+The owner authorized paid-model checks on the Student account after reporting
+the API allowance exhausted. Installed OMP remained `19.4.8`; every request
+used the checkout through `omp-dev`, with the billing shape unchanged.
+
+| Claim | Date | Command or call and observed result | Class |
+|---|---|---|---|
+| A paid native turn succeeds while the API allowance is exhausted and moves only the observed Vibe meter | 2026-12-08 | `omp --profile omp-dev --config <provider-isolation-overlay> --no-extensions -e ./extensions/index.ts -e <meter-observer> --no-session --no-context-files --no-rules --no-skills --no-title --offline --tools read --system-prompt <no-tools-smoke-prompt> --model mistral-vibe/mistral-medium-latest --thinking off --max-time 60 --max-cost 0.05 --mode rpc`, then RPC `prompt`: exact `live-ok`, normal `stop`; before/after observer confirmed USD 150 seat, USD 15 API allowance, API initially at least 100%, seat initially below 100%, stable seat billing window, increased seat percentage, unchanged API percentage | Measured |
+| Every current catalogue id completes through the native provider | 2026-12-08 | The same RPC harness ran sequentially on `mistral-large-4-0`, `zai-glm-5-3`, `zai-glm-5-3-flash`, `zai-glm-5-3-flash-vibe-free`, and `deepseek-v4-1-flash-1017`, each with `--thinking low`; all five returned exact `live-ok`, normal `stop`, and the same meter-comparison booleans as Medium | Measured |
+| The original text-mode paid smoke also completes | 2026-12-08 | The same isolated provider/observer selection with `-p 'Reply exactly: live-ok'`, Medium, and thinking off returned `live-ok`, exit 0, 1.82 seconds; its process ended before the asynchronous after-meter observation finished, so this first turn is not billing-attribution evidence | Measured |
+| Linked checkout remains healthy | 2026-12-08 | `omp --profile omp-dev plugin doctor`: 3 ok, expected `package_manifest: Not created yet` warning, 0 errors | Verified in code |
+| Offline regressions still pass after the live checks and documentation corrections | 2026-12-08 | `bun test`: 238 pass, 0 fail, 563 assertions across 9 files, 20.64 seconds; `npm run test:proxy`: 142 pass, 0 fail, 0 skipped, 8.26 seconds; relative file-link check: 17 documentation files, 260 links, 0 missing targets | Verified in code |
+
+The RPC runner held stdin open until each observation completed, asserted the
+reply, stop reason, stable window, available API readings, and unchanged API
+meter, and stopped on any failed assertion. Medium completed in 2.50 seconds;
+the other five checks took 11.65 seconds together. Only model ids and comparison
+booleans left the observer; no credential or raw meter response was printed or
+exported. Temporary observers and summaries were removed after recording.
+
+These are successful shaped requests, not a repeated metadata-ablation control
+or a guarantee of future vendor routing. No built-in `mistral` request, paid API
+control, credential mutation, OIDC refresh race, or interactive-keyring check ran.
+The free id also coincided with a seat-meter increase. Zero catalogue prices
+therefore must not be read as proof that the seat meter stays unchanged; these
+short account-level observations do not isolate delayed or concurrent usage.
+Live acceptance does not verify advertised context/output ceilings, every
+reasoning level, tool round trips, or authoritative catalogue membership.
 
 ## Verification snapshot
 

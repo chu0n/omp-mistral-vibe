@@ -22,7 +22,7 @@ unit test compares their catalogues.
 
 | Requirement | Detail |
 |---|---|
-| OMP | Tested release: `19.4.4`; `19.4.1` and `19.4.2` share the extension surface. The discovery, `model_length`, login-row and status checks were repeated on `19.4.8` without a live turn |
+| OMP | Current checkout tested on `19.4.8`: joined offline host/TUI controls, browser login, and six live model turns with meter comparisons. Older `19.4.4`, `19.4.1`, and `19.4.2` observations remain historical; see [evidence.md](evidence.md). |
 | Bun | Runs the extension suite and the capture proxy; OMP loads the extension itself |
 | Node.js | `20.10` or newer for `proxy/`; the entry point refuses an older runtime |
 | Dependencies | None in either package; no build step |

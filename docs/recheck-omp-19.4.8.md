@@ -1,8 +1,8 @@
 # Recheck: OMP 19.4.8 changelog triage
 
-**Status: reopened on 2026-12-08, with joined offline fixes verified. Earlier
-controls do not settle authoritative catalogue adoption, real account/refresh
-races, live billing, or interactive keyring races.**
+**Status: reopened on 2026-12-08, with joined offline fixes and live catalogue/
+billing checks verified. Authoritative catalogue adoption, real account/refresh
+races, invalid-level rejection, and interactive keyring races remain open.**
 
 The original pass read the upstream changelogs for OMP `19.4.6`, `19.4.7` and
 `19.4.8`, grepped the installed binaries, and floated the idea that the static
@@ -267,6 +267,12 @@ in-flight account switching remains open. F6's semantic-CAS correction and
 single-attempt rotating POST do not reproduce a multi-process rotation race.
 F7 still needs an interactive keyring/platform control. F8 remains skipped.
 No live owner gate was silently replaced by a stub result.
+
+Later owner-approved live checks on all six catalogue ids returned `live-ok`.
+For each observed window, the USD 150 seat meter increased and the exhausted
+USD 15 API meter stayed unchanged. This renews the shaped-request billing
+measurement, not F2's invalid-level rejection or F3's authoritative discovery.
+See [the live evidence](evidence.md#paid-catalogue-and-billing-recheck-2026-12-08).
 
 ## Profiles
 

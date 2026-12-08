@@ -2,9 +2,9 @@
 
 The plugin registers Mistral Vibe as an ordinary Oh My Pi (OMP) provider. This
 page records the host surface it depends on, what that surface accepts, and how to
-re-check it on a new host release. The reference build is OMP 19.4.4; the same
-extension surface was exercised on 19.4.1 and 19.4.2, and the recheck checks
-below were repeated on 19.4.8 without a live turn.
+re-check it on a new host release. The current checkout was tested on OMP
+19.4.8, including live catalogue turns and billing comparisons. Earlier
+19.4.4, 19.4.1, and 19.4.2 observations remain historical.
 
 OMP's runtime behaviour is the contract. The published type definitions are not:
 they describe surfaces the binary never shipped, and a key can be typed,
@@ -293,7 +293,8 @@ exhaustion, so these counters must not become normalized enforcement limits.
 The native monthly footer whitelists `alibaba-token-plan`, `cursor`, and
 `opencode-go`, not `mistral-vibe`. A thin custom footer therefore reads the
 selected credential's native reports; no independent network poller remains.
-This adapter's offline worker checks are not installed-host or visual proof.
+Joined installed-host usage and synthetic-meter TUI controls passed; see
+[evidence.md](evidence.md#joined-offline-acceptance-2026-12-08).
 
 Existing `compaction.modelThresholds` supports exact fixed rules without new
 plugin settings. See [models.md](models.md#context-window-versus-compaction-threshold)
@@ -323,8 +324,8 @@ Payload notes that shaped the implementation:
   Effort comes from the API-mapped request payload, never a session picker.
   Native explicit cache keys and `cacheRetention: "none"` survive untouched.
 - Transcript-derived turn fields preserve tool-round-trip identity. The shared
-  provider seam also exists for native utility calls; actual installed title,
-  eval, compaction, import/disposal, and UI coverage remain coordinator checks.
+  provider seam also exists for native utility calls; joined checks exercised
+  ordinary dispatch and three direct utility calls, not every full workflow.
 - Matching invalidation and shutdown advance a revision guard so old reads
   cannot repaint the row. `credential_disabled` is not a logout event:
   idle logout has no guaranteed immediate notification; the next read clears it.
@@ -383,7 +384,7 @@ sends the text to the model instead:
 |---|---|---|---|
 | OMP | 19.4.4 | Tested reference | Workspace, login dialog, thinking parts, and the status surface were rechecked here |
 | OMP | 19.4.5 | Supported | Same extension surface as 19.4.4 (published 2026-12-05); the one addition, `UsageApi.setRefreshInterval`, is not exposed to extensions |
-| OMP | 19.4.8 | Tested, no live turn | Discovery hook, `model_length` stop, the two login rows, the status row and an invalid `models.yml` entry were rechecked; a live sign-in and turn were not repeated |
+| OMP | 19.4.8 | Tested current checkout | Joined host/TUI controls, browser login, and all six live catalogue turns; paid turns increased the observed seat meter while the exhausted API meter stayed unchanged |
 | OMP | 19.4.1 to 19.4.2 | Supported | Same extension surface; 19.4.2 changed internals this provider does not import |
 | OMP | 18.14.0 or newer | Minimum claimed for typed thinking parts | The compat key exists from this release; the repository has not run it |
 | OMP | Older than 18.14.0 | Unsupported | Typed thinking parts cannot be parsed, so reasoning text is lost |
