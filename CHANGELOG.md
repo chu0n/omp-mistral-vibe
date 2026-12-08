@@ -21,6 +21,8 @@ counts and acceptance matrices are not repeated here.
 - Proxy refresh no longer replays a rotating grant, workspace pins fail closed,
   roster lookup stays request-local, seat allowance is checked before storage,
   and control-plane JSON is bounded. — [`5ef815f`](https://github.com/chu0n/omp-mistral-vibe/commit/5ef815f419b707b4f06db93b3dd16afb050b01fb)
+- The proxy suite lists its seven test files explicitly, so Node 22 runs it on
+  Linux and Windows. — [`7a2bd8f`](https://github.com/chu0n/omp-mistral-vibe/commit/7a2bd8fb2a0b61d0822c12b0161f1ac0072ac73a)
 
 ## [0.2.3] - 2026-12-08
 
