@@ -53,13 +53,13 @@ result describes one account on one day.
 | C2 | The extension resolves tenant and quota before the rotating POST and sends it once | [R2](#r2-credentials-and-ordering) | Verified in code |
 | C3 | The host blocks a provider for five minutes after a refresh throw | [R2](#r2-credentials-and-ordering) | Verified in code |
 | C4 | Credentials are keyed by the exact provider id | [R2](#r2-credentials-and-ordering) | Measured |
-| M1 | Prices, caps, and ladders are reviewed policy; membership is the reviewed table by default, live roster only with `MISTRAL_VIBE_LIVE_MODELS=1` | [R2](#r2-credentials-and-ordering), [R17](#r17-native-projection-proof-2026-12-09) | Measured, Documented |
+| M1 | Prices, caps, and ladders are reviewed policy; membership is the live roster by default, with `MISTRAL_VIBE_LIVE_MODELS=0` for the reviewed table | [R2](#r2-credentials-and-ordering), [R17](#r17-native-projection-proof-2026-12-09) | Measured, Documented |
 | M2 | OMP drops per-row `pricingStatus`; the OAuth-gated modifier restores free/unknown; a legacy API-key row stays unknown until re-login | [R4](#r4-wire-and-host-surface), [R17](#r17-native-projection-proof-2026-12-09) | Verified in code and host projection |
 | M3 | An unreviewed live id gets `maxTokens:null` and a null context when the vendor omits one; no wire cap is sent | [R3](#r3-models-prices-and-reasoning), [R17](#r17-native-projection-proof-2026-12-09) | Verified in code |
 | W1 | `store`, `thinking`, and replayed `reasoning_content` fail with `422` | [R4](#r4-wire-and-host-surface) | Measured |
 | W2 | The wire carries no implicit `max_tokens`, no `prompt_cache_key`, no `stream_options`; affinity is the host session id | [R11](#r11-vibe-321-wire-parity) | Measured |
-| H1 | Reviewed membership is the default; live membership is opt-in and authoritative when enabled, with no host patch | [R5](#r5-omp-1948-recheck), [R6](#r6-stock-host-catalogue-acceptance), [R17](#r17-native-projection-proof-2026-12-09) | Measured |
-| H2 | In live mode, host discovery cache is provider-keyed for about two hours and no cancellation signal reaches the fetch hook; the reviewed default avoids both | [R5](#r5-omp-1948-recheck), [R10](#r10-omp-1949-compatibility-recheck), [R17](#r17-native-projection-proof-2026-12-09) | Verified in code |
+| H1 | Live membership is the default and authoritative; the reviewed table is the `MISTRAL_VIBE_LIVE_MODELS=0` opt-out, with no host patch | [R5](#r5-omp-1948-recheck), [R6](#r6-stock-host-catalogue-acceptance), [R17](#r17-native-projection-proof-2026-12-09) | Measured |
+| H2 | Host discovery cache is provider-keyed for about two hours and no cancellation signal reaches the fetch hook; `modifyModels` replaces cached rows with the current credential's scoped roster, and `MISTRAL_VIBE_LIVE_MODELS=0` avoids discovery | [R5](#r5-omp-1948-recheck), [R10](#r10-omp-1949-compatibility-recheck), [R17](#r17-native-projection-proof-2026-12-09) | Verified in code and projection test |
 | H3 | Guarded host streaming fixes the 19.4.9 stall/cancel gap | [R10](#r10-omp-1949-compatibility-recheck) | Measured |
 | P1 | The proxy serves four dialects and preserves terminal semantics | [R14](#r14-standalone-proxy) | Measured, Verified in code |
 | P2 | The proxy's rotating refresh is now single-attempt and reports an unresolved grant | [R14](#r14-standalone-proxy) | Verified in code — unreleased working tree |
@@ -198,7 +198,7 @@ pass made no new live test, used no credential, and made no inference request.
 |---|---|---|
 | F1 `finish_reason: "model_length"` | `19.4.8` reported `stopReason: "length"`; the same stub on `19.4.5` reported `error` with `Provider finish_reason: model_length` | Reproduced; historical negative control retained |
 | F2 Large 4 ladder | Vendor page names `low`, `medium`, `high` and states `none`, `minimal`, `xhigh`, `max` are not aliases. Seven capture-proxy turns: accepted levels passed through; `off`/`minimal` mapped to `low`; `xhigh`/`max` to `high`; no request carried `max_tokens` | Vendor-documented, not a reproduced backend rejection |
-| F3 `fetchDynamicModels` | Hook fires on `19.4.4` and `19.4.8`, receives the resolved key (or `undefined` without a credential), caches a success, tolerates a dead port. Stock static+dynamic is a union | Historical; the current default registers reviewed rows and live discovery is opt-in. The hook still receives no abort signal |
+| F3 `fetchDynamicModels` | Hook fires on `19.4.4` and `19.4.8`, receives the resolved key (or `undefined` without a credential), caches a success, tolerates a dead port. Stock static+dynamic is a union | Historical; the current default is live with a bootstrap row, and `MISTRAL_VIBE_LIVE_MODELS=0` uses reviewed rows. The hook still receives no abort signal |
 | F4 invalid `models.yml` entry | One `contextWindow: 0` row skipped with a warning; the valid model, URL, key, and headers survived a stub turn | Recorded runtime control |
 | F5 status after a model switch | A model-only switch did not clear the row | Settled for the plugin on `19.4.9`: a read landing after the selected row changes is revalidated and dropped. A host account-switch event still does not exist |
 | F6 failed refresh versus a peer rotation | Broker race not reproduced. Local `19.4.8` CAS compares parsed JSON with `Bun.deepEquals` after string equality, so whitespace and key order are not a mismatch | Source claim corrected. The broker disable-if-matches fix is separate from generic single-use rotation loss, which stays open |
@@ -509,8 +509,8 @@ recorded above.
 | OAuth-gated modifier restores per-row pricing | Reviewed free row `pricingStatus: free`; paid rows `fixed`; no sentinel visible | `omp --profile modifier-test models mistral-vibe --json` |
 | Unreviewed null limits | Modifier returns null planning caps/context; unit projection with a synthetic unreviewed row | `bun test` |
 | Existing API-key credential | The default provider rule labels the static free row; in live mode the OAuth-gated modifier is skipped until re-login | Host source and the stored credential type; `omp --profile omp-dev models` before/after the rule |
-| Live opt-in with bootstrap | `MISTRAL_VIBE_LIVE_MODELS=1` plus loopback failure returned the six reviewed rows; free row `free`; sentinel absent | Isolated profile; `MISTRAL_VIBE_BASE=http://127.0.0.1:1/v1` |
-| Offline suite after the projection | 324 Bun pass, 842 assertions; 173 proxy pass | `bun test`; `npm run test:proxy` |
+| Live bootstrap fallback | Live mode plus loopback failure returned the six reviewed rows; free row `free`; sentinel absent | Isolated profile; `MISTRAL_VIBE_BASE=http://127.0.0.1:1/v1` |
+| Offline suite after the projection | 325 Bun pass, 844 assertions; 173 proxy pass | `bun test`; `npm run test:proxy` |
 | Live paid seat turn | `native-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/deepseek-v4-1-flash-1017 --no-session` |
 | Live free seat turn | `free-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/zai-glm-5-3-flash-vibe-free --no-session` |
 | Live paid turn after the static free rule | `final-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/deepseek-v4-1-flash-1017 --no-session` |
@@ -518,9 +518,9 @@ recorded above.
 
 The isolated test profile imported a synthetic OAuth credential through the
 supported `omp auth import` path; no real token, network call, or inference was
-used. The profile was disposable and removed after the read. The default static
-path avoids the provider-keyed host cache and host cancellation; live membership
-remains opt-in and still has both limits.
+used. The profile was disposable and removed after the read. Live membership is
+the default; its projection replaces provider-keyed cached rows, while the
+`MISTRAL_VIBE_LIVE_MODELS=0` static path avoids discovery and host cancellation.
 
 ## R18 Open questions
 

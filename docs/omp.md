@@ -51,8 +51,8 @@ pi.registerProvider("mistral-vibe", {
   api: "openai-completions",
   baseUrl: "https://api.mistral.ai/v1",
   headers: () => ({ /* resolved per request */ }),
-  models: /* reviewed rows; default */,
-  fetchDynamicModels: /* only when MISTRAL_VIBE_LIVE_MODELS=1 */,
+  models: /* bootstrap row in live default; reviewed rows with LIVE_MODELS=0 */,
+  fetchDynamicModels: /* default; omitted with MISTRAL_VIBE_LIVE_MODELS=0 */,
   oauth: { name, login, refreshToken, getApiKey, modifyModels },
   stream: providerStream,
   usage: usageProvider,
@@ -65,8 +65,8 @@ pi.registerProvider("mistral-vibe", {
 | `api` | Adapter id, `openai-completions`; the adapter that honours the compat keys |
 | `baseUrl` | Endpoint base, read once at registration from `MISTRAL_VIBE_BASE` |
 | `headers` | A plain object or a function; a function is awaited on every request |
-| `models` | Reviewed plan rows by default; a live opt-in registers a bootstrap row and discovery replaces membership |
-| `fetchDynamicModels` | Registered only with `MISTRAL_VIBE_LIVE_MODELS=1`. Receives the resolved key; stock hosts pass no abort signal |
+| `models` | Live default registers a bootstrap row and discovery replaces membership; `MISTRAL_VIBE_LIVE_MODELS=0` uses reviewed rows |
+| `fetchDynamicModels` | Registered by default. Receives the resolved key; stock hosts pass no abort signal |
 | `oauth.login` / `refreshToken` / `getApiKey` | The login handler, the refresh before expiry, and the request bearer from a stored credential |
 | `oauth.modifyModels` | Restores per-row `pricingStatus`, and null unreviewed caps/context, after the host rebuilds its allowlisted rows. Browser/pasted keys are stored as OAuth-shaped credentials with `mode: "api_key"` so this supported hook runs |
 | `stream` | Provider-scoped wrapper around prepared model/API-mapped options; delegates once to the public adapter |
@@ -113,13 +113,14 @@ only for a static `models` list, so a dynamic-only provider cannot use it.
 
 ## Catalogue limits on stock OMP
 
-The default uses reviewed plan rows. No discovery request, host cache, or
-cancellation signal is involved. `oauth.modifyModels` restores the per-row price
-state and null unreviewed limits after the host allowlist rebuild.
+The default uses live membership. `oauth.modifyModels` replaces the host's
+provider-keyed cached rows with the current credential's scoped roster and
+restores per-row pricing and null unreviewed limits after the host allowlist
+rebuild. It registers a bootstrap row so the modifier is installed, then discovery
+replaces the row set. `MISTRAL_VIBE_LIVE_MODELS=0` selects the deterministic
+reviewed table, which avoids discovery, host cache, and the cancellation signal.
 
-Live membership remains an explicit opt-in, `MISTRAL_VIBE_LIVE_MODELS=1`. It
-registers a bootstrap row so the modifier is installed, then discovery replaces
-the row set. Consequences:
+Live membership consequences:
 
 | Case | Behavior |
 |---|---|
@@ -145,10 +146,12 @@ Remaining limits:
   credential; the default static `pricing-status: free` rule labels the free row
   without that hook. In live mode an older API-key row would need an OAuth-shaped
   re-login for the modifier; the default path does not.
-- **Live opt-in cache/cancellation.** The host's discovery cache is provider-keyed
-  for roughly two hours, and it passes no abort signal to `fetchDynamicModels`.
-  The default reviewed path avoids both. `session_start` still forces an online
-  refresh in live mode; the plugin's own roster cache is identity-scoped.
+- **Live cache/cancellation.** The host's discovery cache is provider-keyed for
+  roughly two hours and can suppress a network refresh, and it passes no abort
+  signal to `fetchDynamicModels`. The live projection replaces cached rows with
+  the current credential's scoped roster, so another account's ids are not shown;
+  a stale scoped roster is the remaining freshness risk. `MISTRAL_VIBE_LIVE_MODELS=0`
+  avoids both host dependencies.
 - **Vendor policy.** Seat attribution remains measured behavior, not a guarantee.
 
 The plugin-side safeguards remain: identity is captured before the first await;

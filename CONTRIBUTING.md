@@ -117,12 +117,13 @@ suite; record what you ran and observed in the change description.
 
 ## Model, price, and ladder changes
 
-Membership is the reviewed plan table by default; `MISTRAL_VIBE_LIVE_MODELS=1`
-registers a bootstrap row, `fetchDynamicModels`, and live membership. **Do not
-edit a `CATALOG` in `provider.ts`; that recipe is obsolete.** Reviewed data lives
-in `REVIEWED_CATALOG` in `extensions/lib/catalog.ts`, mirrored in
-`proxy/catalog.mjs`. The provider registers `oauth.modifyModels` to restore
-per-row pricing and null unreviewed limits after OMP's allowlist rebuild.
+Membership is live by default; `MISTRAL_VIBE_LIVE_MODELS=0` switches to the
+reviewed plan table. The provider registers a bootstrap row, `fetchDynamicModels`,
+and `oauth.modifyModels`; the projection replaces the host's provider-keyed cache
+with the current credential's scoped roster and restores per-row pricing and null
+unreviewed limits. **Do not edit a `CATALOG` in `provider.ts`; that recipe is
+obsolete.** Reviewed data lives in `REVIEWED_CATALOG` in
+`extensions/lib/catalog.ts`, mirrored in `proxy/catalog.mjs`.
 
 To add or change a reviewed row:
 
@@ -144,18 +145,18 @@ To add or change a reviewed row:
 5. Update [docs/models.md](docs/models.md) and the dated row in
    [docs/evidence.md](docs/evidence.md).
 6. Run `bun test`, then `npm run test:proxy`, then check what the host displays.
-   Restart OMP after editing the table; reviewed rows are the default and the
-   modifier re-stamps their price state.
+   Restart OMP after editing the table; the default live projection replaces the
+   host cache with the current credential's scoped roster.
 
-With `MISTRAL_VIBE_LIVE_MODELS=1`, an unreviewed id needs no code change to be
-usable: it is included with zero rates, the vendor context when present (else
-null), the vendor ladder, and null planning caps; no wire cap is sent. Adding a
-reviewed row gives it a price, a display name, and an exact output policy. The
-modifier labels the reviewed free row `free`; do not invent a rate card to force
-the label. The default static table uses a provider-wide `pricing-status: free`
-rule, so a legacy API-key credential still renders the free row correctly. In
-live mode, an existing API-key credential must re-login once to become the
-OAuth-shaped credential that the host runs the modifier for.
+An unreviewed live id needs no code change to be usable: it is included with zero
+rates, the vendor context when present (else null), the vendor ladder, and null
+planning caps; no wire cap is sent. Adding a reviewed row gives it a price, a
+display name, and an exact output policy. The modifier labels the reviewed free
+row `free`; do not invent a rate card to force the label. `MISTRAL_VIBE_LIVE_MODELS=0`
+uses a provider-wide `pricing-status: free` rule, so a legacy API-key credential
+still renders the free row correctly. In live mode, an existing API-key credential
+must re-login once to become the OAuth-shaped credential that the host runs the
+modifier for.
 
 Reasoning ladders: read the accepted values from the model card, do not copy a
 neighbour's ladder, and omit `none` unless the vendor accepts it. `thinking.efforts`

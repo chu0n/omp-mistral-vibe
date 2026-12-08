@@ -29,7 +29,14 @@ import {
 import type { ProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
 import { createPlanStream } from "./native.js";
 import { planUsageProvider } from "./usage.js";
-import { REVIEWED_CATALOG, fetchLiveCatalogue, reviewedCatalogue, type PlanModelConfig } from "./catalog.js";
+import {
+  REVIEWED_CATALOG,
+  catalogueFromLive,
+  fetchLiveCatalogue,
+  readScopedRoster,
+  reviewedCatalogue,
+  type PlanModelConfig,
+} from "./catalog.js";
 
 /** Discovery context a newer host may supply; stock 19.4.9 calls the hook with only the key. */
 export interface CatalogueDiscoveryContext {
@@ -51,7 +58,11 @@ const SESSION_ID = randomUUID();
 const LIVE_MODELS_ENV = "MISTRAL_VIBE_LIVE_MODELS";
 
 export function liveModelsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return /^(1|true|yes)$/i.test(env[LIVE_MODELS_ENV]?.trim() ?? "");
+  const value = env[LIVE_MODELS_ENV]?.trim().toLowerCase();
+  // Live membership is the default. Set the env var to 0/false/no/off for the
+  // deterministic reviewed table, for example when another account owns the
+  // provider-keyed host cache or no network refresh is wanted.
+  return value === undefined || value === "" || !/^(0|false|no|off)$/i.test(value);
 }
 
 interface PlanOAuthConfig {
@@ -132,6 +143,43 @@ export function projectPlanModels<T extends ModelRow>(models: T[]): T[] {
     }
   }
   return projected;
+}
+
+/**
+ * Replace the host's provider-keyed cached rows with the current credential's
+ * own scoped roster. The host discovery cache cannot be keyed by credential,
+ * but this projection runs after that cache and can discard rows that belong
+ * to another account. A cold/offline scope falls back to reviewed rows; an
+ * empty successful/rejected roster is persisted and yields no live rows.
+ */
+export function projectLiveModels<T extends ModelRow>(models: T[], credentials: PlanCredentials): T[] {
+  const template = models.find(
+    (model) => model.provider === PLAN_PROVIDER_ID && model.id === BOOTSTRAP_MODEL_ID,
+  ) ?? models.find((model) => model.provider === PLAN_PROVIDER_ID);
+  if (!template) return [];
+  const tenant = typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
+    ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
+    : credentials.tenant;
+  const scoped = readScopedRoster(credentials.access, tenant);
+  const configs = scoped
+    ? catalogueFromLive(scoped.entries, vibeMetadata()).models
+    : reviewedCatalogue(vibeMetadata()).models;
+  const rows = configs.map((config) =>
+    ({
+      ...template,
+      id: config.id,
+      name: config.name,
+      input: config.input,
+      cost: config.cost,
+      contextWindow: config.contextWindow,
+      maxTokens: config.maxTokens,
+      pricingStatus: config.pricingStatus,
+      reasoning: config.reasoning,
+      thinking: config.thinking,
+      compatConfig: config.compat,
+    }) as T,
+  );
+  return projectPlanModels(rows);
 }
 
 
@@ -248,7 +296,8 @@ export function createPlanProvider(nativeStream?: Parameters<typeof createPlanSt
         credentials.mode === "api_key"
           ? credentials
           : identifyCredential(await refreshPlan(credentials, signal)) as PlanCredentials,
-      modifyModels: (models) => projectPlanModels(models),
+      modifyModels: (models, credentials) =>
+        live ? projectLiveModels(models, credentials) : projectPlanModels(models),
       // Record only this selected access token's tenant; never ambient state.
       // Standard org/project ids win over the custom shadow, so a host-updated
       // workspace cannot disagree with the stream's request headers.

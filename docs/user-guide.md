@@ -216,13 +216,14 @@ omp models mistral-vibe
 | `mistral-vibe/zai-glm-5-3-flash-vibe-free` | low, high, max | No field |
 | `mistral-vibe/deepseek-v4-1-flash-1017` | low, high, xhigh, max | `none` |
 
-The table lists the reviewed ids and is the default. With
-`MISTRAL_VIBE_LIVE_MODELS=1`, an id the seat returns outside it is listed with the
-vendor context and ladder, zero rates, null planning caps when the vendor supplies
-none, and no wire cap. The modifier labels the reviewed free row `free`; a legacy
-API-key credential needs one re-login first. A `401` or a successful empty live
-roster leaves no models; a network or parse failure falls back to the last roster
-for the same identity, or to the reviewed rows labelled as fallback.
+Membership is live by default. An id the seat returns outside the reviewed table
+is listed with the vendor context and ladder, zero rates, null planning caps when
+the vendor supplies none, and no wire cap. The projection replaces provider-keyed
+cached rows with the current credential's scoped roster and labels the reviewed
+free row `free`; a legacy API-key credential needs one re-login first. A `401` or
+a successful empty live roster leaves no models; a network or parse failure falls
+back to the last roster for the same identity, or to the reviewed rows labelled as
+fallback. `MISTRAL_VIBE_LIVE_MODELS=0` uses the reviewed table instead.
 [models.md](models.md) owns the rules, and
 [docs/omp.md](omp.md#catalogue-limits-on-stock-omp) owns the display limits.
 
@@ -336,7 +337,7 @@ matching those prefixes.
 | `No API key found for mistral-vibe` | Wait for the five-minute block, or sign in again if it persists | [diagnostics.md](diagnostics.md#refresh-failures-and-credential-blocks) |
 | `doctor` reports `unreachable` | Check the network, a local proxy, and the deadline | [diagnostics.md](diagnostics.md#reading-the-doctor-output) |
 | Thinking text is missing | Check the chosen level and OMP's typed-thinking support | [models.md](models.md#thinking-content-parts) |
-| The free model shows unknown in live mode | A legacy API-key credential skips the modifier; the default static rule labels it free | [models.md](models.md#what-the-host-shows) |
+| The free model shows unknown | A legacy API-key credential skips the live modifier | [models.md](models.md#what-the-host-shows) |
 | A model vanished from the picker | Live mode is on and the seat omitted it from a successful roster | [models.md](models.md) |
 | A new live id shows unknown pricing | No reviewed row exists yet; live mode only | [omp.md](omp.md#catalogue-limits-on-stock-omp) |
 | A turn stalls or is slow | Compare the gap profile and the stream watchdog | [diagnostics.md](diagnostics.md#stream-stalls-and-latency) |

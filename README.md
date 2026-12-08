@@ -65,12 +65,12 @@ OMP hiding an unauthenticated OAuth provider, not an install failure.
 
 - Registers the Vibe seat as one native provider with one login entry and three
   methods behind a typed risk gate.
-- Registers the reviewed Vibe plan rows by default, with exact prices, context,
-  and reasoning policy. The supported `oauth.modifyModels` projection restores
-  per-row price state after OMP projects the row, so the free tier reads `free`.
-  Set `MISTRAL_VIBE_LIVE_MODELS=1` to opt into live `/model-catalog` membership;
-  that path trades the provider-keyed host cache and missing host cancellation
-  for automatic new/retired ids.
+- Uses the seat's live `/model-catalog` membership by default, enriched with
+  exact reviewed prices, context, and reasoning policy. The supported
+  `oauth.modifyModels` projection replaces the host's provider-keyed cached rows
+  with the current credential's scoped roster and restores per-row price state.
+  Set `MISTRAL_VIBE_LIVE_MODELS=0` for the deterministic reviewed table when you
+  do not want discovery.
 - Paints the seat meter from OMP's native usage cache and shapes every request to
   match Vibe CLI 3.2.1, including typed thinking parts and reasoning clamping.
 - Ships an optional standalone proxy for clients that cannot load an extension.
@@ -96,15 +96,15 @@ evidence, not the idea.
 
 | Requirement | Detail |
 |---|---|
-| OMP | `19.4.9` is the tested host. The default reviewed path has no discovery cache or host cancellation dependency; live membership remains an opt-in with those stock limits. See [docs/omp.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/omp.md#catalogue-limits-on-stock-omp) |
+| OMP | `19.4.9` is the tested host. Live membership is the default; the projection repairs the host's provider-keyed cache. Static reviewed membership is available with `MISTRAL_VIBE_LIVE_MODELS=0`. See [docs/omp.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/omp.md#catalogue-limits-on-stock-omp) |
 | A Mistral account with a Vibe plan, or a Vibe API key | A key comes from Code › Vibe CLI and must expose a Vibe budget |
 | Bun | Runs the test suite and the capture proxy; OMP loads the TypeScript extension itself |
 | Node.js `20.10` or newer | Only for the optional standalone proxy |
 | Network | `https://api.mistral.ai`, the console origin, and `https://auth.mistral.ai` for the device-grant fallback |
 
-Scope is one account holder using their own Vibe plan. Membership is the reviewed
-plan table by default, with live discovery available as `MISTRAL_VIBE_LIVE_MODELS=1`;
-prices and policy are in
+Scope is one account holder using their own Vibe plan. Membership is the live
+seat roster by default, with reviewed enrichment and `MISTRAL_VIBE_LIVE_MODELS=0`
+as the static opt-out; prices and policy are in
 [docs/models.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/models.md).
 Embeddings, OCR, audio, files, and batches are not implemented. The provider does
 not bypass billing, share credentials, or replace OMP's session, plugin, or skill

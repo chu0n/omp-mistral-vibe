@@ -307,8 +307,8 @@ Through the standalone proxy the same failure arrives as a `400` with code
 | One malformed catalogue row is missing while the rest appear | Vibe's parser skips one bad entry rather than failing the catalogue | Vendor or proxy fault; the valid rows remain live |
 | A whole catalogue falls back to the reviewed rows | The top level was not a catalogue object, the request failed, or the stored roster is older than 30 days | Read the status detail; the fallback is the safe state |
 | One invalid stored row shrinks the cached roster | Stored rows are revalidated and skipped individually | Expected; a live success rewrites the roster. Do not hand-edit the cache |
-| A live id is missing from a plain `omp models` but present after a restart | Only with live mode: the stock host discovery cache is provider-keyed and lives for about two hours | Keep the reviewed default; `session_start` forces an online refresh in live mode |
-| The reviewed free row shows unknown pricing in live mode | The credential is a legacy API-key row; OMP skips `modifyModels` for it | Return to the reviewed default or sign in once more; the default rule labels it free |
+| A live id is missing from a plain `omp models` but present after a restart | The host cache can suppress a network refresh, and the scoped roster may be older than the seat | `session_start` forces an online refresh; another account's rows are discarded by the projection; set `MISTRAL_VIBE_LIVE_MODELS=0` for the reviewed table |
+| The reviewed free row shows unknown pricing in live mode | The credential is a legacy API-key row; OMP skips `modifyModels` for it | Sign in once more; `MISTRAL_VIBE_LIVE_MODELS=0` labels it free without that hook |
 | A proxy client receives `model_not_found` | The requested id is not in the active roster and matches no public alias | Read `/v1/models`; the error lists the available ids |
 
 OMP also hides OAuth providers until a credential exists. `No models matching

@@ -1,22 +1,24 @@
 # Models, prices, and reasoning
 
-The extension **defaults to the reviewed plan table** below as membership. Vibe
-`3.2.1` can answer `/model-catalog?surface=vibe-code` with the ids the signed-in
-credential may run; `MISTRAL_VIBE_LIVE_MODELS=1` opts into that live membership.
-The reviewed rows carry what that schema does not — prices, output policy, display
-names, and ladders. Live mode keeps reviewed enrichment and the identity-scoped
-fallback, but inherits the host's provider-keyed discovery cache and its missing
-cancellation signal. The default path has neither of those host dependencies.
+The extension **defaults to the seat's live roster** as membership. Vibe `3.2.1`
+answers `/model-catalog?surface=vibe-code` with the ids the signed-in credential
+may run; `MISTRAL_VIBE_LIVE_MODELS=0` switches to the deterministic reviewed table
+below. The reviewed rows carry what that schema does not — prices, output policy,
+display names, and ladders. Live mode keeps reviewed enrichment and the
+identity-scoped fallback. The host's provider-keyed cache can still suppress a
+network refresh, but the live projection replaces its rows with the current
+credential's scoped roster, so another account's cached ids are not shown. The host
+still passes no cancellation signal; the static opt-out avoids both dependencies.
 
-The default static table also declares a provider-wide `pricing-status: free`
-rule. It has exactly one zero-rate row, so the reviewed free row renders `free`
-even for a legacy API-key credential. In live mode the provider registers a
-bootstrap row to enable OMP's supported `oauth.modifyModels` projection, then
-removes it; the projection restores per-row pricing and null limits after the
-host allowlist rebuild. Browser and pasted keys are stored in OAuth shape with
-`mode: "api_key"` so that live modifier applies.
+The static opt-out also declares a provider-wide `pricing-status: free` rule. It
+has exactly one zero-rate row, so the reviewed free row renders `free` even for a
+legacy API-key credential. By default, the provider registers a bootstrap row to
+enable OMP's supported `oauth.modifyModels` projection, then removes it; the
+projection restores per-row pricing and null limits after the host allowlist
+rebuild. Browser and pasted keys are stored in OAuth shape with `mode: "api_key"`
+so that live modifier applies.
 
-When live mode is enabled:
+Default live membership:
 
 | Attempt outcome | Active membership |
 |---|---|
@@ -67,10 +69,10 @@ Three properties are deliberate:
 - The wire-levels column lists what the model accepts on the wire. It is not the
   same as the levels the picker shows; see [Reasoning ladders](#reasoning-ladders).
 
-The table is the default membership and policy data. In live mode a reviewed id
-the catalogue omits is not registered; a live id the table omits is registered
-with zero rates, the vendor context and ladder, and null planning limits that are
-never sent as a wire cap.
+The table is the static membership (`MISTRAL_VIBE_LIVE_MODELS=0`) and the policy
+data. In live mode a reviewed id the catalogue omits is not registered; a live id
+the table omits is registered with zero rates, the vendor context and ladder, and
+null planning limits that are never sent as a wire cap.
 
 Roster validity follows Vibe's ADR 0014 parser. One malformed entry — bad id,
 label, or capability types, or a non-numeric advertised context — is skipped while
@@ -368,6 +370,6 @@ Prices and caps are a dated snapshot, not a live feed. Still uncertain:
 - A local budget for an id without a published cap is not a measured ceiling.
 - `compat.mistralReasoningContentParts` could change without a release note; a
   missing flag shows up as absent thinking text, not as an error.
-- Default membership follows the reviewed table, so a new plan model needs a
-  plugin release; with `MISTRAL_VIBE_LIVE_MODELS=1`, membership follows the seat
-  and an unreviewed id shows unknown pricing until reviewed.
+- Default membership follows the seat, so an unreviewed id shows unknown pricing
+  until reviewed. `MISTRAL_VIBE_LIVE_MODELS=0` uses the reviewed table and needs a
+  plugin release for a new plan model.

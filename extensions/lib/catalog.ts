@@ -12,7 +12,7 @@
  * unknown rather than free.
  */
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { boundedSignal } from "./http.js";
 import {
@@ -20,6 +20,7 @@ import {
   planBaseUrl,
   planHeaders,
   scopedCacheFile,
+  type PlanTenant,
 } from "./plan.js";
 
 export interface ReviewedModel {
@@ -480,13 +481,22 @@ function retireRoster(path: string, order: number): void {
   const written = rosterWrites.get(path) ?? 0;
   // A newer attempt's success is fresher evidence than this rejection.
   if (order < written) return;
-  // The rejection outranks every roster an earlier attempt could still publish.
+  // Persist the empty roster so a later failure or a host-cache hit cannot
+  // resurrect the rejected account's ids.
   rosterWrites.set(path, Math.max(written, order));
-  try {
-    rmSync(path, { force: true });
-  } catch {
-    // A failed unlink cannot block the authoritative empty roster.
-  }
+  writeRoster(path, []);
+}
+
+/**
+ * The live roster for one credential and tenant, if a successful or empty
+ * fetch has already written it. The host projection uses this to replace its
+ * provider-keyed cache with the current credential's own rows.
+ */
+export function readScopedRoster(
+  apiKey: string,
+  tenant: PlanTenant | undefined = cachedTenantForAccess(apiKey),
+): { at: number; entries: LiveCatalogueEntry[] } | undefined {
+  return readRoster(scopedCacheFile(process.env.MISTRAL_VIBE_CATALOG, "mistral-vibe-catalog", apiKey, tenant));
 }
 
 let lastStatus: CatalogueStatus = { outcome: "unavailable", at: 0, ids: [] };

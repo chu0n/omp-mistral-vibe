@@ -10,14 +10,16 @@ counts and acceptance matrices are not repeated here.
 
 ### Changed
 
-- The default membership is the reviewed Vibe plan table; live discovery is an
-  explicit `MISTRAL_VIBE_LIVE_MODELS=1` opt-in. This removes the provider-keyed
-  host cache and missing host cancellation from the default path. — [`f79efb4`](https://github.com/chu0n/omp-mistral-vibe/commit/f79efb482fc69d4f34f117b342ce92c8c14c70d6)
+- The default membership is the live Vibe roster; `MISTRAL_VIBE_LIVE_MODELS=0`
+  selects the reviewed table. The live projection replaces the host's
+  provider-keyed cached rows with the current credential's scoped roster. — [`f79efb4`](https://github.com/chu0n/omp-mistral-vibe/commit/f79efb482fc69d4f34f117b342ce92c8c14c70d6)
 - Browser and pasted Vibe keys are stored as OAuth-shaped credentials with an
   API-key marker, so OMP's supported `oauth.modifyModels` hook can run in live
-  mode. The default static rule labels the free row without that hook.
+  mode. The `MISTRAL_VIBE_LIVE_MODELS=0` static path uses a provider-wide rule to
+  label the free row without that hook.
 - The modifier restores `pricingStatus` and null unreviewed planning limits after
-  the host allowlist rebuild; no host patch is used.
+  the host allowlist rebuild, and replaces provider-keyed cached rows with the
+  current credential's scoped roster; no host patch is used.
 - Consolidated the reader-facing documentation to one page per task and one
   evidence ledger. — [`5cf2fca`](https://github.com/chu0n/omp-mistral-vibe/commit/5cf2fca8ac11e921df9e70c3a0f3c81819d10dc4)
 

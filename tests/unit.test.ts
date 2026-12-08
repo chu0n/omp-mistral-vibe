@@ -1165,6 +1165,7 @@ test("the wordmark is present and is used as the command banner", () => {
 });
 
 test("the command reports the cached seat meters", async () => {
+  process.env.MISTRAL_VIBE_LIVE_MODELS = "0";
   writeFileSync(process.env.MISTRAL_VIBE_QUOTA!, JSON.stringify({
     usedPercent: 9.05,
     budget: 150,
@@ -1234,6 +1235,7 @@ test("the command reports the cached seat meters", async () => {
     sessionManager: { getSessionId: () => "session-xyz" },
   });
   expect(failed).toContain("Billing HTTP 401 | Models HTTP 401");
+  delete process.env.MISTRAL_VIBE_LIVE_MODELS;
 });
 
 test("provider headers never load an unbound tenant", () => {
@@ -1821,7 +1823,9 @@ test("strict privacy drops the machine fingerprint only", () => {
 
 test("pricing is the real list price, and only the free tier is zero", () => {
   expect(REVIEWED_MODEL_COUNT).toBe(6);
+  process.env.MISTRAL_VIBE_LIVE_MODELS = "0";
   const provider = createPlanProvider();
+  delete process.env.MISTRAL_VIBE_LIVE_MODELS;
   const models = reviewedCatalogue().models;
   const byId = new Map(models.map((model) => [model.id, model]));
   expect(provider.oauth.name).toBe("Mistral Vibe");
@@ -2153,17 +2157,55 @@ test("the provider hook forwards the host abort signal", async () => {
   }
 });
 
-test("live discovery is an explicit opt-in", () => {
-  const staticProvider = createPlanProvider();
-  expect(staticProvider.rules).toEqual({ "pricing-status": "free" });
-  process.env.MISTRAL_VIBE_LIVE_MODELS = "1";
+test("live discovery is the default and static is explicit opt-out", () => {
   const live = createPlanProvider();
-  delete process.env.MISTRAL_VIBE_LIVE_MODELS;
-  expect(liveModelsEnabled({ MISTRAL_VIBE_LIVE_MODELS: "1" } as NodeJS.ProcessEnv)).toBe(true);
-  expect(liveModelsEnabled({} as NodeJS.ProcessEnv)).toBe(false);
   expect(live.models.map((model) => model.id)).toEqual([BOOTSTRAP_MODEL_ID]);
   expect(live.rules).toBeUndefined();
   expect(typeof live.fetchDynamicModels).toBe("function");
+  expect(liveModelsEnabled({} as NodeJS.ProcessEnv)).toBe(true);
+  expect(liveModelsEnabled({ MISTRAL_VIBE_LIVE_MODELS: "0" } as NodeJS.ProcessEnv)).toBe(false);
+
+  process.env.MISTRAL_VIBE_LIVE_MODELS = "0";
+  const staticProvider = createPlanProvider();
+  delete process.env.MISTRAL_VIBE_LIVE_MODELS;
+  expect(staticProvider.rules).toEqual({ "pricing-status": "free" });
+  expect(staticProvider.fetchDynamicModels).toBeUndefined();
+});
+
+test("live projection replaces a provider-keyed host cache with the current credential's roster", async () => {
+  await fetchLiveCatalogue(
+    "scoped-key-b",
+    {},
+    catalogueResponse({ models: [liveEntry({ id: "only-b", label: "B" })] }),
+  );
+  process.env.MISTRAL_VIBE_LIVE_MODELS = "1";
+  const provider = createPlanProvider();
+  delete process.env.MISTRAL_VIBE_LIVE_MODELS;
+  const hostRows = [
+    {
+      provider: PLAN_PROVIDER_ID,
+      id: BOOTSTRAP_MODEL_ID,
+      name: "bootstrap",
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      reasoning: false,
+    },
+    {
+      provider: PLAN_PROVIDER_ID,
+      id: "only-a",
+      name: "A",
+      input: ["text"],
+      cost: { input: 0.1, output: 0.2, cacheRead: 0, cacheWrite: 0 },
+      reasoning: false,
+    },
+  ];
+  const projected = provider.oauth.modifyModels!(hostRows, {
+    access: "scoped-key-b",
+    refresh: "",
+    expires: Number.MAX_SAFE_INTEGER,
+    mode: "api_key",
+  });
+  expect(projected.map((row) => row.id)).toEqual(["only-b"]);
 });
 
 test("the modifier restamps zero-rate pricing and drops the bootstrap sentinel", () => {
@@ -2271,8 +2313,8 @@ test("a rejection retires rosters an older attempt could still publish", async (
   expect(catalogueStatus().outcome).toBe("auth-rejected");
 
   const fallback = await fetchLiveCatalogue("key-order-reject", {}, catalogueResponse({ error: "down" }, 500));
-  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+  expect(fallback).toEqual([]);
+  expect(catalogueStatus().outcome).toBe("fallback-live");
 });
 
 test("a stale rejection keeps a newer success and its roster", async () => {
@@ -2400,8 +2442,8 @@ test("a rejected credential retires its stored roster", async () => {
 
   // A later failure must not resurrect the rejected credential's roster.
   const fallback = await fetchLiveCatalogue("key-revoked", {}, catalogueResponse({ error: "down" }, 500));
-  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+  expect(fallback).toEqual([]);
+  expect(catalogueStatus().outcome).toBe("fallback-live");
 });
 
 test("catalogue requests carry only the selected credential's tenant", async () => {
