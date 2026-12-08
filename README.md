@@ -121,6 +121,7 @@ systems. It is not an Agent Client Protocol server.
 | Prices, context, output policy, reasoning ladders | [docs/models.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/models.md) |
 | OMP version support, host seams, upgrade gates | [docs/omp.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/omp.md) |
 | How a claim was established, or what is open | [docs/evidence.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/evidence.md) |
+| What changed between releases | [CHANGELOG.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/CHANGELOG.md) |
 | Use the seat from a non-OMP client | [proxy/README.md](proxy/README.md) |
 | Contribute, run checks, cut a release | [CONTRIBUTING.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/CONTRIBUTING.md) |
 | Report a vulnerability | [SECURITY.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/SECURITY.md) |
