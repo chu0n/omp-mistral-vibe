@@ -136,11 +136,16 @@ until then its zero card is shown as unknown rather than guessed.
 | `deepseek-v4-1-flash-1017` | 128000 | 128000 |
 | Any unreviewed live id | unknown | 16384 policy |
 
-The value travels as `max_tokens`, a field the official CLI never sends and OMP
-always does. Treat 32000 as a defensive policy for a reviewed id without a
-published ceiling, not as a per-model finding. Stock OMP cannot carry an unknown
-cap, so an unreviewed id uses a lower 16384 policy to reduce the chance of
-requesting more output than that model allows. Neither value is a backend fact.
+The value travels as `max_tokens`, which OMP fills from `model.maxTokens`; the
+stock host has no global output-cap setting. Mistral's API reference marks
+`max_tokens` optional and nullable and states the only hard rule: prompt plus
+`max_tokens` cannot exceed the model's context length
+([client model docs](https://github.com/mistralai/client-python/blob/main/docs/models/chatcompletionrequest.md)).
+No per-model output ceiling is published. Treat 32000 as a defensive policy for
+a reviewed id without a published ceiling, and 16384 as OMP's default value used
+for an unreviewed id; neither is a backend fact. A live turn confirmed
+`mistral-large-4-0` accepts `max_tokens: 32000`, and GLM 5.3 Flash accepts
+128000.
 
 The proxy applies the same reviewed policy through `effectiveMaxOutput()`: a
 reviewed row without a published cap keeps 32000, an unreviewed row returns
