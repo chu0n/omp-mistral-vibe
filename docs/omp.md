@@ -66,7 +66,7 @@ pi.registerProvider("mistral-vibe", {
 | `baseUrl` | Endpoint base, read once at registration from `MISTRAL_VIBE_BASE` |
 | `headers` | A plain object or a function; a function is awaited on every request |
 | `models` | Live default registers a bootstrap row and discovery replaces membership; `MISTRAL_VIBE_LIVE_MODELS=0` uses reviewed rows |
-| `fetchDynamicModels` | Registered by default. Receives the resolved key; stock hosts pass no abort signal |
+| `fetchDynamicModels` | Registered by default. Receives the resolved key; stock hosts pass no abort signal, and the host's own 15-second discovery budget creates a signal it does not forward |
 | `oauth.login` / `refreshToken` / `getApiKey` | The login handler, the refresh before expiry, and the request bearer from a stored credential |
 | `oauth.modifyModels` | Restores per-row `pricingStatus`, and null unreviewed caps/context, after the host rebuilds its allowlisted rows. Browser/pasted keys are stored as OAuth-shaped credentials with `mode: "api_key"` so this supported hook runs |
 | `stream` | Provider-scoped wrapper around prepared model/API-mapped options; delegates once to the public adapter |
@@ -388,7 +388,7 @@ outcome comes before adjusting the provider.
 |---|---|---|
 | Legacy API-key label | A multi-account store can skip the session-start migration | Re-login once; a single row is migrated automatically |
 | Live discovery cache (about two hours) | In live mode (the default), plain `omp models` can show a previous credential's roster | `session_start` and the modifier replace it with the scoped roster; set `MISTRAL_VIBE_LIVE_MODELS=0` for the reviewed table |
-| No host cancellation signal for discovery | In live mode, a slow fetch is bounded by the plugin deadline | Set `MISTRAL_VIBE_LIVE_MODELS=0` to avoid discovery, or set `MISTRAL_VIBE_HTTP_TIMEOUT_MS` above real latency |
+| No host cancellation signal for discovery | In live mode the host caps discovery at 15 s but cannot abort the socket; the plugin finishes at 12 s so the request is actually cancelled | Set `MISTRAL_VIBE_LIVE_MODELS=0` to avoid discovery, or raise `MISTRAL_VIBE_HTTP_TIMEOUT_MS` above real latency |
 | Reviewed enrichment drift | A price, name, or output policy can lag the vendor page | Re-read the seat catalogue and vendor pages before a release; membership needs no release |
 | Monthly footer | Native whitelist excludes `mistral-vibe` | Keep the thin footer consuming native reports |
 | PAYG/informational limits | Host lacks informational-only limit semantics | Enforce only explicit non-PAYG seat; keep other counters in metadata/notes |

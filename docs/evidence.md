@@ -70,6 +70,7 @@ result describes one account on one day.
 | H5 | A model row carries the vendor's thinking ladder and no alias map; OMP rounds an unserved level itself | [R21](#r21-no-effort-map-2026-12-09) | Verified in code, Measured |
 | H6 | A successful empty roster is marked; an unmarked empty file from an older version is not membership | [R22](#r22-empty-roster-and-ladder-hardening-2026-12-09) | Verified in code |
 | H7 | An all-malformed catalogue is a failed fetch, and a projected row carries no planning state from its template | [R23](#r23-schema-drift-and-row-hygiene-2026-12-09) | Verified in code |
+| H8 | OMP caps runtime discovery at 15 s but forwards no signal; the plugin finishes inside that budget, and a bad bearer is refused with a real `401` | [R24](#r24-host-discovery-budget-2026-12-09) | Verified in code, Measured |
 
 ## R1 Billing attribution
 
@@ -672,6 +673,23 @@ Third pass over the same change set, reading the host source rather than guessin
 Remaining open: the host does not pass a cancellation signal to discovery; the
 non-Vibe key refusal is still only mocked; vendor attribution is measured, not
 guaranteed. None of these is reachable from the extension on a stock host.
+
+## R24 Host discovery budget, 2026-12-09
+
+The last open host question, answered from the host source rather than from timing
+luck.
+
+| Claim | Result | Method |
+|---|---|---|
+| OMP bounds runtime discovery | `withModelDiscoveryTimeout(RUNTIME_DYNAMIC_MODEL_FETCH_TIMEOUT_MS, run)` with a 15 000 ms constant | `packages/coding-agent/src/config/model-provider-discovery.ts` at `v19.4.9` |
+| The host signal never reaches the hook | The wrapper creates an `AbortController` and hands its signal to `run`, but the registry callback calls `fetcher(resolvedKey)` with one argument; `fetchDynamicModels` accepts a context and gets none | `model-registry.ts` `#registerRuntimeProvider` and `provider.ts` |
+| The plugin's own deadline is what cancels the socket | Discovery aborts at 12 000 ms, inside the host's 15 000 ms budget; a late reply is discarded by the generation guard | `boundedSignal(signal, DISCOVERY_BUDGET_MS)` in `fetchLiveCatalogue`; `bun test` |
+| A bad bearer is refused for real | `401` with no body consumed | `curl` to `https://api.mistral.ai/v1/models` with a random bearer; no credential used, no seat turn |
+| The pre-credential row is honest | The single bootstrap row reads `Mistral Vibe (sign in)` | `createPlanProvider` and `bun test` |
+
+What remains outside the extension: OMP's wrapper still cannot abort a fetch that
+ignores its signal, and the vendor's attribution stays a measured behaviour. The
+non-Vibe *valid* key case still needs a real second credential and was not run.
 
 ## Provenance and prior art
 

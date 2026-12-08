@@ -17,8 +17,8 @@ export function httpTimeoutMs(): number {
 }
 
 /** The caller's signal plus this process's request deadline, whichever fires first. */
-export function boundedSignal(signal?: AbortSignal): AbortSignal {
-  const deadline = AbortSignal.timeout(httpTimeoutMs());
+export function boundedSignal(signal?: AbortSignal, ms = httpTimeoutMs()): AbortSignal {
+  const deadline = AbortSignal.timeout(ms);
   return signal ? AbortSignal.any([signal, deadline]) : deadline;
 }
 

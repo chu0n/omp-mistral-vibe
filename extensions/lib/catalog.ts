@@ -167,6 +167,13 @@ const MAX_CONTEXT = 100_000_000;
 const MAX_REASONING_VALUES = 32;
 /** A live roster is a handful of rows; cap anything larger on read and parse. */
 const MAX_ROSTER_ENTRIES = 256;
+/**
+ * OMP hard-times a runtime discovery at 15 s but drops the signal it creates
+ * (`model-provider-discovery.ts`, `withModelDiscoveryTimeout`), so nothing
+ * aborts the socket. Finish first: the rejection is ours and the fetch is
+ * actually cancelled, instead of racing the host's timer.
+ */
+const DISCOVERY_BUDGET_MS = 12_000;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*$/;
 
 /** OMP's ladder, lowest compute first; Mistral's `none` is the lowest. */
@@ -634,7 +641,7 @@ export async function fetchLiveCatalogue(
   try {
     response = await doFetch(`${baseUrl}/model-catalog?surface=vibe-code`, {
       headers,
-      signal: boundedSignal(signal),
+      signal: boundedSignal(signal, DISCOVERY_BUDGET_MS),
     });
   } catch {
     signal?.throwIfAborted();

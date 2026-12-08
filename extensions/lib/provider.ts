@@ -99,7 +99,9 @@ interface ModelRow {
 export const BOOTSTRAP_MODEL_ID = "mistral-vibe-bootstrap";
 const BOOTSTRAP_MODEL: PlanModelConfig = {
   id: BOOTSTRAP_MODEL_ID,
-  name: "Mistral Vibe",
+  // Before a credential exists this is the only row the picker can show, so the
+  // label says what to do instead of pretending to be a model.
+  name: "Mistral Vibe (sign in)",
   input: ["text"],
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   pricingStatus: "unknown",

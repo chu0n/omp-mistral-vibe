@@ -27,6 +27,10 @@ counts and acceptance matrices are not repeated here.
   keeps the reviewed rows, instead of being published as an empty roster.
 - A projected model row no longer inherits the template's tokenizer, cache
   policy, extended window, or header hooks.
+- Discovery finishes at 12 seconds, inside OMP's own 15-second budget, so the
+  request is cancelled instead of outliving the host's timer.
+- Before a credential exists the single bootstrap row is labelled
+  `Mistral Vibe (sign in)` instead of pretending to be a model.
 
 ## [0.3.1] - 2026-12-09
 
