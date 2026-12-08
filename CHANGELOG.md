@@ -10,6 +10,8 @@ counts and acceptance matrices are not repeated here.
 
 ## [0.3.0] - 2026-12-09
 
+Commit: [`82bead3`](https://github.com/chu0n/omp-mistral-vibe/commit/82bead3b6e07374bfcd6e61ff0b694ce6d1f20f8)
+
 ### Changed
 
 - The default membership is the live Vibe roster; `MISTRAL_VIBE_LIVE_MODELS=0`
@@ -42,7 +44,7 @@ counts and acceptance matrices are not repeated here.
 - The live modifier now returns the whole provider catalog, preserving other
   providers' rows; the session-start key migration uses the atomic OAuth upsert
   so a concurrent login cannot be replaced, and a rejected credential's retired
-  roster stays retired when the cache is unwritable.
+  roster stays retired when the cache is unwritable. — [`82bead3`](https://github.com/chu0n/omp-mistral-vibe/commit/82bead3b6e07374bfcd6e61ff0b694ce6d1f20f8)
 
 ## [0.2.3] - 2026-12-08
 
