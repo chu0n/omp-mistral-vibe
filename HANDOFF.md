@@ -40,13 +40,13 @@ classes are in
 | Tested OMP | Current checkout: `19.4.9`; earlier `19.4.8` and older results remain historical |
 | Installed, tested | `19.4.9`: joined request-shape control, catalogue A–E, synthetic rotated-token TUI, and one live DeepSeek turn after the hardening edits (normal stop; seat meter increased, API meter unchanged). Earlier `19.4.8` six-id billing turns remain historical |
 | Test profile | `omp --profile omp-dev`, symlinked to this checkout; the default profile keeps the npm copy |
-| Extension version | `package.json`: `0.2.1`; subsequent local fixes remain unpublished |
+| Extension version | `package.json`: `0.2.2`; published as `latest` |
 | Proxy version | `0.1.0`, `private: true`, source only |
 | Runtime dependencies | None in either package |
 | License | MIT, held by the repository owner |
 | Offline tests | Coordinator rerun after the hardening edits: `bun test` 307 pass, 0 fail, 810 assertions, 11 files; `npm run test:proxy` 162 pass, 0 fail. Earlier 290/162, 238/142, and 105/76 counts remain historical |
 | Host plugin doctor | `omp --profile omp-dev plugin doctor`: 3 ok, expected `package_manifest: Not created yet` warning, 0 errors; keep the checkout link |
-| Release status | `0.1.2` is `latest` on npm with signed provenance; every version has a GitHub release |
+| Release status | `0.2.2` is `latest` on npm with signed provenance; every published version has a GitHub release |
 | CI | `.github/workflows/release.yml`, triggered by a `v*` tag |
 
 The latest scoped acceptance above is recorded in the evidence ledger. Release

@@ -7,6 +7,8 @@ behind these entries live in [docs/evidence.md](docs/evidence.md).
 
 ## [0.2.2] - 2026-12-08
 
+Commit: [`3eebd5e`](https://github.com/chu0n/omp-mistral-vibe/commit/3eebd5eb34cb47c2329c1ea51b6ac408e1ecfcab)
+
 ### Added
 
 - A regression file for usage-read races: late reads, merged credential rows,
