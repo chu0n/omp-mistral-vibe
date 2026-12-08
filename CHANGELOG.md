@@ -5,6 +5,58 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Dated measurements
 behind these entries live in [docs/evidence.md](docs/evidence.md).
 
+## [0.2.2] - 2026-12-08
+
+### Added
+
+- A regression file for usage-read races: late reads, merged credential rows,
+  resolver-only disable, and doctor's selected-row lookup.
+- Catalogue ordering and retirement regressions, including a future-stamped
+  cache and a cancelled rejection.
+
+### Changed
+
+- The provider stream uses OMP's guarded `streamOpenAICompletions` adapter from
+  `register-builtins`, so host cancellation, stall/timeout handling, and retry
+  coordination stay native on `19.4.9`.
+- Payload shaping snapshots the plan billing block before caller hooks and
+  re-stamps the seat marker if a replacement payload omits it. Replacement
+  fields still win; strict privacy still drops only the machine fingerprint.
+- Rows with a published cap opt into the host's model-max clamp, so a vendor
+  `128000` ceiling is not shortened to OMP's generic `64000` ceiling.
+- Refresh prefers the host's normalized `orgId`/`projectId` over the plugin's
+  shadow tenant.
+
+### Fixed
+
+- **Billing identity:** a caller payload replacement can no longer erase the
+  metadata that routes the turn to the Vibe seat instead of the API allowance.
+- **Output caps:** published 128 000 caps now survive implicit and explicit
+  requests; planning budgets remain off the wire.
+- **Catalogue races:** a rejected credential retires its stored roster, a slower
+  older attempt cannot overwrite a newer roster, a stale rejection cannot undo
+  a newer success, and a future-stamped roster is ignored.
+- **Usage races:** a read that lands after the selected row changes is
+  revalidated and dropped instead of painting the old meter; a merged host
+  report matches through every contributing `credentialIds` entry; an untagged
+  report clears on a resolver-only disable; doctor probes the session row.
+- **Plan metadata:** a failed secondary quota read keeps the cached plan name;
+  OAuth without org/project recovers the bearer-bound tenant.
+- **Proxy:** a `401`/`403` retires the identity-scoped roster cache, so a later
+  failure serves reviewed rows instead of the revoked live roster.
+
+### Verification
+
+- `bun test`: 307 passing, 0 failing, 810 assertions across 11 files.
+- `npm run test:proxy`: 162 passing, 0 failing.
+- Installed OMP `19.4.9`: joined request-shape control passed omitted planning
+  caps, published 128 000 caps, caller replacement re-stamping, metadata, and
+  reasoning clamp; stock catalogue checks A through E passed.
+- Real TUI: a synthetic merged-row report with a rotated token rendered
+  `Mistral Vibe: 25.00%`.
+- One live DeepSeek turn stopped normally; the Vibe seat meter increased and
+  the exhausted API meter stayed unchanged.
+
 ## [0.2.1] - 2026-12-08
 
 Commit: [`b909803`](https://github.com/chu0n/omp-mistral-vibe/commit/b9098030cb7dd40339a43cfd9253220e3353fbef)
