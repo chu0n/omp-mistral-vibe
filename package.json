@@ -27,7 +27,7 @@
   ],
   "scripts": {
     "test": "bun test",
-    "test:proxy": "node --test proxy/test/",
+    "test:proxy": "node --test proxy/test/auth-store.test.mjs proxy/test/compat.test.mjs proxy/test/config.test.mjs proxy/test/roster.test.mjs proxy/test/server.test.mjs proxy/test/shape.test.mjs proxy/test/translate.test.mjs",
     "check:pack": "node scripts/check-package.mjs"
   },
   "pi": {
