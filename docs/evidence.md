@@ -572,6 +572,15 @@ reproduced before the edit; the commands below are the ones that settled it.
 | Release notes | The `0.3.1` section extracts to 1 537 bytes and `0.3.0` to 3 107; an unknown version to 0 bytes and the step fails | the workflow's `awk` command run locally |
 | Independent review | No blocker; two reported findings were disproved against the code (the `## [0.3.10]` prefix match and the post-`401` abort), and the step ordering was fixed | Free-seat `zai-glm-5-3-flash-vibe-free` reviewer over the full diff |
 
+Release of the same commit:
+
+| Check | Result | Method |
+|---|---|---|
+| Release workflow | Run `48149867648` succeeded; the note extraction ran before `npm publish`; the GitHub release body is the `0.3.1` section | `gh run watch 48149867648 --exit-status`; `gh release view v0.3.1 --json body` |
+| npm | `latest` moved to `0.3.1` after registry processing; the tarball carries 16 files including `CHANGELOG.md` | `curl https://registry.npmjs.org/omp-mistral-vibe`; publish log |
+| Default profile | `0.3.1`; doctor 5 ok, 0 warnings; six live rows with the free row `free`; free turn `release-031-ok`, exit 0 | `omp plugin install omp-mistral-vibe`; `omp plugin doctor`; `omp models mistral-vibe --json`; `omp -p ... --no-session` |
+| `omp-dev` profile | `0.3.1` through the checkout symlink; six rows, free row `free`; doctor 3 ok and the expected `package_manifest` warning | `omp --profile omp-dev models mistral-vibe --json`; `omp --profile omp-dev plugin doctor` |
+
 Residual behaviour recorded, not hidden: rosters written by `0.3.0` that already
 hold an empty entry list carry no tombstone marker, so they still project as an
 empty roster until the TTL expires or the next fetch rewrites the file. A
