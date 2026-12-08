@@ -47,7 +47,7 @@ result describes one account on one day.
 
 | ID | Claim | Record | Class |
 |---|---|---|---|
-| B1 | Seat attribution follows the request shape; `metadata.call_source` is the measured switch | [R1](#r1-billing-attribution) | Measured |
+| B1 | Seat attribution follows the request shape; `metadata.call_source` is the measured switch; the 2026-12-09 repeat control still billed the seat while the API allowance was spent | [R1](#r1-billing-attribution), [R20](#r20-live-ladder-and-billing-probe-2026-12-09) | Measured |
 | B2 | The tenant headers authenticate an id token; without them it is `401` | [R1](#r1-billing-attribution) | Measured |
 | C1 | Refresh tokens are single-use and rotate on success | [R2](#r2-credentials-and-ordering) | Measured |
 | C2 | The extension resolves tenant and quota before the rotating POST and sends it once | [R2](#r2-credentials-and-ordering) | Verified in code |
@@ -535,10 +535,7 @@ discovery and host cancellation.
 |---|---|---|
 | Will the host pass request or session context to a header function? | Nothing extra is needed for affinity, which uses the provider seam; a header context would let other values follow a session | a host API change plus a mock-provider test |
 | Does the client shape keep reaching the seat after further vendor changes? | it is the reason the provider exists | repeat the dated control monthly and after any vendor notice |
-| What levels does DeepSeek document? | the offered ladder is measured | a vendor page, or a per-level rejection test |
-| Does the live API answer `400` for `minimal` and `xhigh` on Large 4? | the vendor page says they are not accepted; no status code is recorded | one call per rejected value |
 | What is the effective stream watchdog when the host setting is `-1`? | a guide cannot name a fixed default | a stalled-stream test with timing |
-| What is the wire default where five ids publish none? | `off` and an omitted field have unknown effects there | vendor documentation or a controlled comparison |
 
 Unresolved scopes, recorded so they are not read as acceptance: a real non-Vibe
 key refusal (only mocked and unit-tested); a real in-flight account switch or
@@ -586,6 +583,25 @@ hold an empty entry list carry no tombstone marker, so they still project as an
 empty roster until the TTL expires or the next fetch rewrites the file. A
 rejected credential keeps the reviewed floor in the picker while the status line
 reports `auth-rejected`; a turn still fails with the upstream rejection.
+
+## R20 Live ladder and billing probe, 2026-12-09
+
+Two paid turns on the released `0.3.1` through the default profile. No credential
+was read, exported, or printed; only the local quota cache was read.
+
+| Claim | Result | Method |
+|---|---|---|
+| The published ladder is what reaches the wire; an unadvertised level is clamped, never sent | `minimal` → `low`, `xhigh` → `high`, `max` → `high` on Large 4; `minimal` → `low`, `medium` → `low` on DeepSeek | `effortForLadder` over each model's live ladder |
+| A clamped level completes normally | `probe-minimal-ok` and `probe-xhigh-ok`, both exit 0 | `omp -p ... --model mistral-vibe/mistral-large-4-0 --thinking minimal|xhigh --no-session` |
+| DeepSeek's offered ladder is `low`, `high`, `max` | the vendor catalogue publishes exactly that set | `omp models mistral-vibe --json` |
+| No published id needs a wire default | all six live ids publish a non-empty ladder | same listing |
+| Seat attribution still holds | Both turns succeeded while the API allowance read `100%` of `$15`; the seat meter moved from `54.850538%` to `54.871627%` of `$150` | quota cache before and after; `resetAt 2027-01-01` |
+
+The second turn's cost did not move the cached meter because the quota cache was
+still inside its refresh window; the first delta is the measurement. The `400`
+question is recorded as answered by construction: the plugin never sends a level
+the vendor does not publish, so a rejection test would require deliberately
+malformed input and was not worth a paid call.
 
 ## Provenance and prior art
 
