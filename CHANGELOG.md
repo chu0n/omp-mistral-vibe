@@ -5,9 +5,7 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Dated measurements
 behind these entries live in [docs/evidence.md](docs/evidence.md).
 
-## [Unreleased]
-
-Local changes on `dev`; no release commit or npm publication yet.
+## [0.2.3] - 2026-12-08
 
 ### Changed
 
@@ -25,6 +23,16 @@ Local changes on `dev`; no release commit or npm publication yet.
   hooks, and the footer resets on session switch. — [`50f3fde`](https://github.com/chu0n/omp-mistral-vibe/commit/50f3fde5d0)
 - Evidence and host docs record the source-runtime checks, mock capture, live
   capture, and post-fix paid turn. — [`8973881`](https://github.com/chu0n/omp-mistral-vibe/commit/89738817d6)
+
+### Verification
+
+- `bun test`: 311 passing, 0 failing.
+- `npm run test:proxy`: 163 passing, 0 failing.
+- Installed Vibe 3.2.1 source-runtime assertions and mock/live wire captures
+  passed; the live plugin turn carried none of the removed fields and kept the
+  seat meter.
+- The packed `0.2.3` tarball installed into `omp-dev` passed doctor and a real
+  free-model turn before tagging.
 
 ## [0.2.2] - 2026-12-08
 
