@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Dated measurements
 behind these entries live in [docs/evidence.md](docs/evidence.md).
 
+## [0.2.1] - 2026-12-08
+
+### Fixed
+
+- Republished the release because npm recorded `0.2.0` metadata without
+  exposing its tarball; `0.2.0` is not installable and is superseded by this
+  version.
+- Includes the reviewed banner and the logo/trademark attribution in the
+  packaged README.
+
 ## [0.2.0] - 2026-12-08
 
 The first release built around the live Vibe seat catalogue and OMP's native
@@ -115,6 +125,7 @@ keep working; the first session start fetches the live roster. On a stock
 - First public release: the Mistral Vibe plan as an OMP provider with reviewed
   prices, thinking levels, and no child process.
 
+[0.2.1]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.1.0...v0.1.1

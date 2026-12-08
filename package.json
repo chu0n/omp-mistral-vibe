@@ -1,6 +1,6 @@
 {
   "name": "omp-mistral-vibe",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Mistral Vibe plan as a native OMP provider: real prices, thinking levels, no child process.",
   "type": "module",
   "license": "MIT",
