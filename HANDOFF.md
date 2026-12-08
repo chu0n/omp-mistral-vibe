@@ -1,15 +1,15 @@
 # Handoff
 
-Status: local fixes are verified offline against OMP `19.4.8`, but unreleased.
-The release tables below are historical records, not publication approval or
-a new registry check. This page is the maintainer handoff, not a user guide.
+Status: local fixes pass offline checks and a real free-model smoke check on
+OMP `19.4.8`, but remain unreleased. Release tables are historical records, not
+publication approval or a new registry check.
 
 The OMP `19.4.6`–`19.4.8` recheck is **reopened** in
 [docs/recheck-omp-19.4.8.md](docs/recheck-omp-19.4.8.md). Joined local auth,
 native, proxy, packaged-asset, and TUI controls now pass; catalogue adoption,
 live billing, account/refresh races, and interactive keyring gates remain.
 Commands and confidence classes are in
-[docs/evidence.md](docs/evidence.md#joined-offline-acceptance-2026-12-08).
+[docs/evidence.md](docs/evidence.md#live-omp-dev-check-2026-12-08).
 
 ## Snapshot
 
@@ -26,7 +26,7 @@ Commands and confidence classes are in
 | Login entry | `mistral-vibe` (one row; two prompts: the risk gate, then the method) |
 | Models | The rows in `extensions/lib/provider.ts`; the count is derived by `PLAN_MODEL_COUNT`, never written by hand |
 | Tested OMP | Current checkout: `19.4.8`; older `19.4.4`, `19.4.1`, and `19.4.2` observations describe the earlier release, not a fresh compatibility check |
-| Installed, tested | `19.4.8`: checkout import, native ordinary/utility streams, dynamic-model controls, native usage and synthetic-meter TUI checked on 2026-12-08 in isolated `omp-dev`; no new live sign-in or billing turn |
+| Installed, tested | `19.4.8`: offline host/TUI controls plus owner-approved browser login and a real free-model turn in `omp-dev` on 2026-12-08; billing attribution was not rechecked |
 | Test profile | `omp --profile omp-dev`, symlinked to this checkout; the default profile keeps the npm copy |
 | Extension version | `0.1.2`, published to npm |
 | Proxy version | `0.1.0`, `private: true`, source only |
@@ -200,7 +200,6 @@ fixes. Record the coordinator's final scoped checks after integration.
 
 | Item | Why it matters | How to verify |
 |---|---|---|
-| Browser approval completion | The target prompt and the real console's start request are recorded (2026-12-05, cancelled before approval). Finishing the approval is the account holder's action and has no dated record on 3.2.1. | Run `/login`, keep Mistral AI or enter another origin, approve in the browser, and confirm the stored key reads the seat meter. |
 | Real non-Vibe key rejection | Unit tests mock the budget response; no real Studio key has been pasted into the sign-in path. A regression would store a key that bills API credits. | Use a key from an account with no Vibe budget, pre-check the budget endpoint, run the key login, expect the refusal, confirm no credential was stored, delete the key. |
 | TUI key mask | Read in upstream source at `142a6b6`: `ui/styles/panels/login-dialog.ts` renders a `secret` field as `•` per character. The wordmark is recorded in a real host session (2026-12-05). | Optional visual confirmation in an isolated profile; no code change needed. |
 | Model menu prices | The suite cannot assert a rendered menu. The rule it depends on is recorded: the host marks a row free only when all four cost rates are zero, and the five paid ids carry non-zero input and output rates. | Optional visual confirmation in the model picker; no code change needed. |

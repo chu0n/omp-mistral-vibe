@@ -278,10 +278,26 @@ compaction workflow ran. The TUI's runtime key and request-key usage override
 were synthetic, in memory only, and did not seed or edit the credential store.
 The terminal was closed after observing the rendered states.
 
-No new live sign-in, refresh race, keyring prompt, vendor inference, meter read,
-or billing-attribution check ran. Those owner/platform gates and the explicit
-host constraints remain open; offline success does not renew the historical
-seat-billing measurement.
+The offline controls above did not include live sign-in, refresh races,
+interactive keyrings, vendor inference, or billing attribution. The later live
+check below is separate; neither check renews the historical seat-billing
+measurement.
+
+## Live omp-dev check 2026-12-08
+
+The owner approved a real run and the browser risk acknowledgement. The default
+profile and its credentials were not copied into the test profile.
+
+| Claim | Date | Command or call and observed result | Class |
+|---|---|---|---|
+| A fresh test profile needs its own completed login | 2026-12-08 | The live command initially returned `No API key found for mistral-vibe`; the separate test-profile login was still at its risk gate | Measured |
+| Browser login produces a credential usable by a later test-profile process | 2026-12-08 | `omp --profile omp-dev login mistral-vibe`, owner-approved risk gate, browser method, and Mistral AI target; the subsequent independent CLI process authenticated successfully | Measured |
+| The checkout completes a real free-model turn on installed OMP 19.4.8 | 2026-12-08 | `omp --profile omp-dev --no-session --model mistral-vibe/zai-glm-5-3-flash-vibe-free --thinking low -p 'Reply exactly: live-ok. Do not use tools.'` returned `live-ok` with exit code 0; tool elapsed 1.82 seconds | Measured |
+
+No paid-model turn, before/after meter comparison, refresh-race experiment, or
+interactive-keyring control ran. Successful authentication and inference do
+not establish which allowance changed. No credential, tenant identifier, or
+meter response was printed, copied, exported, or committed.
 
 ## Verification snapshot
 
