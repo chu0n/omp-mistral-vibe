@@ -448,7 +448,12 @@ async function loginWithDeviceCode(
   if (!tokens.refreshToken) throw new Error("Vibe plan sign-in returned no refresh token");
   const tenant = await discoverTenant(tokens.idToken, doFetch, callbacks.signal);
   const quota = await refreshQuota(tokens.idToken, tenant, doFetch, callbacks.signal);
-  if (quota?.payg) {
+  if (!quota) {
+    throw new Error(
+      "This device sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat.",
+    );
+  }
+  if (quota.payg) {
     callbacks.onProgress?.("warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed");
   }
   callbacks.signal?.throwIfAborted();
@@ -506,8 +511,13 @@ export async function refreshPlan(
   // Resolve the tenant before the token POST. A refresh token is single-use,
   // and OMP persists the rotated pair only after this function returns; a
   // discovery failure afterwards would lose the only usable refresh token.
+  // Standard org/project ids survive host refresh even without a custom tenant.
   const tenant =
-    credentials.tenant ?? readTenant(credentials.access) ??
+    credentials.tenant ??
+    (typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
+      ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
+      : undefined) ??
+    readTenant(credentials.access) ??
       (await tenantBeforeRefresh(credentials.access, send, signal));
   // Read convenience metadata before spending the single-use refresh token.
   await refreshQuota(credentials.access, tenant, send, signal);
@@ -548,8 +558,8 @@ export async function refreshPlan(
 }
 
 /**
- * Read the seat's meters and cache them for `/mistral-vibe quota`. A failure here
- * never fails the login or refresh that calls it: the quota is a convenience.
+ * Read and cache the seat meters. A failed read returns no quota; login rejects
+ * it, while refresh treats the reading as a convenience.
  */
 export async function refreshQuota(
   idToken: string,

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { browserSignIn } from "../extensions/lib/browser-signin.js";
+import { createPlanProvider } from "../extensions/lib/provider.js";
 import {
   loginPlan, OAuthInvalidGrantError, planHeaders, readQuota, refreshPlan, refreshQuota,
   rememberCredentialTenant, tenantForAccess, type LoginMethod,
@@ -85,6 +86,72 @@ for (const method of ["api_key", "browser", "device_code"] satisfies LoginMethod
     });
   }
 }
+
+test("device sign-in refuses a credential without a confirmed Vibe budget", async () => {
+  const token = "header.eyJzdWIiOiJzeW50aGV0aWMtZGV2aWNlIn0.signature";
+  const send = transport((url) => {
+    if (url.endsWith("/billing/budget")) {
+      return json({ api_budget: { usage_percentage: 100, initial_budget: 15 } });
+    }
+    if (url.endsWith("/token")) {
+      return json({ id_token: token, refresh_token: "synthetic-refresh", expires_in: 3_600 });
+    }
+    return undefined;
+  });
+  await expect(loginPlan({
+    onPrompt: async () => "yes",
+    onDeviceCode: () => {},
+    onAuth: () => {},
+  }, "device_code", send)).rejects.toThrow("no confirmed Vibe budget");
+  expect(tenantForAccess(token)).toBeUndefined();
+  expect(readdirSync(root)).toEqual([]);
+});
+
+test("host-normalized credentials recover the tenant from standard org and project ids", () => {
+  const provider = createPlanProvider();
+  const access = "synthetic-normalized-access";
+  provider.oauth.getApiKey?.({
+    access,
+    refresh: "synthetic-refresh",
+    expires: 1,
+    orgId: tenant.organizationId,
+    projectId: tenant.workspaceId,
+  });
+  expect(tenantForAccess(access)).toEqual(tenant);
+  expect(planHeaders(tenantForAccess(access))).toEqual({
+    "x-external-organization-id": tenant.organizationId,
+    "x-external-workspace-id": tenant.workspaceId,
+  });
+
+  const plain = "synthetic-normalized-key";
+  provider.oauth.getApiKey?.({
+    access: plain,
+    refresh: "",
+    expires: Number.MAX_SAFE_INTEGER,
+    mode: "api_key",
+    orgId: "stale-org",
+    projectId: "stale-workspace",
+  });
+  expect(tenantForAccess(plain)).toBeUndefined();
+});
+
+test("refresh reuses the credential's standard tenant without workspace discovery", async () => {
+  let workspaceCalls = 0;
+  const send = transport((url) => {
+    if (url.includes("/users/me/workspaces")) workspaceCalls += 1;
+    return undefined;
+  });
+  const next = await refreshPlan({
+    access: "synthetic-normalized-old",
+    refresh: "synthetic-refresh",
+    expires: 1,
+    orgId: tenant.organizationId,
+    projectId: tenant.workspaceId,
+  }, undefined, send);
+  expect(next.tenant).toEqual(tenant);
+  expect(workspaceCalls).toBe(0);
+  expect(tenantForAccess(next.access)).toEqual(tenant);
+});
 
 test("quota binds two profiles, two keys, endpoint and workspace without plaintext credentials", async () => {
   const send = transport();

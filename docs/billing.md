@@ -313,8 +313,11 @@ invariant at the point where it can fail:
 
 - **Extension.** `refreshPlan()` resolves the selected credential's tenant and
   convenience quota before the single-use token POST. A tenant failure or
-  cancellation aborts before spending the token. After rotation no asynchronous
-  validation remains; OMP persists the pair after the refresh handler returns.
+  cancellation during that phase aborts before spending the token. After the
+  POST starts, the server may rotate before a timeout or abort reaches the
+  client. The extension still honors cancellation while reading the response;
+  if that discards the successor, OMP has nothing to persist and one new login
+  is required. No asynchronous validation follows a successful return.
 - **Proxy.** The refresh runs under a file lock with in-process single-flight.
   It writes the rotated pair atomically first, then resolves the tenant with the
   new id token and rewrites the record. A tenant lookup that fails after the
@@ -323,6 +326,12 @@ invariant at the point where it can fail:
 The extension minimizes fallible work between rotation and host persistence;
 the proxy persists before tenant lookup. Neither ordering can recover a token
 response lost after the server has already rotated the grant.
+
+OMP `19.4.8` keeps a leased exchange alive when an individual caller stops
+waiting. That reduces this window; it does not remove the extension's request
+deadline, the host exchange deadline, or process termination. Returning a pair
+to a cancelled provider call would change the cancellation contract, so the
+extension does not silently bypass it.
 
 The consequence for an operator is the same on both paths: a missing tenant is a
 sign-in prompt, not a lost credential.

@@ -310,8 +310,16 @@ export function createPlanProvider(nativeStream?: Parameters<typeof createPlanSt
       // Both plans authenticate with the `access` value: an OIDC id token or a
       // Vibe API key. The API key stays inside OMP's OAuth credential store.
       // Record only this selected access token's tenant; never ambient state.
+      // Host-normalized OAuth rows may carry only the standard org/project ids.
       getApiKey: (credentials) => {
-        rememberCredentialTenant(credentials.access, credentials.mode === "api_key" ? undefined : credentials.tenant);
+        const tenant = credentials.mode === "api_key"
+          ? undefined
+          : credentials.tenant ?? (
+              typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
+                ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
+                : undefined
+            );
+        rememberCredentialTenant(credentials.access, tenant);
         return credentials.access;
       },
     },

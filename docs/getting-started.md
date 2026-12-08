@@ -311,9 +311,9 @@ Confirm with `omp plugin list` that the entry is gone.
 Two consequences matter during cleanup:
 
 - The credential is independent of the plugin. Uninstalling leaves it in place; re-link the plugin and run `/logout` if it must be removed.
-- Deleting the tenant cache while a device-grant credential remains leaves requests without the tenant headers until the next sign-in or refresh rewrites the file. A turn in that window answers `401`, so sign in again after cleanup.
+- Deleting a tenant cache does not strip the tenant carried by a stored device credential or its standard organization/project fields. If neither survives and no identity-bound cache exists, tenant recovery may require discovery during refresh or a new sign-in. API-key credentials never need tenant headers.
 
-If `MISTRAL_VIBE_TENANT` or `MISTRAL_VIBE_QUOTA` was set, remove the paths they name instead of the defaults.
+If `MISTRAL_VIBE_TENANT` or `MISTRAL_VIBE_QUOTA` was set, remove the scoped files matching those filename prefixes instead of the defaults.
 
 ## Platform notes
 
