@@ -352,6 +352,11 @@ Rules that follow from the classes:
   `Commit: [<short sha>](https://github.com/chu0n/omp-mistral-vibe/commit/<full sha>)`.
   Keep the version heading and Added/Changed/Fixed structure; the line records
   provenance, not a second summary.
+- Every Added/Changed/Fixed bullet ends with the commit that implemented it:
+  `— [<short sha>](https://github.com/chu0n/omp-mistral-vibe/commit/<full sha>)`.
+  Repeat the link when one commit implements several bullets. Do not group
+  links away from the change they describe. Verification bullets are
+  measurements, not implementation, and need no link.
 
 ## Commits and review
 
