@@ -67,6 +67,7 @@ result describes one account on one day.
 | L1 | Published 0.2.2 ran a bounded 15-turn session | [R13](#r13-long-session-on-published-022) | Measured |
 | V1 | 0.2.3 shipped with the wire-parity change and passed its release checks | [R15](#r15-release-verification-023) | Measured, Verified in code |
 | H4 | An auth rejection is a tombstone, never membership; a later transport failure serves the reviewed floor | [R19](#r19-live-roster-tombstones-2026-12-09) | Measured, Verified in code |
+| H5 | A model row carries the vendor's thinking ladder and no alias map; OMP rounds an unserved level itself | [R21](#r21-no-effort-map-2026-12-09) | Verified in code, Measured |
 
 ## R1 Billing attribution
 
@@ -602,6 +603,27 @@ still inside its refresh window; the first delta is the measurement. The `400`
 question is recorded as answered by construction: the plugin never sends a level
 the vendor does not publish, so a rejection test would require deliberately
 malformed input and was not worth a paid call.
+
+## R21 No effort map, 2026-12-09
+
+The row used to carry `thinking.effortMap`, built from the same clamp the provider
+applies. OMP 19.4.9 already rounds an unserved level itself
+(`packages/catalog/src/model-thinking.ts`, `clampThinkingLevelForModel`: nearest
+lower tier, else the lowest tier), so the map was a second opinion with the same
+result and no display value.
+
+| Claim | Result | Method |
+|---|---|---|
+| The host clamps identically to the provider | The same tier for every ladder and level, checked for Large 4, DeepSeek, GLM, and Medium | `hostClamp` replica of the host function compared with `effortForLadder` in `tests/unit.test.ts` |
+| The row declares only the vendor ladder | `thinking.efforts` from the live roster; no `effortMap` key | `catalogueFromLive` projection and the unit assertion |
+| A turn still resolves an unserved level | `--thinking minimal` on Large 4 answered `no-map-ok`, exit 0 | `omp --profile omp-dev -p ... --thinking minimal --no-session` (checkout symlink) |
+| Off is unchanged | `none` where the vendor accepts it, omission elsewhere | unchanged request-edge clamp and existing tests |
+| Suite | 339 pass, 0 fail, 902 assertions; every test file passes alone | `bun test`; per-file runs |
+| Package | PASS, 16 files, 164 954 bytes | `npm run check:pack` |
+
+Not changed: the per-call clamp in the provider's `onPayload` stays as the last
+guard, so a level the host did not resolve still cannot reach the wire as an
+unsupported value. The display is the vendor's ladder; no alias table exists.
 
 ## Provenance and prior art
 

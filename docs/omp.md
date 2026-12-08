@@ -96,7 +96,7 @@ A misspelled key has no effect, and the only symptom is missing behavior.
 | `pricingStatus` | Dropped at registration, restored by `oauth.modifyModels` | `free` for the reviewed free row, `unknown` for an unpriced live row |
 | `contextWindow` | Context budget the host plans against | Reviewed value; null for an unreviewed live row without a vendor window |
 | `maxTokens` | Local planning budget only; no implicit cap is sent | 128 000 where published, 32 000 for a reviewed id without a cap, null for an unreviewed id |
-| `reasoning` / `thinking` | Capability flag and picker ladder | `thinking.mode: "effort"`, `efforts` with `none` filtered out, `effortMap` built from the clamp |
+| `reasoning` / `thinking` | Capability flag and picker ladder | `thinking.mode: "effort"` and the vendor's `efforts` with `none` filtered out; no `effortMap`, so the host clamps an unserved level itself |
 | `headers` (per model) | Caller/model request headers | Wrapper removes stale tenant copies before adding the selected credential's tenant |
 | `compat.thinkingFormat` | `openai` sends `reasoning_effort` instead of `thinking` | Yes |
 | `compat.supportsReasoningEffort` | Declares that the endpoint accepts the effort field | Yes |
@@ -233,12 +233,11 @@ sends the text to the model instead:
 
 ## Thinking
 
-Three mechanisms exist and resolve in a fixed order: `compat.reasoningEffortMap`
-(unset here), `thinking.effortMap` (populated per model), then the final per-call
-clamp in the provider stream's composed `onPayload`, where the prepared payload's
-effort wins over session picker state. The clamp is the safety net: the picker can
-offer wider levels than a model accepts, and a rejected level fails the whole
-request. Ladder semantics are in [models.md](models.md#reasoning-ladders).
+The host clamps an unserved level against the row's own `thinking.efforts`, and
+the provider stream's composed `onPayload` applies the same clamp last, where the
+prepared payload's effort wins over session picker state. No alias map is
+declared, so the ladder the picker shows is the vendor's. Ladder semantics are in
+[models.md](models.md#reasoning-ladders).
 
 Rendering is separate from sending. `delta.content` changes shape mid-stream, from
 typed parts to a plain string; a client must accept both. The host parses typed

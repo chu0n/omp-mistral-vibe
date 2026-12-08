@@ -8,6 +8,12 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+### Changed
+
+- A model row declares only the vendor's thinking ladder. The effort map is gone:
+  OMP already rounds an unserved level down to the nearest lower tier, so the
+  picker shows exactly the levels the vendor publishes and nothing is aliased.
+
 ## [0.3.1] - 2026-12-09
 
 Commits: [`9fdeb91`](https://github.com/chu0n/omp-mistral-vibe/commit/9fdeb91e48c3e7ce8e448cdff822a4276e8f88f5), [`3571934`](https://github.com/chu0n/omp-mistral-vibe/commit/35719347f4bdf65b5f82237a3f9c55a94dac990c)

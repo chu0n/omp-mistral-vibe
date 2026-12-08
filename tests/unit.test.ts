@@ -23,6 +23,7 @@ import {
   parseCataloguePayload,
   resetCatalogueState,
   reviewedCatalogue,
+  effortForLadder,
   thinkingFor,
 } from "../extensions/lib/catalog.js";
 import { browserSignIn, resolveConsoleOrigin } from "../extensions/lib/browser-signin.js";
@@ -1814,6 +1815,38 @@ test("the thinking field follows the model's own levels", () => {
 
 
 
+// OMP 19.4.9 packages/catalog/src/model-thinking.ts `clampThinkingLevelForModel`:
+// a level the ladder does not serve clamps down to the nearest lower tier, else
+// the lowest tier. The row declares the vendor ladder only, so the host does
+// this and the plugin keeps no alias table.
+function hostClamp(levels: readonly string[], requested: string): string | undefined {
+  const order = ["minimal", "low", "medium", "high", "xhigh", "max"];
+  const at = order.indexOf(requested);
+  if (at === -1) return undefined;
+  let picked: string | undefined;
+  for (const level of levels) {
+    if (order.indexOf(level) > at) break;
+    picked = level;
+  }
+  return picked ?? levels[0];
+}
+
+test("the row needs no effort map: the host clamps to the tier the plugin would", () => {
+  for (const ladder of [
+    ["low", "medium", "high"],
+    ["none", "low", "high", "max"],
+    ["low", "high", "xhigh", "max"],
+    ["none", "high"],
+  ]) {
+    const levels = ladder.filter((level) => level !== "none");
+    for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
+      expect(hostClamp(levels, level)).toBe(effortForLadder(ladder, level));
+    }
+    expect(hostClamp(levels, "off")).toBeUndefined();
+    expect(effortForLadder(ladder, "off")).toBe(ladder.includes("none") ? "none" : undefined);
+  }
+});
+
 test("strict privacy drops the machine fingerprint only", () => {
   process.env.MISTRAL_VIBE_PRIVACY = "strict";
   const shaped = shapeRequestBody(
@@ -1858,14 +1891,7 @@ test("pricing is the real list price, and only the free tier is zero", async () 
   expect(byId.get("zai-glm-5-3")?.maxTokens).toBe(128_000);
   expect(byId.get("mistral-large-4-0")?.thinking?.efforts).toEqual(["low", "medium", "high"]);
   expect(byId.get("deepseek-v4-1-flash-1017")?.thinking?.efforts).toEqual(["low", "high", "xhigh", "max"]);
-  expect(byId.get("mistral-large-4-0")?.thinking?.effortMap).toEqual({
-    minimal: "low",
-    low: "low",
-    medium: "medium",
-    high: "high",
-    xhigh: "high",
-    max: "high",
-  });
+  expect(byId.get("mistral-large-4-0")?.thinking).not.toHaveProperty("effortMap");
   for (const model of models) {
     if (model.id !== "zai-glm-5-3-flash-vibe-free") {
       expect(model.cost.input).toBeGreaterThan(0);

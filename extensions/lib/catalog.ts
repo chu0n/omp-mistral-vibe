@@ -45,7 +45,7 @@ export interface PlanModelConfig {
   pricingStatus?: "free" | "included" | "variable" | "unknown";
   reasoning: boolean;
   /** OMP 19.4.1 reads this projection for the picker. */
-  thinking?: { mode: "effort"; efforts: string[]; effortMap: Record<string, string> };
+  thinking?: { mode: "effort"; efforts: string[] };
   compat?: {
     extraBody?: Record<string, unknown>;
     supportsStore?: boolean;
@@ -202,16 +202,6 @@ export function thinkingFor(modelId: string, level: string): string | undefined 
   return effortForLadder(REVIEWED.get(modelId)?.reasoning, level);
 }
 
-/** OMP resolves a level through this map before it reaches the wire. */
-function effortMapOf(reasoning: readonly string[]): Record<string, string> {
-  const map: Record<string, string> = {};
-  for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
-    const value = clampEffort(reasoning, level);
-    if (value) map[level] = value;
-  }
-  return map;
-}
-
 /** Project reviewed metadata plus live facts into the host's model shape. */
 export function modelConfig(
   entry: ReviewedModel,
@@ -232,10 +222,12 @@ export function modelConfig(
     ...(free ? { pricingStatus: "free" as const } : {}),
     reasoning: true,
     // OMP 19.x reads this projection; `thinkingLevelMap` exists only in pi.
+    // The ladder is the vendor's own list. OMP clamps an unserved level down to
+    // the nearest lower tier itself (catalog/model-thinking.ts), so no effort
+    // map is needed and the picker shows exactly what the vendor publishes.
     thinking: {
       mode: "effort",
       efforts: reasoning.filter((level) => level !== "none"),
-      effortMap: effortMapOf(reasoning),
     },
     compat: {
       // The API rejects OpenAI's `store` field; OMP adds it for unknown hosts.
@@ -369,7 +361,6 @@ function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string
           thinking: {
             mode: "effort" as const,
             efforts: reasoning.filter((level) => level !== "none"),
-            effortMap: effortMapOf(reasoning),
           },
         }
       : {}),
