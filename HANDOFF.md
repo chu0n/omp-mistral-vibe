@@ -5,10 +5,13 @@ OMP `19.4.9`; earlier six-model billing checks used `19.4.8`. Membership remains
 the seat's live roster with reviewed enrichment, without a host patch.
 Native stall/cancellation, request limits, catalogue identity, TUI, and live
 seat billing passed the [19.4.9 recheck](docs/evidence.md#omp-1949-compatibility-recheck-2026-12-08).
-A second hardening round fixed a caller-payload billing bypass, shortened
-published caps, catalogue publish/auth-rejection ordering, usage-read account
-races, merged-row footer selection, and the proxy's rejected-roster cache; see
+A second hardening round fixed a caller-payload billing bypass, catalogue
+publish/auth-rejection ordering, usage-read account races, merged-row footer
+selection, and the proxy's rejected-roster cache; see
 [the hardening evidence](docs/evidence.md#native-hardening-round-2026-12-08).
+A Vibe 3.2.1 parity pass then removed implicit output caps and host cache/usage
+hints, moved affinity to the host session id, and paged strict tenant discovery;
+see [the wire check](docs/evidence.md#vibe-321-wire-parity-check-and-fix-2026-12-08).
 Release tables remain historical records, not publication approval.
 
 The OMP `19.4.6`–`19.4.8` recheck remains open for its other findings and is
@@ -44,7 +47,7 @@ classes are in
 | Proxy version | `0.1.0`, `private: true`, source only |
 | Runtime dependencies | None in either package |
 | License | MIT, held by the repository owner |
-| Offline tests | Coordinator rerun after the hardening edits: `bun test` 307 pass, 0 fail, 810 assertions, 11 files; `npm run test:proxy` 162 pass, 0 fail. Earlier 290/162, 238/142, and 105/76 counts remain historical |
+| Offline tests | Coordinator rerun after the Vibe-parity edits: `bun test` 310 pass, 0 fail, 814 assertions, 11 files; `npm run test:proxy` 163 pass, 0 fail. Earlier 307/162, 290/162, and 238/142 counts remain historical |
 | Host plugin doctor | `omp --profile omp-dev plugin doctor`: 3 ok, expected `package_manifest: Not created yet` warning, 0 errors; keep the checkout link |
 | Release status | `0.2.2` is `latest` on npm with signed provenance; every published version has a GitHub release |
 | CI | `.github/workflows/release.yml`, triggered by a `v*` tag |

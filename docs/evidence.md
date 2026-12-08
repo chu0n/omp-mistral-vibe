@@ -691,6 +691,38 @@ The cold-start observation is a host cache timing limit, not a request failure:
 the first print-mode turn fetched usage normally. Credentials, tenant ids, and
 raw meter values were not recorded.
 
+## Vibe 3.2.1 wire parity check and fix 2026-12-08
+
+The installed `mistral-vibe 3.2.1` wheel was read and exercised without changing
+its source. Runtime assertions used the tool's own Python 3.14 interpreter.
+Sanitized captures are under `.git/omp-native-audit/vibe-wire/` (untracked).
+
+| Check | Result |
+|---|---|
+| Compaction formula | `threshold_bounds(262144).default = 202144`; 1M default 256000; 400000 inside range |
+| Default output cap | `LocalRuntimeAdapterConfig().output_token_cap(route max_output=128000) = None`; only an explicit config cap is returned |
+| Metadata shape | `client_name`, `call_source=vibe_code`, `host_kind=local`, session, parent, call type, message id, plan |
+| Call types | agent first `main_call`, later/compaction `secondary_call`, classifier `smart_approve` |
+| Catalogue parser | one malformed row skipped; non-list `models` rejected; valid empty allowed |
+| Billing view | `initial_budget <= 0` hidden; PAYG falls back to subscription |
+| Tenant discovery | fake pages requested offsets 0 and 100; missing pinned workspace raised, no fallback |
+| OIDC defaults | issuer/client id/audience/scope/redirect match the source constants |
+| Aliases | cache exposes `mistral-large-4`, `mistral-medium`, `glm-5-3`, and others |
+| Mock capture | Vibe headless: UA `mistral-client-python/Mistral-Vibe/3.2.1`, `x-affinity == metadata.session_id`, no tenant headers with an API key, no `max_tokens`, no `prompt_cache_key`, no `stream_options`, `parallel_tool_calls` with tools, `client_name=vibe_programmatic` |
+| Live capture | one real turn through the capture proxy to `api.mistral.ai`: 200, exit 0, `live-wire-ok`; same body/header facts; model fell back to `mistral-large-4-0` because local availability listed only it |
+| Plugin after edit | `omp-dev` against the mock sent no implicit `max_tokens`, no `prompt_cache_key`, no `stream_options`; `x-affinity` equalled the host session id; `parallel_tool_calls` remained only with tools |
+| Live plugin after edit | free GLM turn with `stream_options` removed returned `nostream-ok`, exit 0; the session recorded 10,551 input and 5 output tokens |
+| Paid plugin after edit | DeepSeek low turn stopped normally with the requested text; the Vibe seat meter increased and the exhausted API meter stayed unchanged |
+
+The capture proxy restored `~/.vibe/config.toml` byte-for-byte after each run and
+logged Authorization as a length only. No credential, tenant value, or raw meter
+appears in the logs.
+
+These results supersede earlier rows that said published caps were sent, that
+`x-affinity` was per process, or that `prompt_cache_key`/`stream_options` were
+kept. The current wire removes host cache/usage hints, sends no implicit cap, and
+uses the host session id for affinity.
+
 ## Verification snapshot
 
 Recorded on 2026-12-05 with OMP 19.4.4 and Node 20 or newer for the proxy.
