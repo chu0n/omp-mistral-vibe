@@ -13,7 +13,11 @@ const raw = execFileSync(npm, args, {
   shell: process.platform === "win32",
 });
 const parsed = JSON.parse(raw);
-const packed = Array.isArray(parsed) ? parsed[0] : parsed;
+const packed = Array.isArray(parsed)
+  ? parsed[0]
+  : parsed && Array.isArray(parsed.files)
+    ? parsed
+    : parsed?.[pkg.name] ?? Object.values(parsed ?? {}).find((value) => value && Array.isArray(value.files));
 if (!packed || !Array.isArray(packed.files)) {
   throw new Error(`npm pack returned no file list: ${raw.slice(0, 1000)}`);
 }
