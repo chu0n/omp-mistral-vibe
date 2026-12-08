@@ -12,7 +12,7 @@ counts and acceptance matrices are not repeated here.
 
 - The default membership is the live Vibe roster; `MISTRAL_VIBE_LIVE_MODELS=0`
   selects the reviewed table. The live projection replaces the host's
-  provider-keyed cached rows with the current credential's scoped roster. — [`f79efb4`](https://github.com/chu0n/omp-mistral-vibe/commit/f79efb482fc69d4f34f117b342ce92c8c14c70d6)
+  provider-keyed cached rows with the current credential's scoped roster. — [`5efef84`](https://github.com/chu0n/omp-mistral-vibe/commit/5efef847b50658f5721d6ca1659632f948a72127)
 - Browser and pasted Vibe keys are stored as OAuth-shaped credentials with an
   API-key marker, so OMP's supported `oauth.modifyModels` hook can run in live
   mode. The `MISTRAL_VIBE_LIVE_MODELS=0` static path uses a provider-wide rule to

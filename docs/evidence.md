@@ -515,6 +515,7 @@ recorded above.
 | Live free seat turn | `free-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/zai-glm-5-3-flash-vibe-free --no-session` |
 | Live paid turn after the static free rule | `final-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/deepseek-v4-1-flash-1017 --no-session` |
 | Real browser re-login and OAuth projection | Static and live listings both label the free row `free`; live paid turn `oauth-live-ok`, exit 0 | Orca terminal `/logout` then `/login mistral-vibe`; `omp --profile omp-dev models`; `MISTRAL_VIBE_LIVE_MODELS=1 omp ...` |
+| Live default without env override | Free row `free`; paid turn `live-default-ok`, exit 0 | `omp --profile omp-dev models`; `omp --profile omp-dev -p ... --model mistral-vibe/deepseek-v4-1-flash-1017 --no-session` |
 
 The isolated test profile imported a synthetic OAuth credential through the
 supported `omp auth import` path; no real token, network call, or inference was
