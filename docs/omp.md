@@ -571,7 +571,6 @@ outcome comes before adjusting the provider.
 | Gap | Effect | Workaround |
 |---|---|---|
 | Free versus unknown labeling | Stock OMP derives the label from `cost` alone, so the reviewed free tier and an unreviewed id both render as unknown | State the limit; a reviewed paid row still shows per-million prices |
-| Unknown output cap | Public model registration needs a numeric planning budget | Request-local native omission keeps synthetic defaults off the wire; explicit requests use OMP's provider ceiling |
 | Stock host discovery cache is provider-keyed (about two hours) | Plain `omp models` can show the previous credential's roster until a refresh | `session_start` forces an online refresh; the extension's own cache is identity-scoped |
 | Reviewed enrichment drift | A price, name, or output policy can lag the vendor page | Re-read the seat catalogue and vendor pages before a release; live membership itself needs no release |
 | Monthly footer | Native whitelist excludes `mistral-vibe` | Keep thin custom footer consuming native reports |

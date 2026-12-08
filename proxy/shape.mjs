@@ -277,7 +277,6 @@ export function shapeRequest({
     temperature: typeof request.temperature === 'number' && Number.isFinite(request.temperature) ? request.temperature : 1,
     ...(maxOutput !== undefined ? { max_tokens: maxOutput } : {}),
     stream: true,
-    stream_options: { include_usage: true },
   };
 
   const tools = Array.isArray(request.tools) ? request.tools.filter((tool) => tool && typeof tool === 'object') : [];

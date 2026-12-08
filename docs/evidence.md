@@ -653,11 +653,6 @@ Temporary acceptance files live under
 
 ### Residual platform limits
 
-- Stock `19.4.9` exposes no `maxTokens` provenance. A user override numerically
-  equal to the 32 000/16 384 planning default is still read as a policy budget;
-  the code carries a `shortcut:` note and the docs state the behavior.
-- Explicit caps on planning-default rows still obey OMP's generic 64 000
-  ceiling, not a vendor ceiling.
 - The host discovery cache is provider-keyed, not credential-scoped, and no
   account-switch event exists. The plugin revalidates reads it starts and scopes
   its own roster cache, but a switch in the final microtask before paint is not

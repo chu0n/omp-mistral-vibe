@@ -319,7 +319,7 @@ test('a streaming chat reproduces the shape and translates typed thinking', asyn
   assert.equal(recorded.headers.accept, 'text/event-stream');
   assert.equal(recorded.body.model, 'mistral-large-4-0');
   assert.equal(recorded.body.stream, true);
-  assert.equal(recorded.body.stream_options.include_usage, true);
+  assert.equal(recorded.body.stream_options, undefined);
   assert.equal(recorded.body.temperature, 1);
   assert.equal(Object.hasOwn(recorded.body, 'max_tokens'), false);
   assert.equal(recorded.body.store, undefined);

@@ -282,7 +282,7 @@ debug level.
 |---|---|
 | Forwarded | `messages`, `temperature`, `tools`, `tool_choice`, `parallel_tool_calls`, `max_tokens` |
 | Translated | `max_completion_tokens` to `max_tokens`, `reasoning.effort` or `thinking` to `reasoning_effort`, `developer` role to `system` |
-| Replaced | `metadata`, `stream` (always true upstream), `stream_options` (always include usage). No `prompt_cache_key`. |
+| Replaced | `metadata`, `stream` (always true upstream). `stream_options` is consumed locally; upstream never receives it. No `prompt_cache_key`. |
 | Dropped | `store`, `n: 1`, unknown keys |
 | Rejected | `n` other than 1, `response_format`, `logprobs`, `top_logprobs` |
 
