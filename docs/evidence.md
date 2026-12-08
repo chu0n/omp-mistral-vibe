@@ -73,6 +73,7 @@ result describes one account on one day.
 | H8 | OMP caps runtime discovery at 15 s but forwards no signal; the plugin finishes inside that budget, and a bad bearer is refused with a real `401` | [R24](#r24-host-discovery-budget-2026-12-09) | Verified in code, Measured |
 | H9 | Roster writes are ordered by attempt start across processes; a proxy catalogue with every row unreadable is a failed fetch; unsupported Anthropic parameters are rejected rather than dropped | [R25](#r25-whole-code-review-fixes-2026-12-09) | Verified in code |
 | H10 | Cache files and the tenant memo stay bounded across token rotation; the proxy keeps the reviewed floor when a cached roster is empty; legacy completions reject unsupported parameters | [R26](#r26-paid-seat-review-fixes-2026-12-09) | Verified in code |
+| H11 | Discovery bookkeeping is bounded, a malformed workspace row is skipped, and the proxy caches a failed catalogue attempt for the TTL | [R27](#r27-ponytail-audit-fixes-2026-12-09) | Verified in code |
 
 ## R1 Billing attribution
 
@@ -746,6 +747,32 @@ Accepted limits unchanged: no host abort signal (the plugin finishes at 12 s), t
 host cache is provider-keyed and corrected by the projection, vendor attribution is
 measured, a valid non-Vibe key has not been tried, and the proxy has no
 official-SDK test under the no-new-dependency rule.
+
+## R27 ponytail-audit fixes, 2026-12-09
+
+A third read-only audit on the paid seat model, run with the project's own
+ponytail-audit method. Verdict: healthy; four non-blocking findings, three
+behavioural.
+
+| Finding | Consequence | Fix and proof |
+|---|---|---|
+| `rosterAttempts`, `rosterWrites`, and `retiredRosters` gained one entry per rotation and nothing pruned them | A kilobyte-scale map growing hourly in a process that runs for weeks | `boundScope` caps the three stores at 64 scopes. Test: 100 rotations leave at most 64 |
+| Workspace discovery took `workspaces[0]` without validating it | A malformed first row stored the string `"undefined"` as the tenant and every later request carried a nonsense header | The first usable row is chosen; pinned and organization matches must also be usable. Test: a malformed first row is skipped and the good one is billed |
+| The proxy retried the catalogue on every request when no live fetch had ever succeeded | A `/model-catalog` outage stalled every turn up to the 15 s timeout | A failed attempt is cached for the TTL like a success. Test: two sequential requests cause one fetch |
+| `record[key] = typeof value === 'string' ? value : value` | Dead branch, reader noise | Assigned directly; one line less |
+
+| Check | Result | Method |
+|---|---|---|
+| Bun suite | 358 pass, 0 fail, 964 assertions | `bun test` |
+| Per-file isolation | 32, 4, 11, 24, 107 pass; 0 fail each | `bun test tests/<file>.test.ts` |
+| Proxy | 180 pass, 0 fail | `npm run test:proxy` |
+| Package | PASS, 16 files, 175 276 bytes | `npm run check:pack` |
+
+Not checked by the audit: the docs as claims, the tests line by line, and
+`scripts/capture-proxy.ts` beyond halfway. It also left three smaller notes
+recorded rather than fixed: a harmless Node deprecation warning from
+`check-package.mjs`, `.tmp` files a hard crash can leave beside a cache write,
+and an unreachable command-fallback branch in `resolveConfig`.
 
 ## Provenance and prior art
 
