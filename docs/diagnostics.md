@@ -150,7 +150,7 @@ to succeed, report the change; do not treat it as a local fault.
 | Item | Location | Notes |
 |---|---|---|
 | Id token, refresh token, expiry, tenant | OMP's credential store under `~/.omp/agent` | Keyed by the exact provider id; written only by OMP |
-| Vibe API key | The same store, marked as an API-key credential | Long-lived, no refresh token |
+| Vibe API key | The same store, stored as an OAuth-shaped credential with `mode: "api_key"` | Long-lived, no refresh token |
 | Organization and workspace ids | Identity-suffixed metadata under the active profile's OMP agent directory | Mode `0600`; bound to profile/endpoint/credential; requests use the selected token's binding |
 | Seat and API meters | Native host usage cache plus identity-bound metadata fallback | Mode `0600` for metadata; additionally workspace-bound; no selected credential means no displayed meter |
 | Credential block | OMP's agent database, table `auth_credential_blocks` | Written by OMP after a refresh throw |

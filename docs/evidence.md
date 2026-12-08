@@ -279,7 +279,7 @@ wire field was added.
 |---|---|---|
 | A `before_provider_request` replacement payload could erase the plan billing block | Actual `19.4.9` host control sent `/chat/completions` with no `metadata` | The wrapper snapshots the plan metadata before caller hooks and re-stamps `client_name`/`call_source`; replacement fields still win otherwise |
 | A published 128 000 cap was sent as the host's generic 64 000 cap | `zai-glm-5-3` implicit `64 000` on the production endpoint | Request-local compat opts into `clampOutputToModelMax` for non-planning rows; implicit and explicit 128 000 stay 128 000 |
-| A rejected credential's stored roster could be resurrected by a later failure | `401` then `500` served the revoked credential's `stale-model` | `401`/`403` retires the scoped roster; per-scope attempt ordering stops a slower older success from overwriting a newer roster |
+| A rejected credential's stored roster could be resurrected by a later failure | `401` then `500` serves no rows | `401`/`403` replaces the scoped roster with an empty snapshot; per-scope attempt ordering stops a slower older success from overwriting it |
 | A roster stamped in the future never aged out after a clock rollback | Future `at` bypassed the 30-day TTL | Future stamps are rejected on read; regression covers it |
 
 Usage selection had a matching set of races: a report landing after an account
@@ -505,13 +505,15 @@ recorded above.
 
 | Claim | Result | Method |
 |---|---|---|
-| Static reviewed default carries exact rows | Six reviewed rows; no discovery request | Isolated OMP 19.4.9 profile, synthetic OAuth credential |
+| Static opt-out carries exact rows | Six reviewed rows; no discovery request | Isolated OMP 19.4.9 profile, synthetic OAuth credential |
 | OAuth-gated modifier restores per-row pricing | Reviewed free row `pricingStatus: free`; paid rows `fixed`; no sentinel visible | `omp --profile modifier-test models mistral-vibe --json` |
 | Unreviewed null limits | Modifier returns null planning caps/context; unit projection with a synthetic unreviewed row | `bun test` |
-| Existing API-key credential | The default provider rule labels the static free row; live mode migrates a single unambiguous row to OAuth on session start | Host source and the stored credential type; `omp --profile omp-dev models` before/after the rule |
+| Existing API-key credential | The static opt-out's provider rule labels its free row; live mode migrates a single unambiguous row to OAuth on session start | Host source and the stored credential type; `omp --profile omp-dev models` before/after the rule |
 | Legacy API-key migration | Isolated temp profile imported a synthetic `api_key`; after a session start, `omp token mistral-vibe --list` listed an OAuth credential | Supported host auth API; no token printed |
+| Migration race | A login row written during the awaited key read survives; the atomic OAuth upsert is skipped | `bun test tests/legacy-migration.test.ts` |
+| Live provider isolation | A non-Vibe row passed through the live modifier while the Vibe block was replaced | `bun test` mixed-provider projection regression |
 | Live bootstrap fallback | Live mode plus loopback failure returned the six reviewed rows; free row `free`; sentinel absent | Isolated profile; `MISTRAL_VIBE_BASE=http://127.0.0.1:1/v1` |
-| Offline suite after the projection | 325 Bun pass, 844 assertions; 173 proxy pass | `bun test`; `npm run test:proxy` |
+| Offline suite after the projection | 331 Bun pass, 853 assertions; 173 proxy pass | `bun test`; `npm run test:proxy` |
 | Live paid seat turn | `native-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/deepseek-v4-1-flash-1017 --no-session` |
 | Live free seat turn | `free-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/zai-glm-5-3-flash-vibe-free --no-session` |
 | Live paid turn after the static free rule | `final-live-ok`, exit 0 | `omp --profile omp-dev -p ... --model mistral-vibe/deepseek-v4-1-flash-1017 --no-session` |
@@ -521,8 +523,9 @@ recorded above.
 The isolated test profile imported a synthetic OAuth credential through the
 supported `omp auth import` path; no real token, network call, or inference was
 used. The profile was disposable and removed after the read. Live membership is
-the default; its projection replaces provider-keyed cached rows, while the
-`MISTRAL_VIBE_LIVE_MODELS=0` static path avoids discovery and host cancellation.
+the default; its projection replaces this provider's cached rows while other
+providers pass through, and the `MISTRAL_VIBE_LIVE_MODELS=0` static path avoids
+discovery and host cancellation.
 
 ## R18 Open questions
 

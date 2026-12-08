@@ -2,7 +2,7 @@
 
 The plugin registers Mistral Vibe as an ordinary Oh My Pi (OMP) provider. This
 page records the host surface it depends on, what that surface accepts, and how to
-re-check it on a new host release. The current checkout (`0.2.3`) was tested on
+re-check it on a new host release. The current checkout (`0.3.0`) was tested on
 OMP `19.4.9`, including native request limits, cancellation, retry, catalogue,
 TUI, and live seat-billing controls. Earlier `19.4.8` and older observations
 remain historical; see
@@ -127,7 +127,7 @@ Live membership consequences:
 | Successful roster | Exactly the returned ids become addressable; a reviewed id keeps reviewed price, name, and output policy |
 | Successful empty roster | Empty picker. Distinct from failure; no reviewed rows return |
 | Failure | The last roster stored for the same profile, endpoint, credential, and tenant; with none, the reviewed rows, labelled `reviewed fallback` |
-| `401` / `403` | Empty roster; the scoped roster is retired so a later failure serves reviewed rows instead of the revoked live list |
+| `401` / `403` | Empty roster; the retired empty snapshot also serves no rows on a later failure, so the revoked live list cannot return |
 | Cancellation or deadline | Nothing published or persisted |
 | One malformed live entry | That entry is skipped; the other entries stay live |
 | Top-level payload that is not a catalogue | The attempt is a failure and fallback applies |
@@ -149,10 +149,11 @@ Remaining limits:
   row without that hook.
 - **Live cache/cancellation.** The host's discovery cache is provider-keyed for
   roughly two hours and can suppress a network refresh, and it passes no abort
-  signal to `fetchDynamicModels`. The live projection replaces cached rows with
-  the current credential's scoped roster, so another account's ids are not shown;
-  a stale scoped roster is the remaining freshness risk. `MISTRAL_VIBE_LIVE_MODELS=0`
-  avoids both host dependencies.
+  signal to `fetchDynamicModels`. The live projection replaces this provider's
+  cached rows with the current credential's scoped roster and passes other
+  providers through, so another account's ids are not shown; a stale scoped
+  roster is the remaining freshness risk. `MISTRAL_VIBE_LIVE_MODELS=0` avoids
+  both host dependencies.
 - **Vendor policy.** Seat attribution remains measured behavior, not a guarantee.
 
 The plugin-side safeguards remain: identity is captured before the first await;
@@ -279,7 +280,7 @@ metadata file can supply another account's headers.
 | Mistral API | `https://api.mistral.ai/v1` | Vendor contract | Field strictness and the allowance split are the vendor's |
 
 Earlier versions are not maintained. The extension's own version is in
-`package.json` (`0.2.3`); the evidence for each row is in
+`package.json` (`0.3.0`); the evidence for each row is in
 [evidence.md](evidence.md#r5-omp-1948-recheck) and
 [evidence.md](evidence.md#r10-omp-1949-compatibility-recheck).
 
@@ -386,9 +387,9 @@ outcome comes before adjusting the provider.
 
 | Gap | Effect | Workaround |
 |---|---|---|
-| Legacy API-key label | OMP skips `modifyModels` for an API-key credential | Re-login once; new browser/pasted keys are OAuth-shaped |
-| Live discovery cache (about two hours) | Only with `MISTRAL_VIBE_LIVE_MODELS=1`; plain `omp models` can show a previous credential's roster | Keep the reviewed default; `session_start` forces an online refresh in live mode |
-| No host cancellation signal for discovery | Only with live mode; a slow fetch is bounded by the plugin deadline | Keep the default reviewed path, or set `MISTRAL_VIBE_HTTP_TIMEOUT_MS` above real latency |
+| Legacy API-key label | A multi-account store can skip the session-start migration | Re-login once; a single row is migrated automatically |
+| Live discovery cache (about two hours) | In live mode (the default), plain `omp models` can show a previous credential's roster | `session_start` and the modifier replace it with the scoped roster; set `MISTRAL_VIBE_LIVE_MODELS=0` for the reviewed table |
+| No host cancellation signal for discovery | In live mode, a slow fetch is bounded by the plugin deadline | Set `MISTRAL_VIBE_LIVE_MODELS=0` to avoid discovery, or set `MISTRAL_VIBE_HTTP_TIMEOUT_MS` above real latency |
 | Reviewed enrichment drift | A price, name, or output policy can lag the vendor page | Re-read the seat catalogue and vendor pages before a release; membership needs no release |
 | Monthly footer | Native whitelist excludes `mistral-vibe` | Keep the thin footer consuming native reports |
 | PAYG/informational limits | Host lacks informational-only limit semantics | Enforce only explicit non-PAYG seat; keep other counters in metadata/notes |

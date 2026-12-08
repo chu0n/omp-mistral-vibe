@@ -25,6 +25,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Proxy tests
+        run: npm run test:proxy
+
       # Trusted publishing needs npm 11.5 or newer on the runner.
       - run: npm install --global npm@latest
 

@@ -8,6 +8,8 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
 ### Changed
 
 - The default membership is the live Vibe roster; `MISTRAL_VIBE_LIVE_MODELS=0`
@@ -17,12 +19,15 @@ counts and acceptance matrices are not repeated here.
   API-key marker, so OMP's supported `oauth.modifyModels` hook can run in live
   mode. Session start migrates a single legacy API-key row through the supported
   auth API; the `MISTRAL_VIBE_LIVE_MODELS=0` static path labels the free row
-  without the hook.
+  without the hook. — [`f79efb4`](https://github.com/chu0n/omp-mistral-vibe/commit/f79efb4), [`d98a955`](https://github.com/chu0n/omp-mistral-vibe/commit/d98a955), [`2135a85`](https://github.com/chu0n/omp-mistral-vibe/commit/2135a85)
 - The modifier restores `pricingStatus` and null unreviewed planning limits after
-  the host allowlist rebuild, and replaces provider-keyed cached rows with the
-  current credential's scoped roster; no host patch is used.
+  the host allowlist rebuild, and replaces this provider's provider-keyed cached
+  rows with the current credential's scoped roster while passing every other
+  provider through; no host patch is used. — [`5efef84`](https://github.com/chu0n/omp-mistral-vibe/commit/5efef84), [`f79efb4`](https://github.com/chu0n/omp-mistral-vibe/commit/f79efb4)
 - Consolidated the reader-facing documentation to one page per task and one
   evidence ledger. — [`5cf2fca`](https://github.com/chu0n/omp-mistral-vibe/commit/5cf2fca8ac11e921df9e70c3a0f3c81819d10dc4)
+- The check workflow runs on Ubuntu and Windows for `main` and `dev`; the release
+  workflow runs the proxy suite before publishing. — [`f758e57`](https://github.com/chu0n/omp-mistral-vibe/commit/f758e57)
 
 ### Fixed
 
@@ -34,6 +39,10 @@ counts and acceptance matrices are not repeated here.
   and control-plane JSON is bounded. — [`5ef815f`](https://github.com/chu0n/omp-mistral-vibe/commit/5ef815f419b707b4f06db93b3dd16afb050b01fb)
 - The proxy suite lists its seven test files explicitly, so Node 22 runs it on
   Linux and Windows. — [`7a2bd8f`](https://github.com/chu0n/omp-mistral-vibe/commit/7a2bd8fb2a0b61d0822c12b0161f1ac0072ac73a)
+- The live modifier now returns the whole provider catalog, preserving other
+  providers' rows; the session-start key migration uses the atomic OAuth upsert
+  so a concurrent login cannot be replaced, and a rejected credential's retired
+  roster stays retired when the cache is unwritable.
 
 ## [0.2.3] - 2026-12-08
 

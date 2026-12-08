@@ -3,10 +3,11 @@
  * `api.mistral.ai`, authenticated by a minted Vibe API key (or the unsupported
  * OIDC id token from the device-grant fallback).
  *
- * Membership comes from the host's `fetchDynamicModels` hook: a successful
- * `/model-catalog` response is the roster, so a retired id disappears. The
- * reviewed table in `catalog.ts` supplies prices and output policy, and is the
- * explicit fallback when no live roster is reachable.
+ * Membership comes from the host's `fetchDynamicModels` hook and the modifier's
+ * credential-scoped roster: a successful `/model-catalog` response is the
+ * roster, so a retired id disappears. The reviewed table in `catalog.ts`
+ * supplies prices and output policy, and is the explicit fallback when no live
+ * roster is reachable.
  *
  * The client identity in `vibeMetadata()` mirrors what the Vibe CLI sends
  * (docs/protocol.md): the API bills the seat on it, so nothing here is
@@ -37,6 +38,7 @@ import {
   reviewedCatalogue,
   type PlanModelConfig,
 } from "./catalog.js";
+import { cachedTenantForAccess } from "./plan.js";
 
 /** Discovery context a newer host may supply; stock 19.4.9 calls the hook with only the key. */
 export interface CatalogueDiscoveryContext {
@@ -50,10 +52,11 @@ const VIBE_VERSION = process.env.MISTRAL_VIBE_VERSION?.trim() || "3.2.1";
 /** Stable client affinity; selected-credential tenant headers belong to the stream. */
 const SESSION_ID = randomUUID();
 /**
- * Live discovery is opt-in: its roster cache is keyed by provider (not
- * credential) and the host passes its fetch no abort signal. Reviewed rows are
- * the default membership, so `MISTRAL_VIBE_LIVE_MODELS=1` restores the live
- * catalog and those two behaviors.
+ * Live discovery is the default: membership follows the seat catalogue. Its
+ * roster cache is keyed by provider, not credential, and the host passes its
+ * fetch no abort signal; `projectLiveModels` replaces the cached rows with the
+ * current credential's scoped roster. Set `MISTRAL_VIBE_LIVE_MODELS=0` for the
+ * deterministic reviewed table.
  */
 const LIVE_MODELS_ENV = "MISTRAL_VIBE_LIVE_MODELS";
 
@@ -156,11 +159,10 @@ export function projectLiveModels<T extends ModelRow>(models: T[], credentials: 
   const template = models.find(
     (model) => model.provider === PLAN_PROVIDER_ID && model.id === BOOTSTRAP_MODEL_ID,
   ) ?? models.find((model) => model.provider === PLAN_PROVIDER_ID);
-  if (!template) return [];
-  const tenant = typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
-    ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
-    : credentials.tenant;
-  const scoped = readScopedRoster(credentials.access, tenant);
+  if (!template) return models;
+  // Use the same tenant resolution as discovery; otherwise the projection can
+  // read a different cache file than the fetch just wrote.
+  const scoped = readScopedRoster(credentials.access, cachedTenantForAccess(credentials.access));
   const configs = scoped
     ? catalogueFromLive(scoped.entries, vibeMetadata()).models
     : reviewedCatalogue(vibeMetadata()).models;
@@ -179,7 +181,21 @@ export function projectLiveModels<T extends ModelRow>(models: T[], credentials: 
       compatConfig: config.compat,
     }) as T,
   );
-  return projectPlanModels(rows);
+  const live = projectPlanModels(rows);
+  // modifyModels receives and must return the whole provider catalog. Replace
+  // this provider's block in place; every other provider's rows pass through.
+  const projected: T[] = [];
+  let placed = false;
+  for (const model of models) {
+    if (model.provider !== PLAN_PROVIDER_ID) {
+      projected.push(model);
+    } else if (!placed) {
+      projected.push(...live);
+      placed = true;
+    }
+  }
+  if (!placed) projected.push(...live);
+  return projected;
 }
 
 
@@ -189,7 +205,7 @@ interface PlanProviderConfig {
   baseUrl: string;
   headers: Record<string, string>;
   models: PlanModelConfig[];
-  /** Provider-wide catalog policy; the default static table has one zero-rate row. */
+  /** Provider-wide catalog policy; the static table has one zero-rate row. */
   rules?: Record<string, unknown>;
   oauth: PlanOAuthConfig;
   fetchDynamicModels?: (
@@ -272,7 +288,8 @@ export function createPlanProvider(nativeStream?: Parameters<typeof createPlanSt
       "x-affinity": SESSION_ID,
     },
     // A bootstrap row makes the supported `modifyModels` hook register; the
-    // projection removes it. Static reviewed rows are the default membership.
+    // projection removes it. Live membership is the default; the static opt-out
+    // registers the reviewed rows instead.
     models: live ? [BOOTSTRAP_MODEL] : reviewedCatalogue(vibeMetadata()).models,
     // Static membership has exactly one zero-rate row. A provider-wide free
     // state makes that row render correctly even for a legacy API-key login,

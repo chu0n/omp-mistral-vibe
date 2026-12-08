@@ -125,7 +125,7 @@ state:
 | Unreviewed all-zero row | `unknown`; never invented as free |
 | Any rate non-zero | `fixed` (the rates alone decide) |
 
-The static default also sets a provider-wide `pricing-status: free` rule. Because
+The static opt-out also sets a provider-wide `pricing-status: free` rule. Because
 only the reviewed free row has zero rates, it renders correctly without relying on
 the OAuth-only hook, including for a legacy API-key login. In live mode the
 provider registers a non-empty `models` bootstrap and the OAuth-gated modifier;
@@ -241,9 +241,9 @@ are in [protocol.md](protocol.md#prompt-cache).
 ## The free tier
 
 `zai-glm-5-3-flash-vibe-free` is the only reviewed zero-priced id. Its four rates
-must stay at 0 so its seat identity stays explicit in the table. The default
-provider rule declares the zero-rate state free; in live mode the OAuth-gated
-modifier sets it after the host rebuild. It shares the GLM 5.3 Flash ladder (`low`,
+must stay at 0 so its seat identity stays explicit in the table. The static
+opt-out's provider rule declares the zero-rate state free; in live mode the
+OAuth-gated modifier sets it after the host rebuild. It shares the GLM 5.3 Flash ladder (`low`,
 `high`, `max`) and the 262,144-token window.
 
 The 2026-12-08 live check also observed a seat-meter increase around the free id.

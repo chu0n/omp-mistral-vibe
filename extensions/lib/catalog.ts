@@ -420,6 +420,7 @@ interface StoredRoster {
 }
 
 function readRoster(path: string): StoredRoster | undefined {
+  if (retiredRosters.has(path)) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<StoredRoster>;
     if (!Number.isFinite(parsed.at) || !Array.isArray(parsed.entries)) return undefined;
@@ -456,13 +457,15 @@ function readRoster(path: string): StoredRoster | undefined {
   }
 }
 
-function writeRoster(path: string, entries: readonly LiveCatalogueEntry[]): void {
+function writeRoster(path: string, entries: readonly LiveCatalogueEntry[]): boolean {
   try {
     mkdirSync(dirname(path), { recursive: true });
     const stored: StoredRoster = { at: Date.now(), entries: [...entries] };
     writeFileSync(path, JSON.stringify(stored), { mode: 0o600 });
+    return true;
   } catch {
     // A live roster is valid even when the convenience cache is unwritable.
+    return false;
   }
 }
 
@@ -473,7 +476,8 @@ function writeRoster(path: string, entries: readonly LiveCatalogueEntry[]): void
 function publishRoster(path: string, order: number, entries: readonly LiveCatalogueEntry[]): void {
   if (order <= (rosterWrites.get(path) ?? 0)) return;
   rosterWrites.set(path, order);
-  writeRoster(path, entries);
+  if (writeRoster(path, entries)) retiredRosters.delete(path);
+  else retiredRosters.add(path);
 }
 
 /** A rejected credential must not keep showing models on a later failure. */
@@ -482,9 +486,11 @@ function retireRoster(path: string, order: number): void {
   // A newer attempt's success is fresher evidence than this rejection.
   if (order < written) return;
   // Persist the empty roster so a later failure or a host-cache hit cannot
-  // resurrect the rejected account's ids.
+  // resurrect the rejected account's ids. If the cache is unwritable, keep the
+  // retirement in memory so this process still refuses the stale roster.
   rosterWrites.set(path, Math.max(written, order));
-  writeRoster(path, []);
+  retiredRosters.add(path);
+  if (writeRoster(path, [])) retiredRosters.delete(path);
 }
 
 /**
@@ -505,6 +511,7 @@ let statusGeneration = 0;
 /** Per-scope attempt order and the newest order that actually wrote a roster. */
 const rosterAttempts = new Map<string, number>();
 const rosterWrites = new Map<string, number>();
+const retiredRosters = new Set<string>();
 
 /** The last discovery attempt, for `/mistral-vibe status`; no credentials. */
 export function catalogueStatus(): CatalogueStatus {
@@ -517,6 +524,7 @@ export function resetCatalogueState(): void {
   lastStatus = { outcome: "unavailable", at: 0, ids: [] };
   rosterAttempts.clear();
   rosterWrites.clear();
+  retiredRosters.clear();
 }
 
 function setStatus(

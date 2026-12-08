@@ -2183,6 +2183,14 @@ test("live projection replaces a provider-keyed host cache with the current cred
   delete process.env.MISTRAL_VIBE_LIVE_MODELS;
   const hostRows = [
     {
+      provider: "anthropic",
+      id: "claude-other",
+      name: "Other provider",
+      input: ["text"],
+      cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+      reasoning: false,
+    },
+    {
       provider: PLAN_PROVIDER_ID,
       id: BOOTSTRAP_MODEL_ID,
       name: "bootstrap",
@@ -2205,7 +2213,7 @@ test("live projection replaces a provider-keyed host cache with the current cred
     expires: Number.MAX_SAFE_INTEGER,
     mode: "api_key",
   });
-  expect(projected.map((row) => row.id)).toEqual(["only-b"]);
+  expect(projected.map((row) => row.id)).toEqual(["claude-other", "only-b"]);
 });
 
 test("the modifier restamps zero-rate pricing and drops the bootstrap sentinel", () => {

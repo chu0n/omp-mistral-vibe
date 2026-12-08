@@ -4,7 +4,7 @@
 
 | Component | Supported | Tested against |
 |---|---|---|
-| OMP extension | `0.2.3` | OMP `19.4.9`; `19.4.1`–`19.4.8` share the surface. `18.14.0` is the typed-thinking minimum, not a full guarantee |
+| OMP extension | `0.3.0` | OMP `19.4.9`; `19.4.1`–`19.4.8` share the surface. `18.14.0` is the typed-thinking minimum, not a full guarantee |
 | Standalone proxy | `0.1.0`, source only (`private: true`) | Node `20.10` or newer |
 | Capture proxy | Repository `main` | Development instrument; not supported for production |
 
@@ -40,8 +40,8 @@ credential the model provider reads:
 
 | Method | Stored credential | Refresh | Tenant |
 |---|---|---|---|
-| Launch browser (console PKCE) | A minted Vibe API key, stored as an `api_key` row | None | Not required |
-| Use an API key | A pasted Vibe API key, stored as an `api_key` row | None | Not required |
+| Launch browser (console PKCE) | A minted Vibe API key, stored as an OAuth-shaped credential with `mode: "api_key"` | None | Not required |
+| Use an API key | A pasted Vibe API key, stored as an OAuth-shaped credential with `mode: "api_key"` | None | Not required |
 | Device code (experimental) | The OIDC id token | A rotating refresh token and an expiry | Organization and workspace discovered at sign-in |
 
 The provider id is `mistral-vibe`, and it is also the one login entry. OMP keys a
@@ -240,9 +240,9 @@ OMP profile rather than relying on strict mode.
   identity that fetched it and is never shared across credentials, workspaces, or
   endpoints. Reviewed ids, prices, and ladders are hand-maintained; a wrong value
   misreports cost or makes a model unavailable; it does not grant access. The
-  default uses reviewed rows; with live discovery, an unreviewed id is included
-  with zero rates, its vendor context and ladder when supplied, and null planning
-  caps; no wire cap is sent. Browser/pasted keys are stored in OMP's OAuth slot
+  default is live discovery; the static opt-out uses reviewed rows. An unreviewed
+  live id is included with zero rates, its vendor context and ladder when
+  supplied, and null planning caps; no wire cap is sent. Browser/pasted keys are stored in OMP's OAuth slot
   with `mode: "api_key"` so the supported row modifier can restore pricing; they
   are still API keys, not refreshable grants.
 

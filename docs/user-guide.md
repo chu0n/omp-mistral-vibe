@@ -14,8 +14,8 @@ then the method: **Launch browser** (recommended), **Use an API key**, or
 
 | Method | What it does | Stored credential |
 |---|---|---|
-| **1. Launch browser** | Mistral's official console sign-in with PKCE, then an exchange for a long-lived Vibe API key | The minted key, stored as an `api_key` credential |
-| **2. Use an API key** | Accepts a Vibe key from Code › Vibe CLI; it must expose a Vibe budget | The key, stored as an `api_key` credential |
+| **1. Launch browser** | Mistral's official console sign-in with PKCE, then an exchange for a long-lived Vibe API key | The minted key, stored as an OAuth-shaped credential with `mode: "api_key"` |
+| **2. Use an API key** | Accepts a Vibe key from Code › Vibe CLI; it must expose a Vibe budget | The key, stored as an OAuth-shaped credential with `mode: "api_key"` |
 | **3. Device code** | OIDC device grant for hosts where the browser flow cannot run; undocumented for third-party clients | Id token, refresh token, expiry, tenant |
 
 From a terminal, `MISTRAL_VIBE_METHOD` selects the method and asks for the warning
@@ -86,7 +86,7 @@ Control verbs stay plain so the art does not interfere.
 
 | Field | Meaning |
 |---|---|
-| `Provider` | `mistral-vibe`, the active roster count, the roster source (`live`, `live, cached`, `live, empty`, `cached live roster`, `reviewed fallback`, `catalogue auth rejected`, `no credential`, `discovery not run`), and the discovery detail |
+| `Provider` | `mistral-vibe`, the active roster count, the roster source (`live`, `live, cached`, `live, empty`, `cached live roster`, `reviewed fallback`, `reviewed default`, `catalogue auth rejected`, `no credential`, `discovery not run`), and the discovery detail |
 | `Endpoint` | The active API base |
 | `Billing` | The Vibe seat: percentage used, amount used, and budget |
 | `API budget` | The API allowance and its cap. A guard, not a target |
