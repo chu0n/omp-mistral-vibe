@@ -78,7 +78,9 @@ export default function (pi: ExtensionAPI): void {
     const quota = await nativeQuota(ctx, (id) => {
       if (revision === displayRevision) displayCredentialId = id;
     });
-    return revision === displayRevision ? quota : undefined;
+    if (revision !== displayRevision) return undefined;
+    if (!quota) clearStatus(ctx);
+    return quota;
   };
   const paint = async (ctx: CommandContext) => {
     const pending = liveQuota(ctx);
@@ -86,7 +88,6 @@ export default function (pi: ExtensionAPI): void {
     const quota = await pending;
     if (revision !== displayRevision) return;
     if (quota) paintStatus(ctx, quota);
-    else clearStatus(ctx);
   };
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.hasUI) await paint(ctx as unknown as CommandContext);
@@ -241,11 +242,11 @@ async function nativeQuota(
   selected: (id: number | undefined) => void,
 ): Promise<PlanQuota | undefined> {
   try {
-    const key = await ctx.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID);
+    const key = await withDeadline(Promise.resolve(ctx.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID)), 2_000, undefined);
     if (!key) { selected(undefined); return undefined; }
     const usage = ctx.modelRegistry?.authStorage?.usage;
     if (!usage) return readQuota(key, tenantForAccess(key));
-    const reports = await usage.reports({ provider: PLAN_PROVIDER_ID });
+    const reports = await withDeadline(usage.reports({ provider: PLAN_PROVIDER_ID }), 2_000, undefined);
     const report = reports?.find((entry) => entry.metadata?.credentialKey === usageCredentialKey(key));
     selected(typeof report?.metadata?.credentialId === "number" ? report.metadata.credentialId : undefined);
     return report?.metadata?.vibeQuota as PlanQuota | undefined;
@@ -272,7 +273,7 @@ function planTag(quota: PlanQuota | undefined): string {
 /** `Student · $22.28/$150.00 (14.86% used) | Resets on 2027/01/01` */
 function quotaLine(quota: PlanQuota | undefined): string {
   if (!quota) {
-    return "Vibe seat meters unknown: run /login (Mistral Vibe). They refresh at sign-in and on every token refresh.";
+    return "Vibe seat meters unknown: check /login (Mistral Vibe) and OMP's usage refresh policy.";
   }
   const used = (quota.budget * quota.usedPercent) / 100;
   const format = quotaFormatter(quota);
@@ -393,18 +394,18 @@ function bg(ctx: StatusContext, color: string, text: string): string {
  * the muted border color as a track: `selectedBg` is nearly white on the light
  * theme, and `statusLineBg` vanishes into the row it is drawn on.
  */
-function battery(percent: number, ctx: StatusContext, payg: boolean): string {
+function battery(percent: number, ctx: StatusContext, payg: boolean | undefined): string {
   const clamped = Math.max(0, Math.min(100, percent));
   const rounded = Math.round((clamped / 100) * BATTERY_LEVELS.length);
   const step =
     clamped >= 100 ? BATTERY_LEVELS.length : clamped > 0 ? Math.min(7, Math.max(1, rounded)) : 0;
   const glyph = step === 0 ? " " : BATTERY_LEVELS[step - 1];
-  const color = payg || clamped < 75 ? "accent" : clamped < 90 ? "warning" : "error";
+  const color = payg === undefined ? "muted" : payg || clamped < 75 ? "accent" : clamped < 90 ? "warning" : "error";
   return bg(ctx, "borderMuted", fg(ctx, color, glyph));
 }
 
 /** Ten accent blocks over muted unused cells; one battery cell when narrow. */
-function usageBar(percent: number, ctx: StatusContext, payg = false): string {
+function usageBar(percent: number, ctx: StatusContext, payg: boolean | undefined): string {
   if (barStyle() === "mini") {
     return battery(percent, ctx, payg);
   }
@@ -415,7 +416,7 @@ function usageBar(percent: number, ctx: StatusContext, payg = false): string {
   const partial = full < BAR_CELLS && rest > 0 ? SUB_BLOCKS[rest] : "";
   const used = "█".repeat(full) + partial;
   const unused = "░".repeat(BAR_CELLS - full - (partial ? 1 : 0));
-  return fg(ctx, "accent", used) + fg(ctx, "muted", unused);
+  return fg(ctx, payg === undefined ? "muted" : "accent", used) + fg(ctx, "muted", unused);
 }
 
 function compactMoney(quota: PlanQuota, value: number): string {
@@ -465,7 +466,7 @@ function quotaStatus(quota: PlanQuota, ctx: StatusContext): string {
   const head = icon ? `${dot} ${icon}` : dot;
   const plan = planTag(quota);
   const label = fg(ctx, "muted", `Mistral Vibe${plan ? ` (${plan})` : ""}: `);
-  const suffix = prefs.context ? contextSuffix(ctx) : "";
+  const suffix = (quota.payg === undefined ? " · PAYG ?" : "") + (prefs.context ? contextSuffix(ctx) : "");
   if (prefs.mode === "bar") {
     const percent = Math.floor(quota.usedPercent);
     const used = (quota.budget * quota.usedPercent) / 100;
@@ -593,38 +594,11 @@ async function probe(url: string, key: string | undefined): Promise<string> {
       },
       signal: boundedSignal(),
     });
+    await response.body?.cancel().catch(() => {});
     if (response.status === 520) return "HTTP 520 (Cloudflare outage)";
-    if (response.ok) return `HTTP ${response.status}`;
-    return `HTTP ${response.status}${probeDetail(await response.text())}`;
+    return `HTTP ${response.status}`;
   } catch {
     return "unreachable";
   }
 }
 
-/** A short reason for a failed probe; never an entire HTML error page. */
-function probeDetail(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) return "";
-  try {
-    const payload = JSON.parse(trimmed) as Record<string, unknown>;
-    const detail = payload.detail ?? payload.message ?? payload.error;
-    const value =
-      typeof detail === "string"
-        ? detail
-        : Array.isArray(detail)
-          ? detail
-              .map((item) =>
-                item && typeof item === "object" && "msg" in item
-                  ? String((item as { msg?: unknown }).msg ?? "")
-                  : "",
-              )
-              .filter(Boolean)
-              .join("; ")
-          : "";
-    if (value) return ` (${value.slice(0, 80)})`;
-  } catch {
-    // A non-JSON body is not evidence; keep the first line only.
-  }
-  if (trimmed.startsWith("<")) return " (upstream error page)";
-  return ` (${trimmed.replace(/\s+/g, " ").slice(0, 80)})`;
-}

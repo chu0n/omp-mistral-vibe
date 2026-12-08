@@ -56,19 +56,19 @@ probe results, and `Session <first eight characters>`.
 | Probe result | Meaning | Action |
 |---|---|---|
 | `HTTP 200` on both | The base URL is right and the credential is accepted | None |
-| `HTTP 401 (<reason>)` | The bearer was rejected: an expired or invalid id token, or missing tenant headers | Sign in again; check the tenant cache |
-| `HTTP 402 (<reason>)` | A billing condition on the account | Read the code and both meters before concluding anything about request shape |
-| `HTTP 404 (<reason>)` | No such path at this base URL | The base must end in `/v1`; the capture proxy has no budget route |
-| `HTTP 422 (<reason>)` | A body field was rejected | These probes send no body, so the base URL is not the Mistral API |
-| `HTTP 429 (<reason>)` | Throttled | Retry later |
-| `HTTP 5xx (<reason>)` | Upstream failure | Retry once, then read this page |
+| `HTTP 401` | The bearer was rejected: an expired or invalid id token, or missing tenant headers | Sign in again; check the selected credential's tenant |
+| `HTTP 402` | A billing condition on the account | Read both meters before concluding anything about request shape |
+| `HTTP 404` | No such path at this base URL | The base must end in `/v1`; the capture proxy has no budget route |
+| `HTTP 422` | A body field was rejected | These probes send no body, so the base URL is not the Mistral API |
+| `HTTP 429` | Throttled | Retry later |
+| `HTTP 5xx` | Upstream failure | Retry once, then read this page |
 | `HTTP 520 (Cloudflare outage)` | Cloudflare could not reach the origin | Wait for recovery; a `520` on the token endpoint can cost one sign-in |
 | `unreachable` | The request threw before answering: DNS, TLS, a stopped proxy, or the deadline | Check the network, the proxy, and the base URL |
 | `timeout` | The probe outlived its deadline without settling | Treat as unreachable; the deadline is 15 s plus a one-second margin |
 
-A failed probe appends a short reason in parentheses, at most 80 characters,
-taken from the JSON `detail`, `message`, or `error` field. An HTML error page is
-collapsed to `(upstream error page)`, so the status code carries the meaning.
+Probes report status codes only and discard response bodies, including JSON
+error details. Upstream error text can contain credentials or account-adjacent
+identifiers, so the command never echoes it. The Cloudflare label is fixed text.
 
 Two limits matter when reading the result. The probes send no `user-agent`
 override, no affinity header, and no metadata block, so neither is a chat

@@ -42,7 +42,7 @@ Then, inside a new OMP session:
 /login   →   Mistral Vibe   →   yes (risk gate)   →   1 (launch browser)
 ```
 
-That is the whole setup: the browser approves Mistral's official sign-in, the console mints a long-lived Vibe API key, and every OMP turn afterwards reaches the plan's Vibe seat. Working on the source instead? `git clone https://github.com/chu0n/omp-mistral-vibe` and run `omp plugin link .` in the checkout.
+That is the whole setup: the browser approves Mistral's official sign-in, the console mints a long-lived Vibe API key, and turns through **Mistral Vibe** carry the client shape that reached the Vibe seat in the dated [billing checks](docs/evidence.md#paid-catalogue-and-billing-recheck-2026-12-08). This is measured behavior, not a routing guarantee. Working on the source instead? `git clone https://github.com/chu0n/omp-mistral-vibe` and run `omp plugin link .` in the checkout.
 
 Needs OMP, a Mistral account with an active Vibe plan or a Vibe API key, and nothing else. No runtime dependencies, no build step.
 
@@ -131,8 +131,8 @@ The request-shape approach is not new. Public projects including `dumbzombies/vi
 - Three sign-in methods behind one **Mistral Vibe** entry, all behind the same risk gate, each prompt drawn as its own framed panel.
 - Browser sign-in uses PKCE against `MISTRAL_VIBE_CONSOLE` (default `console.mistral.ai`), validates the returned URLs, polls with retry and backoff, and stores the minted long-lived API key.
 - API-key login validated against `GET /v1/models` and the budget endpoint; a key without a Vibe budget is refused.
-- Experimental device-grant login with tenant discovery, single-use refresh rotation, and tenant resolution before the token POST.
-- A seat meter in the status bar, refreshed at session start, after every turn, and every ten minutes, labelled with the plan name.
+- Experimental device-grant login with tenant discovery, confirmed Vibe-budget validation, single-use refresh rotation, and tenant resolution before the token POST.
+- A plan-labelled seat meter read from OMP's native usage cache at session start, after turns, and on commands; OMP owns refresh policy.
 - Every catalogue model with Mistral list prices, per-model context windows, and per-model reasoning levels.
 - Reasoning clamping, so a level the picker offers is always one the model accepts.
 - Typed thinking parts rendered through OMP's `mistralReasoningContentParts` compat flag.
@@ -223,7 +223,7 @@ The threat model, logging rules, proxy exposure model, and private reporting cha
 
 | Requirement | Detail |
 |---|---|
-| OMP | Tested release: `19.4.4`. `19.4.1` and `19.4.2` share the extension surface, as does the newer `19.4.5`. `18.14.0` or newer is required for typed thinking parts. |
+| OMP | Current checkout tested on `19.4.8`, including live catalogue and billing checks. Earlier `19.4.4` checks remain historical. `18.14.0` or newer is required for typed thinking parts; that minimum is not a full compatibility test. |
 | A Mistral account with an active Vibe plan, or a Vibe API key | A key is generated from Code › Vibe CLI; it must expose a Vibe budget. |
 | Bun | Runs the test suite and the capture proxy. OMP loads the TypeScript extension itself. |
 | Node.js `20.10` or newer | Only for the optional standalone proxy. |

@@ -33,12 +33,12 @@ keyring gates remain. Commands and confidence classes are in
 | Proxy version | `0.1.0`, `private: true`, source only |
 | Runtime dependencies | None in either package |
 | License | MIT, held by the repository owner |
-| Offline tests | `bun test`: 238 pass, 0 fail, 9 files. `npm run test:proxy`: 142 pass, 0 fail |
+| Offline tests | Review follow-up: 105 Bun extension tests and 76 Node adapter/HTTP tests pass; earlier full-suite 238/142 counts remain historical. Commands and scope are in the evidence ledger |
 | Host plugin doctor | `omp --profile omp-dev plugin doctor`: 3 ok, expected `package_manifest: Not created yet` warning, 0 errors; keep the checkout link |
 | Release status | `0.1.2` is `latest` on npm with signed provenance; every version has a GitHub release |
 | CI | `.github/workflows/release.yml`, triggered by a `v*` tag |
 
-The current offline counts above are recorded in the evidence ledger. Release
+The latest scoped acceptance above is recorded in the evidence ledger. Release
 and older verification tables below remain historical. Two early publications
 were recorded: `0.1.0` locally and `0.1.1` from the workflow with provenance.
 The npm package page carries the README as it stood at publish time, so a README
@@ -129,9 +129,9 @@ sign-in return a plain Vibe API-key string, which OMP stores as an `api_key`
 credential (no expiry, refresh token, or tenant). The API-key method validates
 the key with `GET /models` and then requires a numeric
 `vibe_budget.usage_percentage`; a key without a Vibe budget is refused and is
-not stored. The device grant returns an OAuth object with the OIDC id token,
-refresh token, expiry, tenant, and subject. All three write the one
-`mistral-vibe` credential.
+not stored. The device grant also requires a confirmed Vibe budget before
+returning an OAuth object with the OIDC id token, refresh token, expiry, tenant,
+and subject. All three write the one `mistral-vibe` credential.
 
 **OIDC lifecycle correction.** The extension resolves the selected tenant and
 convenience quota before a rotating refresh POST. That POST now runs once:
@@ -139,6 +139,10 @@ no automatic replay on `429`, `5xx`, or ambiguous network failure. No
 asynchronous validation follows rotation. Discovery/poll/sign-in retries remain
 separate. Cancellation in final validation returns no credential or metadata
 writes. OMP still owns persistence after return; a lost rotation can need login.
+
+An abort or timeout after the server consumes the rotating token can still
+discard the successor before OMP persists it; that requires a new login.
+The pre-POST ordering does not eliminate this separate loss window.
 
 **Native integration.** Provider `stream` registration delegates once to OMP's
 public OpenAI adapter after composing caller `onPayload`. Provider headers
@@ -693,19 +697,20 @@ Run from the repository root.
 git status --short
 bun test
 npm run test:proxy
-omp plugin doctor
+omp --profile omp-dev plugin doctor
 ```
 
-Expected on a clean `main`:
+Expected in the local `dev` checkout, without touching the default profile:
 
 | Command | Expected |
 |---|---|
-| `bun test` | 179 pass, 0 fail, 7 files |
-| `npm run test:proxy` | 115 pass, 0 fail, 6 files |
-| `omp plugin doctor` | `Summary: 5 ok, 0 warnings, 0 errors` in the tested profile, including `plugin:omp-mistral-vibe`; the total includes every installed plugin |
-| `git status --short` | Clean; `main` tracks `origin/main` |
-| `npm view omp-mistral-vibe version` | `0.1.2` |
-| `npm view omp-mistral-vibe@0.1.2 dist.attestations` | a `slsa.dev/provenance/v1` attestation |
+| `bun test` | All tests pass; current dated counts are in [the evidence ledger](docs/evidence.md) |
+| `npm run test:proxy` | All tests pass on Node; current dated counts are in the ledger |
+| `omp --profile omp-dev plugin doctor` | No errors; the checkout link has one expected `package_manifest: Not created yet` warning |
+| `git status --short` | Local `dev`; owner preview changes are not a reason to revert files or push |
+
+Registry versions and attestations above are historical release records, not
+checks to run against the network during offline acceptance.
 
 ### Provider, with a credential
 

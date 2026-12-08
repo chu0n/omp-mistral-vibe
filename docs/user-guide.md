@@ -50,9 +50,14 @@ $<used>/$<budget> (<percent>% used) | Resets on <YYYY/MM/DD>
 - The currency comes from the meter, formatted with a fixed `en-US` locale and a narrow symbol.
 - A missing reset timestamp prints `unknown`.
 - A cached reading older than 30 minutes adds `Measured <n> minutes ago; run /mistral-vibe quota to refresh.`
-- With no live read and no cache, the command prints `Vibe seat meters unknown: run /login (Mistral Vibe). They refresh at sign-in and after every turn.`
+- With no selected report, the command prints `Vibe seat meters unknown: check /login (Mistral Vibe) and OMP's usage refresh policy.`
 
-A failed meter read may reuse only a cache matching the selected credential and workspace. Without a selected credential, no meter is shown.
+When the host usage service exists, its empty or failed report is authoritative:
+the command does not fetch directly or revive a disk reading. A host without
+that service may read only a cache matching the selected credential and
+workspace. Without a selected credential, no meter is shown. Each credential
+lookup and host report read has a two-second display deadline; timeout clears
+the row and a late result cannot repaint it.
 
 ## The status bar
 
@@ -67,7 +72,7 @@ The provider paints a thin custom row at session start, after turns, and on comm
 
 - The leading `●` is accent while the meters are under 30 minutes old and becomes `○` when the cache is older.
 - The ten-cell bar fills with accent blocks and leaves muted cells; it collapses to a single bottom-filled cell under 80 columns.
-- The narrow battery cell uses accent below 75%, warning from 75%, and error from 90%. Pay-as-you-go accounts stay accent because usage past 100% is billed rather than paused.
+- With confirmed pay-as-you-go off, the narrow battery uses accent below 75%, warning from 75%, and error from 90%. Confirmed PAYG stays accent. Unknown PAYG uses a neutral bar and appends `· PAYG ?` in both text and bar modes; it does not imply an enforced cap.
 - The default icon is a fox glyph. Set `MISTRAL_VIBE_ICON` to any glyph your font renders in one color, or `-` to hide it.
 - The `ctx` suffix comes from OMP's context usage and is off by default because OMP's footer already reports context.
 

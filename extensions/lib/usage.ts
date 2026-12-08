@@ -14,10 +14,10 @@ export const planUsageProvider: UsageProvider = {
   id: PLAN_PROVIDER_ID,
   cacheVersion: 1,
   retainLastGoodOnFailure: false,
-  supports: ({ credential }) => Boolean(credential.type === "oauth" ? credential.accessToken : credential.apiKey),
-  async fetchUsage({ credential, baseUrl, signal }, ctx) {
+  supports: ({ provider, credential }) => provider === PLAN_PROVIDER_ID && Boolean(credential.type === "oauth" ? credential.accessToken : credential.apiKey),
+  async fetchUsage({ provider, credential, baseUrl, signal }, ctx) {
     const access = credential.type === "oauth" ? credential.accessToken : credential.apiKey;
-    if (!access || (baseUrl && baseUrl !== planBaseUrl())) return null;
+    if (provider !== PLAN_PROVIDER_ID || !access || (baseUrl && baseUrl !== planBaseUrl())) return null;
     const tenant = credential.type === "oauth" && credential.orgId && credential.projectId
       ? { organizationId: credential.orgId, workspaceId: credential.projectId }
       : undefined;

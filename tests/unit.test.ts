@@ -1163,7 +1163,7 @@ test("the command reports the cached seat meters", async () => {
     modelRegistry: { getApiKeyForProvider: async () => "token-here" },
     sessionManager: { getSessionId: () => "session-xyz" },
   });
-  expect(failed).toContain("HTTP 401 (Invalid API Key)");
+  expect(failed).toContain("Billing HTTP 401 | Models HTTP 401");
 });
 
 test("provider headers never load an unbound tenant", () => {

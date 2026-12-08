@@ -329,6 +329,62 @@ short account-level observations do not isolate delayed or concurrent usage.
 Live acceptance does not verify advertised context/output ceilings, every
 reasoning level, tool round trips, or authoritative catalogue membership.
 
+## Sequential Vibe review follow-up 2026-12-08
+
+The two exported reviews were sequential passes by one resumed Vibe session,
+not independent reviewers. The second pass's eleven items were checked against
+the checkout and cached OMP `19.4.8` source; hypotheses were not treated as
+reproductions. The owner authorized README corrections while retaining the
+banner preview.
+
+| Review item | Date | Result and method | Class |
+|---|---|---|---|
+| 1 — device tenant after host normalization | 2026-12-08 | The broad login/storage-strips-extras premise is not supported: host OAuth login spreads the returned object and SQLite retains extra fields. Host refresh copies standard identity fields but does not adopt a new custom `tenant`. Added selected `orgId`/`projectId` recovery in `getApiKey` and refresh; synthetic standard-only credential and plain-key isolation regressions pass without workspace discovery | Verified in code — sourceVerified and runtimeReproduced normalized-row control, not a live restart race |
+| 2 — device login without a seat | 2026-12-08 | Device login now refuses an API-budget-only response before returning a credential or writing tenant metadata. Its new synthetic refusal regression and existing successful/cancelled login cases pass | Verified in code — runtimeReproduced |
+| 3 — provider base headers | 2026-12-08 | Not reproduced on supported OMP `19.4.8`: a real installed-host wrapper asserted the provider user agent and affinity already existed at the stream hook; both also reached loopback on a two-request tool round trip. Affinity stayed stable. No redundant base-header export/merge was added | Verified in code — runtimeReproduced negative control |
+| 4 — report credential id | 2026-12-08 | Not reproduced: a synthetic stored key created through the public host credential API in a disposable profile produced a native report whose `metadata.credentialId` matched its stored row. `ai/src/auth/usage.ts:135–138,1039` adds that metadata. No top-level alias or provider-wide undefined-id invalidation was added | Verified in code — sourceVerified and runtimeReproduced negative control |
+| 5 — cancellation after rotation | 2026-12-08 | Existing cancellation contract retained. The response-body abort regression passes; billing/handoff now explicitly state that a server-consumed token can lose its successor on later abort/deadline/termination. Host caller cancellation normally stops waiting rather than cancelling the leased exchange | Verified in code — sourceVerified and runtimeReproduced abort control; no real rotating credential used |
+| 6 — stalled status reads | 2026-12-08 | Credential lookup and native report read each have a two-second display deadline. Separate never-resolving credential/report regressions pass; timeout clears the old row and resolving the promise later cannot repaint it | Verified in code — runtimeReproduced |
+| 7 — stale documentation | 2026-12-08 | Corrected README routing/timer/version claims, the handoff acceptance instructions, tenant-cache cleanup/prefix guidance, and the native-service versus disk-fallback distinction. Historical evidence remains dated rather than rewritten | Verified in code — sourceVerified |
+| 8 — unknown PAYG styling | 2026-12-08 | Mini/full bars use neutral styling for unknown PAYG and text/bar append `PAYG ?`; true/false/unknown rendering regressions pass. Installed TUI showed the marker at 100% in both battery and text forms with a synthetic native report | Verified in code — runtimeReproduced and visual control |
+| 9 — Responses item positions | 2026-12-08 | Fixed a client-index mismatch, not a claimed protocol rule that all deltas have monotonic indexes. Delayed tools receive indexes when published, so added-item order and terminal output positions agree. Mixed tool-first, split-name, delayed-id, reasoning/text regression passes; text still streams before close | Verified in code — runtimeReproduced |
+| 10 — foreign usage provider | 2026-12-08 | Both `supports` and `fetchUsage` reject a different provider. Synthetic API-key/OAuth cases sharing the same endpoint return unsupported/null without fetching | Verified in code — runtimeReproduced |
+| 11 — doctor response disclosure | 2026-12-08 | Doctor now discards all upstream response bodies and reports HTTP status only, retaining its fixed Cloudflare label. Plain text, HTML, JSON detail string/list, and unknown JSON-shape regressions confirm no synthetic private identifier is echoed | Verified in code — runtimeReproduced |
+
+Commands after the final production/test edits:
+
+| Check | Date | Command or call and observed result | Class |
+|---|---|---|---|
+| Extension fixes and their callers | 2026-12-08 | `bun test tests/auth-regression.test.ts tests/unit.test.ts tests/native-regression.test.ts`: 105 pass, 0 fail, 615 assertions, 16.47 seconds | Verified in code |
+| Responses adapter and HTTP callers | 2026-12-08 | `node --test proxy/test/compat.test.mjs proxy/test/server.test.mjs`: 76 pass, 0 fail, 0 skipped, 3.41 seconds, including SSE-error and split/interleaved-tool controls | Verified in code |
+| Actual installed-host header/report attribution | 2026-12-08 | Temporary runner invoked installed OMP `19.4.8` with `--profile omp-dev --no-extensions -e <loopback-harness> --config <provider-isolation-overlay> --no-session --no-context-files --no-skills --no-rules --no-title --offline --no-lsp --tools read --model mistral-vibe/mistral-large-4-0 -p <synthetic-tool-prompt>`; returned `host-ok` and asserted both hook/wire headers, stable affinity, and host-tagged credential id; final runner completed in 1.60 seconds | Verified in code |
+| Actual TUI | 2026-12-08 | Same harness in a terminal, temporary HOME and synthetic native meter: observed battery form `100% … PAYG ?`, then `/mistral-vibe display text` rendered `100.00% … PAYG ?`; exited afterward | Verified in code |
+| Linked checkout | 2026-12-08 | `omp --profile omp-dev plugin doctor`: 3 ok, expected absent-manifest warning, 0 errors | Verified in code |
+| Documentation targets | 2026-12-08 | Relative file-link check over README, HANDOFF, CONTRIBUTING, proxy README, and `docs/`: 18 files, 291 links, 0 missing targets; heading anchors not checked | Verified in code |
+
+The Responses client rationale was checked against openai-node's
+`src/lib/responses/ResponseStream.ts` on `main`, read 2026-12-08:
+`https://raw.githubusercontent.com/openai/openai-node/main/src/lib/responses/ResponseStream.ts`.
+Its added-event handler assigns positions from snapshot output length; indexes
+must stay consistent with final output identity. That unpinned source can drift.
+
+Early versions of the temporary harness could not import extra pi-ai package
+surfaces. The successful harness instead exercised ordinary host dispatch and
+the host's existing public auth namespace; no package or host source was patched
+to make the probe pass. A pinned display-mode environment variable also correctly
+blocked an initial toggle; the final visual control used temporary saved display
+preferences so it could exercise both forms.
+The temporary TUI profile initially hit Windows `EPERM` during cleanup; removal
+succeeded after its terminal exited and closed. Temporary probe source and
+result files were removed.
+
+No vendor inference, new billing measurement, real device sign-in, account
+switch, rotating-credential experiment, or interactive-keyring race ran in this
+follow-up. The default profile was untouched. All host credential writes used
+synthetic strings through the public API in disposable temporary profiles, never
+an external credential-database editor. The earlier live billing evidence still
+describes the earlier checkout, not a renewed guarantee after these corrections.
+
 ## Verification snapshot
 
 Recorded on 2026-12-05 with OMP 19.4.4 and Node 20 or newer for the proxy.

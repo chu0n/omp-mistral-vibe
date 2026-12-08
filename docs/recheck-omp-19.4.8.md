@@ -274,6 +274,12 @@ USD 15 API meter stayed unchanged. This renews the shaped-request billing
 measurement, not F2's invalid-level rejection or F3's authoritative discovery.
 See [the live evidence](evidence.md#paid-catalogue-and-billing-recheck-2026-12-08).
 
+The subsequent [sequential-review follow-up](evidence.md#sequential-vibe-review-follow-up-2026-12-08)
+records seven code corrections, documentation/rotation-risk corrections, and
+installed-host negative controls for the base-header and credential-id claims.
+These controls do not close the distinct F3/F5/F6/F7 gates above.
+
+
 ## Profiles
 
 Two profiles are used for the normal workflow; the recheck used disposable

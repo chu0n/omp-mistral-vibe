@@ -233,3 +233,122 @@ test("empty native reports never bypass host refresh policy or revive scoped dis
     globalThis.fetch = originalFetch;
   }
 });
+
+test("foreign usage providers never probe even when their endpoint and key match", async () => {
+  let fetches = 0;
+  const noFetch = async () => { fetches++; throw new Error("Foreign credentials must not reach billing"); };
+  for (const credential of [
+    { type: "api_key" as const, apiKey: "synthetic-key" },
+    { type: "oauth" as const, accessToken: "synthetic-oauth", orgId: "org-a", projectId: "ws-a" },
+  ]) {
+    const request = { provider: "mistral", baseUrl: "https://api.mistral.ai/v1", credential };
+    expect(planUsageProvider.supports?.(request)).toBe(false);
+    expect(await planUsageProvider.fetchUsage(request, { fetch: noFetch })).toBeNull();
+    expect(planUsageProvider.supports?.({ ...request, provider: PLAN_PROVIDER_ID })).toBe(true);
+  }
+  expect(fetches).toBe(0);
+});
+
+for (const stalled of ["credential", "reports"] as const) {
+  test(`status bounds a stalled ${stalled} read and ignores its late result`, async () => {
+    // Load after the host-only native transport mock.
+    const plugin = (await import("../extensions/index.js")).default;
+    let command: ((args: string, ctx: unknown) => Promise<string>) | undefined;
+    let status: string | undefined = "old account meter";
+    let reportReads = 0;
+    const key = Promise.withResolvers<string>();
+    const reports = Promise.withResolvers<unknown[]>();
+    plugin({
+      registerProvider: () => {},
+      registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
+      on: () => {},
+    } as never);
+    const ctx = {
+      hasUI: true,
+      ui: { setStatus: (_key: string, value: string | undefined) => { status = value; }, notify: () => {} },
+      modelRegistry: {
+        getApiKeyForProvider: () => stalled === "credential" ? key.promise : Promise.resolve("selected-key"),
+        authStorage: { usage: { reports: () => { reportReads++; return reports.promise; } } },
+      },
+    };
+    expect(await command!("quota", ctx)).toContain("meters unknown");
+    expect(status).toBeUndefined();
+    expect(reportReads).toBe(stalled === "reports" ? 1 : 0);
+    key.resolve("selected-key");
+    reports.resolve([{ metadata: { credentialKey: usageCredentialKey("selected-key"), vibeQuota: {
+      usedPercent: 99, budget: 150, currency: "USD", resetAt: "", fetchedAt: Date.now(),
+    } } }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(status).toBeUndefined();
+  });
+}
+
+for (const style of ["mini", "full"]) {
+  test(`unknown PAYG stays neutral and marked in ${style} status rendering`, async () => {
+    // Load after the host-only native transport mock.
+    const plugin = (await import("../extensions/index.js")).default;
+    let command: ((args: string, ctx: unknown) => Promise<string>) | undefined;
+    let status: string | undefined;
+    const colors: Array<[string, string]> = [];
+    const quota = { usedPercent: 100, budget: 150, currency: "USD", resetAt: "", fetchedAt: Date.now(), payg: undefined as boolean | undefined };
+    process.env.MISTRAL_VIBE_BAR = style;
+    plugin({
+      registerProvider: () => {},
+      registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
+      on: () => {},
+    } as never);
+    const ctx = {
+      hasUI: true,
+      ui: {
+        notify: () => {},
+        setStatus: (_key: string, value: string | undefined) => { status = value; },
+        theme: { fg: (color: string, value: string) => { colors.push([color, value]); return value; } },
+      },
+      modelRegistry: {
+        getApiKeyForProvider: async () => "selected-key",
+        authStorage: { usage: { reports: async () => [{ metadata: { credentialKey: usageCredentialKey("selected-key"), vibeQuota: quota } }] } },
+      },
+    };
+    for (const payg of [undefined, false, true]) {
+      quota.payg = payg;
+      colors.length = 0;
+      await command!("display bar", ctx);
+      expect(status?.includes("PAYG ?")).toBe(payg === undefined);
+      const bar = style === "mini" ? "█" : "██████████";
+      expect(colors).toContainEqual([payg === undefined ? "muted" : style === "mini" && payg === false ? "error" : "accent", bar]);
+      await command!("display text", ctx);
+      expect(status?.includes("PAYG ?")).toBe(payg === undefined);
+    }
+  });
+}
+
+test("doctor reports status codes without echoing upstream bodies or identifiers", async () => {
+  // Load after the host-only native transport mock.
+  const plugin = (await import("../extensions/index.js")).default;
+  let command: ((args: string, ctx: unknown) => Promise<string>) | undefined;
+  plugin({
+    registerProvider: () => {},
+    registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
+    on: () => {},
+  } as never);
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const body of [
+      "synthetic-private-identifier",
+      "<html>synthetic-private-identifier</html>",
+      JSON.stringify({ detail: "synthetic-private-identifier" }),
+      JSON.stringify({ detail: [{ msg: "synthetic-private-identifier" }] }),
+      JSON.stringify({ request_id: "synthetic-private-identifier" }),
+    ]) {
+      globalThis.fetch = (async () => new Response(body, { status: 401 })) as typeof fetch;
+      const reply = await command!("doctor", {
+        hasUI: false, ui: {}, modelRegistry: { getApiKeyForProvider: async () => "synthetic-private-credential" },
+      });
+      expect(reply).toContain("Billing HTTP 401 | Models HTTP 401");
+      expect(reply).not.toContain("synthetic-private");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
