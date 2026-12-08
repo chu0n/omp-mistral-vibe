@@ -47,7 +47,7 @@ classes are in
 | Proxy version | `0.1.0`, `private: true`, source only |
 | Runtime dependencies | None in either package |
 | License | MIT, held by the repository owner |
-| Offline tests | Coordinator rerun after the Vibe-parity edits: `bun test` 310 pass, 0 fail, 814 assertions, 11 files; `npm run test:proxy` 163 pass, 0 fail. Earlier 307/162, 290/162, and 238/142 counts remain historical |
+| Offline tests | Coordinator rerun after the Vibe-parity edits: `bun test` 311 pass, 0 fail, 816 assertions, 11 files; `npm run test:proxy` 163 pass, 0 fail. Earlier 310/163, 307/162, and 290/162 counts remain historical |
 | Host plugin doctor | `omp --profile omp-dev plugin doctor`: 3 ok, expected `package_manifest: Not created yet` warning, 0 errors; keep the checkout link |
 | Release status | `0.2.2` is `latest` on npm with signed provenance; every published version has a GitHub release |
 | CI | `.github/workflows/release.yml`, triggered by a `v*` tag |

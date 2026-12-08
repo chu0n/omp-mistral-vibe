@@ -21,6 +21,8 @@ Local changes on `dev`; no release commit or npm publication yet.
   — [`c54166f`](https://github.com/chu0n/omp-mistral-vibe/commit/c54166fa3c)
 - The proxy consumes `stream_options` locally instead of sending it upstream,
   and forwards usage only when the client asks. — [`5454f14`](https://github.com/chu0n/omp-mistral-vibe/commit/5454f14117)
+- Usage now uses the 19.4.9 request-key aggregation and last-good retention
+  hooks, and the footer resets on session switch. — [`50f3fde`](https://github.com/chu0n/omp-mistral-vibe/commit/50f3fde5d0)
 - Evidence and host docs record the source-runtime checks, mock capture, live
   capture, and post-fix paid turn. — [`8973881`](https://github.com/chu0n/omp-mistral-vibe/commit/89738817d6)
 
