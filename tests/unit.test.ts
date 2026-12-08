@@ -2480,6 +2480,45 @@ test("an empty stored roster answers now but is not a transport fallback", async
   expect(catalogueStatus()).toMatchObject({ outcome: "fallback-reviewed", detail: "HTTP 500" });
 });
 
+test("a successful empty roster is membership; a legacy empty file is not", async () => {
+  // 0.3.0 wrote `{entries: []}` on a transient rejection, so an unmarked empty
+  // list must not empty the picker after an upgrade.
+  await fetchLiveCatalogue("key-empty-shape", {}, catalogueResponse({ models: [liveEntry()] }));
+  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json."))!;
+  const path = join(cacheDir, file);
+  writeFileSync(path, JSON.stringify({ at: Date.now(), entries: [] }));
+  const provider = await withLiveModels("1", () => createPlanProvider());
+  const legacy = provider.oauth.modifyModels!([bootstrapRow()], apiKeyCredential("key-empty-shape"));
+  expect(legacy.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+
+  await fetchLiveCatalogue("key-empty-shape", {}, catalogueResponse({ models: [] }));
+  expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ empty: true, entries: [] });
+  const empty = provider.oauth.modifyModels!([bootstrapRow()], apiKeyCredential("key-empty-shape"));
+  expect(empty.map((row) => row.id)).toEqual([]);
+});
+
+test("a roster write is atomic and a runaway payload is capped", async () => {
+  await fetchLiveCatalogue("key-atomic", {}, catalogueResponse({ models: [liveEntry()] }));
+  expect(readdirSync(cacheDir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+
+  const models = Array.from({ length: 300 }, (_, index) => liveEntry({ id: `model-${index}`, label: `Model ${index}` }));
+  const parsed = parseCataloguePayload({ models });
+  expect(parsed).toHaveLength(256);
+});
+
+test("the declared ladder keeps OMP's vocabulary in ascending order", () => {
+  const payload = {
+    models: [
+      liveEntry({ parameters: { reasoning: ["HIGH", "bogus", "low", "xhigh", "low"] } }),
+    ],
+  };
+  expect(parseCataloguePayload(payload)?.[0]?.reasoning).toEqual(["low", "high", "xhigh"]);
+  expect(
+    parseCataloguePayload({ models: [liveEntry({ parameters: { reasoning: ["standard", "turbo"] } })] })?.[0]
+      ?.reasoning,
+  ).toBeUndefined();
+});
+
 test("a live fetch reports success, empty, and failure distinctly", async () => {
   const url = "https://api.mistral.ai/v1/model-catalog?surface=vibe-code";
   const seen: Array<{ url: string; authorization?: string }> = [];

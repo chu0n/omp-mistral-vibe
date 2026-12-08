@@ -166,8 +166,13 @@ export function projectLiveModels<T extends ModelRow>(models: T[], credentials: 
   const scoped = readScopedRoster(credentials.access, cachedTenantForAccess(credentials.access));
   // A missing scoped roster uses the reviewed floor, not the host's fresh rows:
   // the host cache is provider-keyed, so those rows may be another account's.
-  const configs = scoped
-    ? catalogueFromLive(scoped.entries, vibeMetadata()).models
+  // A marked empty answer is membership (none). An unmarked empty file is not:
+  // 0.3.0 wrote one on a transient rejection, and 0.3.1 wrote one on a real
+  // empty answer, so an upgrade cannot tell them apart and uses the reviewed
+  // floor until the next fetch rewrites the file.
+  const usable = scoped !== undefined && (scoped.entries.length > 0 || scoped.empty === true);
+  const configs = usable
+    ? catalogueFromLive(scoped!.entries, vibeMetadata()).models
     : reviewedCatalogue(vibeMetadata()).models;
   const rows = configs.map((config) =>
     ({

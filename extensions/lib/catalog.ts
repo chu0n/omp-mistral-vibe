@@ -12,7 +12,7 @@
  * unknown rather than free.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { boundedSignal } from "./http.js";
 import {
@@ -165,6 +165,8 @@ const MAX_ID_LENGTH = 128;
 const MAX_LABEL_LENGTH = 200;
 const MAX_CONTEXT = 100_000_000;
 const MAX_REASONING_VALUES = 32;
+/** A live roster is a handful of rows; cap anything larger on read and parse. */
+const MAX_ROSTER_ENTRIES = 256;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*$/;
 
 /** OMP's ladder, lowest compute first; Mistral's `none` is the lowest. */
@@ -260,10 +262,16 @@ function reasoningOf(value: unknown): string[] | undefined {
   for (const raw of value.slice(0, MAX_REASONING_VALUES)) {
     if (typeof raw !== "string") continue;
     const level = raw.trim().toLowerCase();
-    if (level === "" || level.length > 32 || levels.includes(level)) continue;
-    if (!/^[a-z][a-z0-9_-]*$/.test(level)) continue;
+    if (level === "" || levels.includes(level)) continue;
+    // Only OMP's own vocabulary may reach the row. An unknown vendor value
+    // would show in the picker and be sent verbatim, which the API rejects.
+    if (!LEVEL_ORDER.includes(level as (typeof LEVEL_ORDER)[number])) continue;
     levels.push(level);
   }
+  // OMP clamps by walking this list in order (`catalog/model-thinking.ts`),
+  // so a ladder that arrives out of order would round to the wrong tier.
+  const rank = (level: string) => LEVEL_ORDER.indexOf(level as (typeof LEVEL_ORDER)[number]);
+  levels.sort((a, b) => rank(a) - rank(b));
   return levels.length > 0 ? levels : undefined;
 }
 
@@ -335,6 +343,7 @@ export function parseCataloguePayload(payload: unknown): LiveCatalogueEntry[] | 
     // Vibe's own schema tolerates one bad entry: skip it, keep the roster.
     // Only a top-level shape failure is a failed catalogue.
     if (result.kind === "entry") entries.push(result.entry);
+    if (entries.length >= MAX_ROSTER_ENTRIES) break;
   }
   return entries;
 }
@@ -410,6 +419,8 @@ interface StoredRoster {
   entries: LiveCatalogueEntry[];
   /** An auth rejection is a tombstone, never membership. */
   rejected?: boolean;
+  /** The vendor answered with no ids; distinct from a legacy empty file. */
+  empty?: boolean;
 }
 
 function readRoster(path: string): StoredRoster | undefined {
@@ -422,7 +433,7 @@ function readRoster(path: string): StoredRoster | undefined {
     if ((parsed.at as number) > Date.now()) return undefined;
     if (Date.now() - (parsed.at as number) > ROSTER_TTL_MS) return undefined;
     const entries: LiveCatalogueEntry[] = [];
-    for (const raw of parsed.entries) {
+    for (const raw of parsed.entries.slice(0, MAX_ROSTER_ENTRIES)) {
       if (typeof raw !== "object" || raw === null) continue;
       const entry = raw as Partial<LiveCatalogueEntry>;
       if (typeof entry.id !== "string" || typeof entry.name !== "string") continue;
@@ -445,7 +456,7 @@ function readRoster(path: string): StoredRoster | undefined {
         reasoning,
       });
     }
-    return { at: parsed.at as number, entries };
+    return { at: parsed.at as number, entries, ...(parsed.empty === true ? { empty: true } : {}) };
   } catch {
     return undefined;
   }
@@ -454,16 +465,20 @@ function readRoster(path: string): StoredRoster | undefined {
 function writeRoster(
   path: string,
   entries: readonly LiveCatalogueEntry[],
-  rejected = false,
+  flags: { rejected?: boolean; empty?: boolean } = {},
 ): boolean {
   try {
     mkdirSync(dirname(path), { recursive: true });
     const stored: StoredRoster = {
       at: Date.now(),
-      entries: [...entries],
-      ...(rejected ? { rejected: true } : {}),
+      entries: entries.slice(0, MAX_ROSTER_ENTRIES),
+      ...(flags.rejected ? { rejected: true } : {}),
+      ...(flags.empty ? { empty: true } : {}),
     };
-    writeFileSync(path, JSON.stringify(stored), { mode: 0o600 });
+    // A second process may read this file at any moment; rename, never truncate.
+    const temp = `${path}.${process.pid}.tmp`;
+    writeFileSync(temp, JSON.stringify(stored), { mode: 0o600 });
+    renameSync(temp, path);
     return true;
   } catch {
     // A live roster is valid even when the convenience cache is unwritable.
@@ -478,7 +493,7 @@ function writeRoster(
 function publishRoster(path: string, order: number, entries: readonly LiveCatalogueEntry[]): void {
   if (order <= (rosterWrites.get(path) ?? 0)) return;
   rosterWrites.set(path, order);
-  if (writeRoster(path, entries)) retiredRosters.delete(path);
+  if (writeRoster(path, entries, { empty: entries.length === 0 })) retiredRosters.delete(path);
   else retiredRosters.add(path);
 }
 
@@ -492,18 +507,20 @@ function retireRoster(path: string, order: number): void {
   // retirement in memory so this process still refuses the stale roster.
   rosterWrites.set(path, Math.max(written, order));
   retiredRosters.add(path);
-  if (writeRoster(path, [], true)) retiredRosters.delete(path);
+  if (writeRoster(path, [], { rejected: true })) retiredRosters.delete(path);
 }
 
 /**
- * The live roster for one credential and tenant, if a successful or empty
- * fetch has already written it. The host projection uses this to replace its
- * provider-keyed cache with the current credential's own rows.
+ * The live roster for one credential and tenant, if a successful fetch has
+ * already written it. The host projection uses this to replace its
+ * provider-keyed cache with the current credential's own rows. A legacy file
+ * with an empty list and no `empty` marker is not membership: `0.3.0` wrote
+ * those on a transient rejection.
  */
 export function readScopedRoster(
   apiKey: string,
   tenant: PlanTenant | undefined = cachedTenantForAccess(apiKey),
-): { at: number; entries: LiveCatalogueEntry[] } | undefined {
+): StoredRoster | undefined {
   return readRoster(scopedCacheFile(process.env.MISTRAL_VIBE_CATALOG, "mistral-vibe-catalog", apiKey, tenant));
 }
 

@@ -14,6 +14,16 @@ counts and acceptance matrices are not repeated here.
   OMP already rounds an unserved level down to the nearest lower tier, so the
   picker shows exactly the levels the vendor publishes and nothing is aliased.
 
+### Fixed
+
+- An empty roster left behind by an older version no longer empties the model
+  picker: a successful empty answer is marked, and an unmarked empty file falls
+  back to the reviewed rows.
+- A vendor thinking value outside OMP's vocabulary is dropped, and the declared
+  ladder is sorted, so an unexpected value cannot reach the wire.
+- Roster writes are atomic and the roster size is capped, so a second process
+  never reads a half-written file and a runaway payload cannot grow it.
+
 ## [0.3.1] - 2026-12-09
 
 Commits: [`9fdeb91`](https://github.com/chu0n/omp-mistral-vibe/commit/9fdeb91e48c3e7ce8e448cdff822a4276e8f88f5), [`3571934`](https://github.com/chu0n/omp-mistral-vibe/commit/35719347f4bdf65b5f82237a3f9c55a94dac990c)

@@ -68,6 +68,7 @@ result describes one account on one day.
 | V1 | 0.2.3 shipped with the wire-parity change and passed its release checks | [R15](#r15-release-verification-023) | Measured, Verified in code |
 | H4 | An auth rejection is a tombstone, never membership; a later transport failure serves the reviewed floor | [R19](#r19-live-roster-tombstones-2026-12-09) | Measured, Verified in code |
 | H5 | A model row carries the vendor's thinking ladder and no alias map; OMP rounds an unserved level itself | [R21](#r21-no-effort-map-2026-12-09) | Verified in code, Measured |
+| H6 | A successful empty roster is marked; an unmarked empty file from an older version is not membership | [R22](#r22-empty-roster-and-ladder-hardening-2026-12-09) | Verified in code |
 
 ## R1 Billing attribution
 
@@ -624,6 +625,32 @@ result and no display value.
 Not changed: the per-call clamp in the provider's `onPayload` stays as the last
 guard, so a level the host did not resolve still cannot reach the wire as an
 unsupported value. The display is the vendor's ladder; no alias table exists.
+
+## R22 Empty roster and ladder hardening, 2026-12-09
+
+Follow-up audit of the row the `0.3.1` release left behind. Three defects were
+reproduced by reasoning about the states, then fixed and pinned.
+
+| Defect | Consequence | Fix and proof |
+|---|---|---|
+| `0.3.0` wrote `{entries: []}` on a transient `401`; `0.3.1` wrote the same shape on a real empty answer. An upgrade cannot tell them apart, and the old read treated the file as membership | Up to 30 days of an empty picker after upgrading | A successful empty fetch writes `empty: true`; the flag is carried through `readRoster`; the projection uses a roster only with entries or the marker, so an unmarked file falls back to the reviewed rows. Test: unmarked file → reviewed ids; marked file → zero rows |
+| A vendor thinking value outside OMP's vocabulary would be declared, shown in the picker, and sent verbatim; an out-of-order ladder would make the host's order-walking clamp pick the wrong tier | A `400` on a vendor vocabulary change | `reasoningOf` keeps only `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` and sorts ascending by `LEVEL_ORDER`. Test: `["HIGH","bogus","low","xhigh","low"]` → `["low","high","xhigh"]`; `["standard","turbo"]` → no ladder |
+| `writeRoster` truncated and wrote in place, so a second OMP process could parse a half file and fall back to reviewed rows for one projection | A wrong picker for one turn | Temp file plus `renameSync`; a runaway payload is capped at 256 entries on parse and on read. Test: no `.tmp` file survives a fetch; 300 entries parse to 256 |
+
+| Check | Result | Method |
+|---|---|---|
+| Bun suite | 342 pass, 0 fail, 909 assertions | `bun test` |
+| Per-file isolation | 30, 4, 11, 24, 100 pass; 0 fail each | `bun test tests/<file>.test.ts` |
+| Package | PASS, 16 files, 167 382 bytes | `npm run check:pack` |
+| Proxy | 173 pass, 0 fail | `npm run test:proxy` |
+| Live check on the checkout | Six rows with the free row `free`; free turn `roster-hardening-ok`, exit 0 | `omp --profile omp-dev models mistral-vibe --json`; `omp --profile omp-dev -p ... --no-session` |
+| Independent review | No blocker. The reviewer's confirmed limit — an unmarked empty written by `0.3.1` reads as legacy until the next fetch — is documented in the code and here rather than guessed around | Free-seat `zai-glm-5-3-flash-vibe-free` reviewer over the diff |
+
+Known limit, recorded: a payload whose entries are all ineligible or malformed
+parses to an empty list, which is marked as a real empty answer. A vendor schema
+drift would therefore empty the picker until the next successful fetch rather than
+show the reviewed floor. The two cases are indistinguishable from the response
+shape, and the behaviour is unchanged from `0.3.1`.
 
 ## Provenance and prior art
 
