@@ -7,6 +7,8 @@ behind these entries live in [docs/evidence.md](docs/evidence.md).
 
 ## [0.2.3] - 2026-12-08
 
+Commit: [`a034c0c`](https://github.com/chu0n/omp-mistral-vibe/commit/a034c0c5c1ea0889aaabca96fc76fcb3a7516cf6)
+
 ### Changed
 
 - Tenant discovery pages ten times at 100 workspaces and refuses a pinned
@@ -23,6 +25,11 @@ behind these entries live in [docs/evidence.md](docs/evidence.md).
   hooks, and the footer resets on session switch. — [`50f3fde`](https://github.com/chu0n/omp-mistral-vibe/commit/50f3fde5d0)
 - Evidence and host docs record the source-runtime checks, mock capture, live
   capture, and post-fix paid turn. — [`8973881`](https://github.com/chu0n/omp-mistral-vibe/commit/89738817d6)
+
+### Fixed
+
+- The CI package check accepts npm's array and package-keyed JSON output
+  shapes. — [`a034c0c`](https://github.com/chu0n/omp-mistral-vibe/commit/a034c0c5c1ea0889aaabca96fc76fcb3a7516cf6)
 
 ### Verification
 
