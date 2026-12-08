@@ -9,7 +9,8 @@ const args = ["pack", "--dry-run", "--json", "--ignore-scripts"];
 const raw = process.env.npm_execpath
   ? execFileSync(process.execPath, [process.env.npm_execpath, ...args], { cwd: root, encoding: "utf8" })
   : execFileSync("npm", args, { cwd: root, encoding: "utf8", shell: true });
-const [packed] = JSON.parse(raw);
+const parsed = JSON.parse(raw);
+const packed = Array.isArray(parsed) ? parsed[0] : parsed;
 if (!packed || !Array.isArray(packed.files)) throw new Error("npm pack returned no file list");
 if (packed.name !== pkg.name || packed.version !== pkg.version) {
   throw new Error(`packed ${packed.name}@${packed.version}, expected ${pkg.name}@${pkg.version}`);
