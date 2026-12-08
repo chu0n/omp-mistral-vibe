@@ -428,6 +428,25 @@ test('Anthropic rejects stop_sequences and top_k instead of dropping them silent
   assert.doesNotThrow(() => anthropicToChat({ ...base, stop_sequences: null, top_k: null, top_p: null }));
 });
 
+test('legacy completions reject parameters that would otherwise vanish', () => {
+  const base = { model: 'mistral-large-4-0', prompt: 'hi' };
+  for (const [key, value] of [
+    ['stop', ['END']],
+    ['top_p', 0.5],
+    ['presence_penalty', 0.1],
+    ['frequency_penalty', 0.1],
+    ['seed', 7],
+    ['logit_bias', { '1': 1 }],
+  ]) {
+    assert.throws(
+      () => completionRequestToChat({ ...base, [key]: value }),
+      new RegExp(`${key} is not supported`),
+      `${key} must not be dropped silently`,
+    );
+  }
+  assert.doesNotThrow(() => completionRequestToChat({ ...base, stop: null, seed: null }));
+});
+
 // Keep the parser helper used above honest about named SSE frames.
 test('named SSE frames carry both event and data lines', async () => {
   const { formatNamedSse } = await import('../compat.mjs');

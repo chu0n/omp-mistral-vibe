@@ -72,6 +72,7 @@ result describes one account on one day.
 | H7 | An all-malformed catalogue is a failed fetch, and a projected row carries no planning state from its template | [R23](#r23-schema-drift-and-row-hygiene-2026-12-09) | Verified in code |
 | H8 | OMP caps runtime discovery at 15 s but forwards no signal; the plugin finishes inside that budget, and a bad bearer is refused with a real `401` | [R24](#r24-host-discovery-budget-2026-12-09) | Verified in code, Measured |
 | H9 | Roster writes are ordered by attempt start across processes; a proxy catalogue with every row unreadable is a failed fetch; unsupported Anthropic parameters are rejected rather than dropped | [R25](#r25-whole-code-review-fixes-2026-12-09) | Verified in code |
+| H10 | Cache files and the tenant memo stay bounded across token rotation; the proxy keeps the reviewed floor when a cached roster is empty; legacy completions reject unsupported parameters | [R26](#r26-paid-seat-review-fixes-2026-12-09) | Verified in code |
 
 ## R1 Billing attribution
 
@@ -719,6 +720,32 @@ Remaining accepted limits are unchanged: the host forwards no discovery abort
 signal (the plugin finishes at 12 s), vendor attribution is measured, a valid
 non-Vibe key has not been tried, and the proxy's official-SDK coverage would need
 a dependency this project does not take.
+
+## R26 Paid-seat review fixes, 2026-12-09
+
+A second whole-code review on the paid seat model (`zai-glm-5-3`) verified all six
+R25 fixes and found four minors plus two test gaps. All were fixed.
+
+| Finding | Consequence | Fix and proof |
+|---|---|---|
+| Every rotation mints a bearer, so the roster, tenant, and quota caches accumulated one file per rotation, and the tenant memo grew with them | Unbounded files and memory on a long-lived profile | `pruneCacheSiblings` keeps the newest eight files per cache name; the proxy keeps 32 roster files; the tenant memo is capped at 32 entries. Tests: ten siblings prune to eight; forty proxy files stay within 32 |
+| The proxy served a cached empty roster on a later failure where the extension serves the reviewed floor | An empty picker after an outage | `fallback()` uses a cached roster only when it has rows. Test: successful empty answer, then `500` → reviewed ids and outcome `reviewed` |
+| Legacy `/v1/completions` dropped `stop`, `top_p`, `presence_penalty`, `frequency_penalty`, `seed`, and `logit_bias` before the dropped-field log | Different output with no error and no log | Rejected with `unsupported_parameter`; null stays accepted. Test covers each key |
+| Proxy browser sign-in workspace refusal (`403` / `error_code: 9004`) had no test | A platform user could not be told apart from a generic failure | Test asserts `browser_login_workspace` |
+| Device-login cancellation detail had no test | The abort path could regress into a generic failure | Test asserts `sign-in cancelled` |
+
+| Check | Result | Method |
+|---|---|---|
+| Bun suite | 355 pass, 0 fail, 962 assertions | `bun test` |
+| Per-file isolation | 31, 4, 11, 24, 106 pass; 0 fail each | `bun test tests/<file>.test.ts` |
+| Proxy | 179 pass, 0 fail | `npm run test:proxy` |
+| Package | PASS, 16 files, 174 048 bytes | `npm run check:pack` |
+| Live smoke on the checkout | Free turn `paid-review-ok`, exit 0 | `omp --profile omp-dev -p ... --no-session` |
+
+Accepted limits unchanged: no host abort signal (the plugin finishes at 12 s), the
+host cache is provider-keyed and corrected by the projection, vendor attribution is
+measured, a valid non-Vibe key has not been tried, and the proxy has no
+official-SDK test under the no-new-dependency rule.
 
 ## Provenance and prior art
 

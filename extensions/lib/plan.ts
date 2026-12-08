@@ -11,9 +11,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { browserSignIn, resolveConsoleOrigin } from "./browser-signin.js";
 import { expiryOf, oidcEndpoints, oidcSettings, startDeviceLogin } from "./device-auth.js";
 import { boundedSignal, readBoundedJson } from "./http.js";
@@ -179,6 +179,30 @@ function cacheFile(env: string | undefined, name: string, access: string, tenant
     .update(JSON.stringify([scope(), access, tenant?.organizationId, tenant?.workspaceId]))
     .digest("hex");
   return `${env?.trim() || join(profileDir(), name)}.${identity}.json`;
+}
+
+/** Rotation mints a new bearer and with it a new cache file; keep a handful. */
+const CACHE_SIBLINGS_KEPT = 8;
+const CACHE_FILE_PATTERN = /^(.*)\.[0-9a-f]{64}\.json$/;
+
+/** Housekeeping only: a read-only cache must never fail a turn. */
+export function pruneCacheSiblings(path: string): void {
+  try {
+    const match = CACHE_FILE_PATTERN.exec(basename(path));
+    if (!match) return;
+    const dir = dirname(path);
+    const prefix = `${match[1]}.`;
+    const current = basename(path);
+    const siblings = readdirSync(dir)
+      .filter((name) => name !== current && name.startsWith(prefix) && CACHE_FILE_PATTERN.exec(name)?.[1] === match[1])
+      .map((name) => ({ name, at: statSync(join(dir, name)).mtimeMs }))
+      .sort((a, b) => b.at - a.at);
+    for (const stale of siblings.slice(CACHE_SIBLINGS_KEPT - 1)) {
+      unlinkSync(join(dir, stale.name));
+    }
+  } catch {
+    // Pruning is best effort; the cache being read-only is fine.
+  }
 }
 
 /** Credential- and workspace-scoped local state, for another module's cache. */
@@ -639,6 +663,7 @@ export async function refreshQuota(
       const path = quotaCache(idToken, tenant);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, JSON.stringify(quota), { mode: 0o600 });
+      pruneCacheSiblings(path);
     } catch {
       // The meters are valid even when the convenience cache is unwritable.
     }
@@ -749,6 +774,8 @@ async function tenantBeforeRefresh(access: string, send: typeof fetch, signal?: 
 
 /** Request tenants come only from the selected credential, never a last-account memo. */
 const credentialTenants = new Map<string, PlanTenant>();
+/** A rotation mints a new identity; keep the memo bounded like its files. */
+const MAX_TENANT_MEMO = 32;
 
 export function rememberCredentialTenant(access: string, tenant: PlanTenant | undefined): void {
   const identity = cacheFile(undefined, "tenant", access);
@@ -757,6 +784,10 @@ export function rememberCredentialTenant(access: string, tenant: PlanTenant | un
     return;
   }
   credentialTenants.set(identity, { organizationId: tenant.organizationId, workspaceId: tenant.workspaceId });
+  if (credentialTenants.size > MAX_TENANT_MEMO) {
+    const oldest = credentialTenants.keys().next().value;
+    if (oldest !== undefined) credentialTenants.delete(oldest);
+  }
 }
 
 export function tenantForAccess(access: string): PlanTenant | undefined {
@@ -784,6 +815,7 @@ function writeTenant(tenant: PlanTenant, access: string): void {
     const path = tenantCache(access);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, JSON.stringify(tenant), { mode: 0o600 });
+    pruneCacheSiblings(path);
   } catch {
     // Credentials carry the tenant even when the metadata cache is unwritable.
   }

@@ -11,7 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CATALOG } from './catalog.mjs';
 
@@ -20,6 +20,7 @@ const MAX_ID_LENGTH = 128;
 const MAX_LABEL_LENGTH = 200;
 const MAX_CONTEXT = 100_000_000;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*$/;
+const MAX_CACHE_FILES = 32;
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_IDENTITY_STATES = 8;
@@ -232,12 +233,28 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
     }
   }
 
+  /** A refresh rotation mints a new bearer and a new file; keep the newest few. */
+  function pruneCacheSiblings(path) {
+    try {
+      const dir = dirname(path);
+      const current = path.split(/[\\/]/).at(-1);
+      const files = readdirSync(dir)
+        .filter((name) => name !== current && name.startsWith('model-catalog.') && name.endsWith('.json'))
+        .map((name) => ({ name, at: statSync(join(dir, name)).mtimeMs }))
+        .sort((a, b) => b.at - a.at);
+      for (const stale of files.slice(MAX_CACHE_FILES - 1)) rmSync(join(dir, stale.name), { force: true });
+    } catch {
+      // Housekeeping only; a read-only cache directory is fine.
+    }
+  }
+
   function writeCache(credential, entries, rows) {
     const path = cachePath(credential);
     if (!path) return;
     try {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, JSON.stringify({ at: Date.now(), entries, unpriced: rows }), { mode: 0o600 });
+      pruneCacheSiblings(path);
     } catch {
       // A live roster is valid even when the convenience cache is unwritable.
     }
@@ -390,7 +407,9 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
 
   function fallback(credential, identity, reason) {
     const cached = readCache(credential);
-    if (cached) {
+    // An empty cached roster carries no membership; the reviewed floor answers
+    // a later failure, as the extension's failure path does.
+    if (cached && cached.models.length > 0) {
       install(identity, { models: cached.models, unpriced: cached.unpriced }, 'fallback-live', cached.at, { detail: reason });
       return;
     }

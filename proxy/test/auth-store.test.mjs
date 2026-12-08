@@ -479,6 +479,26 @@ test('browser sign-in follows a configured console origin', async () => {
   assert.equal(seen[0], 'https://console.example.com/api/vibe/sign-in');
 });
 
+test('browser sign-in refuses a workspace the Vibe seat cannot use', async () => {
+  const fetchImpl = async (url) => {
+    if (url === 'https://console.mistral.ai/api/vibe/sign-in') {
+      return json({
+        process_id: 'proc-1',
+        sign_in_url: 'https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1',
+        poll_url: 'https://console.mistral.ai/api/vibe/sign-in/proc-1',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    if (url.endsWith('/proc-1')) return json({ status: 'completed', exchange_token: 'xt-1' });
+    if (url.endsWith('/exchange')) return json({ error_code: 9004 }, 403);
+    throw new Error(`unexpected request: ${url}`);
+  };
+  await assert.rejects(
+    () => browserSignIn({ fetchImpl, onAuth: () => {} }),
+    (error) => error instanceof AuthError && error.code === 'browser_login_workspace',
+  );
+});
+
 test('the sign-in exchange retries a 5xx instead of losing the approval', async () => {
   let exchanges = 0;
   const fetchImpl = async (url) => {

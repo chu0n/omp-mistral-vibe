@@ -1,6 +1,6 @@
  
 import { afterEach, beforeEach, expect, test, mock } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,6 +37,7 @@ import {
   planBaseUrl,
   rememberCredentialTenant,
   planHeaders,
+  pruneCacheSiblings,
   readQuota,
   refreshPlan,
   refreshQuota,
@@ -2564,6 +2565,32 @@ test("an attempt that started before another process's roster cannot replace it"
     expect(stored.entries.map((entry: { id: string }) => entry.id)).toEqual(["kept"]);
   } finally {
     Date.now = realNow;
+  }
+});
+
+test("device login reports cancellation instead of a generic failure", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const send = (async () => {
+    throw new Error("unreachable");
+  }) as unknown as typeof fetch;
+  const result = await startDeviceLogin({ fetch: send, signal: controller.signal });
+  expect(result).toMatchObject({ status: "failed", detail: "sign-in cancelled" });
+});
+
+test("rotation cache files stay bounded", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vibe-prune-"));
+  try {
+    const hash = (index: number) => index.toString(16).padStart(64, "0");
+    for (let index = 0; index < 10; index += 1) {
+      const file = join(dir, `catalog.json.${hash(index)}.json`);
+      writeFileSync(file, "{}");
+      utimesSync(file, new Date(2026, 0, 1, 0, index), new Date(2026, 0, 1, 0, index));
+    }
+    pruneCacheSiblings(join(dir, `catalog.json.${hash(9)}.json`));
+    expect(readdirSync(dir).length).toBe(8);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

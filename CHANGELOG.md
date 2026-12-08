@@ -38,6 +38,10 @@ counts and acceptance matrices are not repeated here.
   `top_k`, and `top_p` with `unsupported_parameter` instead of dropping them,
   asks for a new login when a stored credential has no expiry, keeps a one-hour
   lifetime when a refresh omits `exp`, and surfaces the failing device-login step.
+- Cache files and the tenant memo no longer grow with every token rotation.
+- The proxy keeps the reviewed floor when its cached roster is empty, and legacy
+  completions reject `stop`, `top_p`, `presence_penalty`, `frequency_penalty`,
+  `seed`, and `logit_bias` instead of dropping them silently.
 
 ## [0.3.1] - 2026-12-09
 

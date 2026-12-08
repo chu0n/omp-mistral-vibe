@@ -524,6 +524,14 @@ export function completionRequestToChat(request) {
       param: 'n',
     });
   }
+  for (const key of ['stop', 'top_p', 'presence_penalty', 'frequency_penalty', 'seed', 'logit_bias']) {
+    if (request[key] !== undefined && request[key] !== null) {
+      throw new CompatError(`${key} is not supported by this proxy.`, {
+        code: 'unsupported_parameter',
+        param: key,
+      });
+    }
+  }
   if (request.echo === true || request.suffix !== undefined || request.logprobs !== undefined) {
     throw new CompatError('echo, suffix, and logprobs are not supported by this proxy.', {
       code: 'unsupported_parameter',

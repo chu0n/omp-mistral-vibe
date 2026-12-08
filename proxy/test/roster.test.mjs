@@ -121,7 +121,9 @@ test('a roster follows the live catalogue and retires omitted ids', async (t) =>
 
   fail = true;
   await roster.refresh();
-  assert.deepEqual(roster.list().map((model) => model.id), []);
+  // The empty roster carried no membership, so the reviewed floor answers.
+  assert.deepEqual(roster.list().map((model) => model.id), reviewedModels().map((model) => model.id));
+  assert.equal(roster.status().outcome, 'reviewed');
 });
 
 test('a failed refresh uses this credential cache, never another credential', async (t) => {
@@ -525,6 +527,48 @@ test('a catalogue whose rows are all unreadable falls back and caches nothing', 
   assert.equal(roster.status().outcome, 'reviewed');
   assert.equal(roster.status().detail, 'not a catalogue');
   assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith('model-catalog.')), []);
+});
+
+test('a cached empty roster does not answer a later failure', async (t) => {
+  const dir = workspace(t);
+  let calls = 0;
+  const roster = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: dir,
+    loadCredential: async () => credential(),
+    ttlMs: 0,
+    fetchImpl: async () => {
+      calls += 1;
+      return calls === 1 ? json({ models: [] }) : json({ error: 'down' }, 500);
+    },
+  });
+  await roster.ensureFresh();
+  assert.deepEqual(roster.list(), []);
+  assert.equal(roster.status().outcome, 'empty');
+
+  await roster.ensureFresh();
+  // No membership was cached, so the reviewed floor answers, not an empty list.
+  assert.deepEqual(roster.list().map((model) => model.id), reviewedModels().map((model) => model.id));
+  assert.equal(roster.status().outcome, 'reviewed');
+});
+
+test('rotation cache files stay bounded', async (t) => {
+  const dir = workspace(t);
+  for (let index = 0; index < 40; index += 1) {
+    writeFileSync(
+      join(dir, `model-catalog.${index.toString(16).padStart(64, '0')}.json`),
+      JSON.stringify({ at: Date.now(), entries: [] }),
+    );
+  }
+  const roster = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: dir,
+    loadCredential: async () => credential(),
+    fetchImpl: async () => json({ models: [live()] }),
+  });
+  await roster.ensureFresh();
+  const files = readdirSync(dir).filter((name) => name.startsWith('model-catalog.'));
+  assert.ok(files.length <= 32, `expected at most 32 cache files, saw ${files.length}`);
 });
 
 test('a valid roster with only unrunnable rows is a successful empty roster', async (t) => {

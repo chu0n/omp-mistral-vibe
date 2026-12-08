@@ -19,6 +19,7 @@ import {
   cachedTenantForAccess,
   planBaseUrl,
   planHeaders,
+  pruneCacheSiblings,
   scopedCacheFile,
   type PlanTenant,
 } from "./plan.js";
@@ -508,6 +509,7 @@ function writeRoster(
     const temp = `${path}.${process.pid}.tmp`;
     writeFileSync(temp, JSON.stringify(stored), { mode: 0o600 });
     renameSync(temp, path);
+    pruneCacheSiblings(path);
     return "written";
   } catch {
     // A live roster is valid even when the convenience cache is unwritable.
