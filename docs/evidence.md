@@ -718,6 +718,38 @@ These results supersede earlier rows that said published caps were sent, that
 kept. The current wire removes host cache/usage hints, sends no implicit cap, and
 uses the host session id for affinity.
 
+## OMP 19.4.9 extension surface audit 2026-12-08
+
+The upstream tag `v19.4.9` (`67e3ac1`) was cloned and compared with the extension
+surface the plugin uses.
+
+Already used: `registerProvider`, `models: []` with `fetchDynamicModels`, the
+usage provider, OAuth login/refresh/getApiKey, static/provider headers, the
+guarded native stream, `session_start`, `turn_end`, `session_shutdown`,
+`credential_disabled`, and online `refreshRuntimeProviders`.
+
+Now also used:
+
+- `UsageProvider.usesRequestKey` so aggregate usage probes the inference key
+  instead of every stored credential.
+- `UsageProvider.retainLastGoodOnFailure` so a transient read keeps the same
+  credential's last report, matching the host cache policy.
+- `session_switch` resets the footer identity and repaints for the new session.
+
+Still unavailable in `19.4.9`, not a plugin choice:
+
+- Per-row `pricingStatus` is absent from `ProviderModelConfig`, and
+  `finalizeCustomModel` does not copy it for static or dynamic rows.
+- `dynamicModelsCacheScope` is absent; the host cache remains provider-keyed.
+- `oauth.modifyModels` is still registered only inside the static
+  `models.length > 0` branch, so a dynamic-only provider cannot use it.
+- `ProviderModelConfig.contextWindow` and `maxTokens` are still numeric at the
+  extension boundary; runtime rows are finalized with 128000/16384 defaults.
+- `maxContextWindow`, `snapcompactShape`, `preferWebsockets`, `kind`,
+  `discoverModels`, and provider `rules` do not solve membership, pricing, or
+  cache identity for this provider; `discoverModels`/`rules` replace a built-in
+  provider.
+
 ## Verification snapshot
 
 Recorded on 2026-12-05 with OMP 19.4.4 and Node 20 or newer for the proxy.

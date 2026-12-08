@@ -94,7 +94,7 @@ export default function (pi: ExtensionAPI): void {
     if (revision !== displayRevision) return;
     if (quota) paintStatus(ctx, quota);
   };
-  pi.on("session_start", async (_event, ctx) => {
+  const startSession = async (ctx: { hasUI: boolean }) => {
     const host = ctx as unknown as CommandContext;
     // The host's discovery cache is keyed by provider only. Fetch online once
     // per session so a different account never inherits the previous roster.
@@ -103,6 +103,15 @@ export default function (pi: ExtensionAPI): void {
       .then((resolved) => (resolved?.apiKey ? host.modelRegistry?.refreshRuntimeProviders?.("online") : undefined))
       .catch(() => {});
     if (ctx.hasUI) await paint(host);
+  };
+  pi.on("session_start", async (_event, ctx) => {
+    await startSession(ctx);
+  });
+  pi.on("session_switch", async (_event, ctx) => {
+    ++displayRevision;
+    displayContext = undefined;
+    displayCredentialId = undefined;
+    await startSession(ctx);
   });
   pi.on("turn_end", async (_event, ctx) => {
     if (ctx.hasUI) await paint(ctx as unknown as CommandContext);

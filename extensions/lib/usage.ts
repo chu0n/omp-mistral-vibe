@@ -20,7 +20,8 @@ export function usageCredentialKey(access: string, tenant: PlanTenant | undefine
 export const planUsageProvider: UsageProvider = {
   id: PLAN_PROVIDER_ID,
   cacheVersion: 2,
-  retainLastGoodOnFailure: false,
+  retainLastGoodOnFailure: true,
+  usesRequestKey: true,
   supports: ({ provider, credential }) => provider === PLAN_PROVIDER_ID && Boolean(credential.type === "oauth" ? credential.accessToken : credential.apiKey),
   async fetchUsage({ provider, credential, baseUrl, signal }, ctx) {
     const access = credential.type === "oauth" ? credential.accessToken : credential.apiKey;

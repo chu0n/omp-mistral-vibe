@@ -135,6 +135,11 @@ for (const payg of [false, true, undefined, "false"]) {
   });
 }
 
+test("usage opts into request-key aggregation and last-good retention", () => {
+  expect(planUsageProvider.usesRequestKey).toBe(true);
+  expect(planUsageProvider.retainLastGoodOnFailure).toBe(true);
+});
+
 test("OAuth usage scopes identity and never substitutes an ambient tenant", async () => {
   rememberCredentialTenant("oauth-other", tenantB);
   const headers: Headers[] = [];
