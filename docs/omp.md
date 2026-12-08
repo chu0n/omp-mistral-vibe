@@ -127,7 +127,7 @@ Live membership consequences:
 | Successful roster | Exactly the returned ids become addressable; a reviewed id keeps reviewed price, name, and output policy |
 | Successful empty roster | Empty picker. Distinct from failure; no reviewed rows return |
 | Failure | The last roster stored for the same profile, endpoint, credential, and tenant; with none, the reviewed rows, labelled `reviewed fallback` |
-| `401` / `403` | Empty roster; the retired empty snapshot also serves no rows on a later failure, so the revoked live list cannot return |
+| `401` / `403` | The stored roster is retired as a tombstone and is never served, so the revoked live list cannot return. The picker keeps the reviewed rows and a later failure uses the reviewed floor |
 | Cancellation or deadline | Nothing published or persisted |
 | One malformed live entry | That entry is skipped; the other entries stay live |
 | Top-level payload that is not a catalogue | The attempt is a failure and fallback applies |

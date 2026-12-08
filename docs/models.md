@@ -24,7 +24,7 @@ Default live membership:
 |---|---|
 | Successful response with ids | Exactly those ids; a reviewed id keeps its reviewed price, name, and output policy |
 | Successful empty response | No models. It is not an error and does not resurrect the reviewed rows |
-| `401` or `403` | No models: a revoked credential must not keep showing a roster |
+| `401` or `403` | The stored roster is retired as a tombstone and never served. The picker keeps the reviewed rows and `/mistral-vibe status` reports `auth-rejected`; a later failure uses the reviewed floor, not the retired list |
 | Network, HTTP, or parse failure | The identity-scoped last-good roster; with none, the reviewed rows labelled as fallback |
 | Cancellation or deadline | Nothing published or persisted |
 

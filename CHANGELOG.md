@@ -8,6 +8,28 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-09
+
+Commits: [`9fdeb91`](https://github.com/chu0n/omp-mistral-vibe/commit/9fdeb91e48c3e7ce8e448cdff822a4276e8f88f5), [`3571934`](https://github.com/chu0n/omp-mistral-vibe/commit/35719347f4bdf65b5f82237a3f9c55a94dac990c)
+
+### Changed
+
+- An auth rejection is stored as a tombstone, never as membership. A later
+  transport failure serves the reviewed table instead of an empty picker, and a
+  revoked credential keeps the reviewed floor while `/mistral-vibe status` still
+  reports `auth-rejected`. — [`9fdeb91`](https://github.com/chu0n/omp-mistral-vibe/commit/9fdeb91e48c3e7ce8e448cdff822a4276e8f88f5)
+- `CHANGELOG.md` ships in the npm tarball, and a release tag extracts the
+  matching section before publishing and creates or updates the GitHub release
+  from it. A missing section fails the job before anything is published. — [`3571934`](https://github.com/chu0n/omp-mistral-vibe/commit/35719347f4bdf65b5f82237a3f9c55a94dac990c)
+
+### Fixed
+
+- Migration of a legacy API key keeps the credential's `source`, account id, and
+  email, so account routing, subscription detection, and session pins survive,
+  and the old key field is no longer copied into the OAuth row. — [`9fdeb91`](https://github.com/chu0n/omp-mistral-vibe/commit/9fdeb91e48c3e7ce8e448cdff822a4276e8f88f5)
+- Live projection and discovery read the cache scope from one source, so one
+  credential cannot read another scope's roster file. — [`9fdeb91`](https://github.com/chu0n/omp-mistral-vibe/commit/9fdeb91e48c3e7ce8e448cdff822a4276e8f88f5)
+
 ## [0.3.0] - 2026-12-09
 
 Commit: [`82bead3`](https://github.com/chu0n/omp-mistral-vibe/commit/82bead3b6e07374bfcd6e61ff0b694ce6d1f20f8)

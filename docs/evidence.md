@@ -66,6 +66,7 @@ result describes one account on one day.
 | Q1 | The 0.2.x quality complaint is not explained by output truncation or thinking removal | [R12](#r12-request-quality-investigation) | Measured, Open cause |
 | L1 | Published 0.2.2 ran a bounded 15-turn session | [R13](#r13-long-session-on-published-022) | Measured |
 | V1 | 0.2.3 shipped with the wire-parity change and passed its release checks | [R15](#r15-release-verification-023) | Measured, Verified in code |
+| H4 | An auth rejection is a tombstone, never membership; a later transport failure serves the reviewed floor | [R19](#r19-live-roster-tombstones-2026-12-09) | Measured, Verified in code |
 
 ## R1 Billing attribution
 
@@ -279,7 +280,7 @@ wire field was added.
 |---|---|---|
 | A `before_provider_request` replacement payload could erase the plan billing block | Actual `19.4.9` host control sent `/chat/completions` with no `metadata` | The wrapper snapshots the plan metadata before caller hooks and re-stamps `client_name`/`call_source`; replacement fields still win otherwise |
 | A published 128 000 cap was sent as the host's generic 64 000 cap | `zai-glm-5-3` implicit `64 000` on the production endpoint | Request-local compat opts into `clampOutputToModelMax` for non-planning rows; implicit and explicit 128 000 stay 128 000 |
-| A rejected credential's stored roster could be resurrected by a later failure | `401` then `500` serves no rows | `401`/`403` replaces the scoped roster with an empty snapshot; per-scope attempt ordering stops a slower older success from overwriting it |
+| A rejected credential's stored roster could be resurrected by a later failure | Superseded by [R19](#r19-live-roster-tombstones-2026-12-09): an empty snapshot read as a healthy roster also emptied the picker on transport failures | `401`/`403` retires the scoped roster; per-scope attempt ordering stops a slower older success from overwriting it |
 | A roster stamped in the future never aged out after a clock rollback | Future `at` bypassed the 30-day TTL | Future stamps are rejected on read; regression covers it |
 
 Usage selection had a matching set of races: a report landing after an account
@@ -545,6 +546,37 @@ broker rotation race; an interactive-keyring race on a platform that prompts; a
 lost rotation response with a durable copy; full advertised context/output
 enforcement; automated official-SDK coverage for the proxy; and a proved cause
 for the reported 0.2.x model-quality complaint.
+
+## R19 Live roster tombstones, 2026-12-09
+
+Resolution of the open audit findings S2–S6 on `dev` after `0.3.0`. Each defect was
+reproduced before the edit; the commands below are the ones that settled it.
+
+| Defect | Reproduced | Fix and proof |
+|---|---|---|
+| A `401`/`403`, or a successful empty roster, was persisted as a healthy roster for the 30-day TTL, so a later transport failure served zero rows instead of the reviewed table | `200` → `401` → network failure returned `fallback-live` with no ids | `retireRoster` writes `{rejected:true, entries:[]}` and the read path refuses it; `failureRoster` ignores an empty roster and returns the reviewed floor with status `fallback-reviewed` |
+| The projection computed the cache scope from a different source than discovery | A scope with no memo produced two cache files | Both paths use `cachedTenantForAccess`; a regression fails before the change and passes after |
+| A missing scoped roster silently replaced the host's fresh live rows with the reviewed table | Successful fetch plus an unwritable cache returned six reviewed ids | Kept as the documented trade-off (the host cache is provider-keyed) and pinned by a test; the installed `19.4.9` provider config does not expose `dynamicModelsCacheScope` |
+| Migration replaced a credential carrying `source`/`accountId`/`email` with a bare OAuth row | Fake store showed the identity fields gone after the upsert | The row is spread before the OAuth overrides; `key` and `type` are dropped so the secret is not duplicated |
+| No test exercised the migration function | The extension-level fixtures never reached it | Eight cases from the audit, including the login race and identity survival |
+| A single test file could not load the extension without `node_modules` | `bun test tests/legacy-migration.test.ts` alone failed on the host module | The file stubs the host provider module; every test file now passes alone |
+| `MISTRAL_VIBE_LIVE_MODELS` leaked between unit tests | The live-default test failed with the variable exported in the shell | One helper restores the previous value in `finally` |
+
+| Check | Result | Method |
+|---|---|---|
+| Bun suite | 338 pass, 0 fail, 870 assertions, 12 files | `bun test` |
+| Per-file isolation | 30, 4, 11, 24, 96 pass; 0 fail each | `bun test tests/<file>.test.ts` for each file |
+| Static opt-out | 96 pass, 0 fail | `MISTRAL_VIBE_LIVE_MODELS=0 bun test tests/unit.test.ts` |
+| Proxy suite | 173 pass, 0 fail | `npm run test:proxy` |
+| Package | PASS, 16 files, 164 267 bytes | `npm run check:pack` |
+| Release notes | The `0.3.1` section extracts to 1 537 bytes and `0.3.0` to 3 107; an unknown version to 0 bytes and the step fails | the workflow's `awk` command run locally |
+| Independent review | No blocker; two reported findings were disproved against the code (the `## [0.3.10]` prefix match and the post-`401` abort), and the step ordering was fixed | Free-seat `zai-glm-5-3-flash-vibe-free` reviewer over the full diff |
+
+Residual behaviour recorded, not hidden: rosters written by `0.3.0` that already
+hold an empty entry list carry no tombstone marker, so they still project as an
+empty roster until the TTL expires or the next fetch rewrites the file. A
+rejected credential keeps the reviewed floor in the picker while the status line
+reports `auth-rejected`; a turn still fails with the upstream rejection.
 
 ## Provenance and prior art
 
