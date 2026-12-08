@@ -668,6 +668,29 @@ Temporary acceptance files live under
 - Footer module state is process-global; multiple sessions in one process can
   interact.
 
+## Long real session on published 0.2.2, 2026-12-08
+
+The default profile ran the published `0.2.2` package on OMP `19.4.9` with
+`mistral-vibe/deepseek-v4-1-flash-1017` at thinking `low`. Fourteen print-mode
+turns were separate processes resuming one session id; a fifteenth turn ran in
+the real TUI. Every process loaded the plugin fresh.
+
+| Measurement | Result |
+|---|---|
+| Turns | 15 user turns; all returned their `DONE<n>` marker |
+| Tool use | 22 tool calls across file creation, shell recovery, grep, moves, and Python unit tests |
+| Work | 61 files; sums, CSV squares, journals, three collected files, five docs, four unit tests |
+| Session record | 79,965 bytes, 135 JSONL records |
+| Token counters | 32,409 input, 3,486 output, 497,152 cache-read |
+| Independent assertions | `data.txt`/`result.txt` sum 1275; squares 338350; `journal.md` entries match; `broken.add(2,3) == 5`; 25 bulk files; 3 collected; 5 docs; 4 tests `OK` |
+| Log hygiene | 25 process logs in the window, 0 `error` lines, 0 `401`/`402`/`429` matches, 265 usage fetches resolved |
+| TUI resume | Warm start rendered the seat row immediately; a cold first start showed the row only after the first turn |
+| Health | `omp plugin doctor`: 5 ok, 0 warnings, 0 errors; `omp-mistral-vibe@0.2.2` |
+
+The cold-start observation is a host cache timing limit, not a request failure:
+the first print-mode turn fetched usage normally. Credentials, tenant ids, and
+raw meter values were not recorded.
+
 ## Verification snapshot
 
 Recorded on 2026-12-05 with OMP 19.4.4 and Node 20 or newer for the proxy.
