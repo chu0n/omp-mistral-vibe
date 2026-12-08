@@ -96,7 +96,12 @@ export async function migrateLegacyKey(ctx: CommandContext): Promise<void> {
     ) {
       return;
     }
+    // Keep source/accountId/email: account routing, subscription detection,
+    // session pins and broker identity read them from the credential. The
+    // legacy key field itself must not survive as a second copy of the secret.
+    const { key: _legacyKey, type: _legacyType, ...identity } = row.credential;
     await storage.upsertOAuth(PLAN_PROVIDER_ID, {
+      ...identity,
       type: "oauth",
       access: key,
       refresh: "",

@@ -417,12 +417,15 @@ export function reviewedCatalogue(extraBody: Record<string, unknown> = {}): Cata
 interface StoredRoster {
   at: number;
   entries: LiveCatalogueEntry[];
+  /** An auth rejection is a tombstone, never membership. */
+  rejected?: boolean;
 }
 
 function readRoster(path: string): StoredRoster | undefined {
   if (retiredRosters.has(path)) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<StoredRoster>;
+    if (parsed.rejected === true) return undefined;
     if (!Number.isFinite(parsed.at) || !Array.isArray(parsed.entries)) return undefined;
     // A future stamp would otherwise never age out after a clock rollback.
     if ((parsed.at as number) > Date.now()) return undefined;
@@ -457,10 +460,18 @@ function readRoster(path: string): StoredRoster | undefined {
   }
 }
 
-function writeRoster(path: string, entries: readonly LiveCatalogueEntry[]): boolean {
+function writeRoster(
+  path: string,
+  entries: readonly LiveCatalogueEntry[],
+  rejected = false,
+): boolean {
   try {
     mkdirSync(dirname(path), { recursive: true });
-    const stored: StoredRoster = { at: Date.now(), entries: [...entries] };
+    const stored: StoredRoster = {
+      at: Date.now(),
+      entries: [...entries],
+      ...(rejected ? { rejected: true } : {}),
+    };
     writeFileSync(path, JSON.stringify(stored), { mode: 0o600 });
     return true;
   } catch {
@@ -485,12 +496,12 @@ function retireRoster(path: string, order: number): void {
   const written = rosterWrites.get(path) ?? 0;
   // A newer attempt's success is fresher evidence than this rejection.
   if (order < written) return;
-  // Persist the empty roster so a later failure or a host-cache hit cannot
+  // Persist the tombstone so a later failure or a host-cache hit cannot
   // resurrect the rejected account's ids. If the cache is unwritable, keep the
   // retirement in memory so this process still refuses the stale roster.
   rosterWrites.set(path, Math.max(written, order));
   retiredRosters.add(path);
-  if (writeRoster(path, [])) retiredRosters.delete(path);
+  if (writeRoster(path, [], true)) retiredRosters.delete(path);
 }
 
 /**
@@ -571,10 +582,11 @@ async function readBoundedText(response: Response, signal?: AbortSignal): Promis
 
 /**
  * Fetch the live catalogue. Network, HTTP, and parse failures fall back to the
- * last roster stored for this exact profile, base URL, credential, and tenant;
- * with none, the reviewed rows stand in. Authentication rejection returns an
- * empty roster instead: a revoked credential must not keep showing models.
- * A cancellation publishes nothing.
+ * last usable roster stored for this exact profile, base URL, credential, and
+ * tenant; with none, the reviewed rows stand in. Authentication rejection
+ * persists an explicit tombstone and returns an empty roster instead: a
+ * revoked credential must not keep showing models, and the tombstone is never
+ * served as membership. A cancellation publishes nothing.
  */
 export async function fetchLiveCatalogue(
   apiKey: string | undefined,
@@ -671,7 +683,9 @@ function failureRoster(
 ): PlanModelConfig[] {
   signal?.throwIfAborted();
   const stored = readRoster(cachePath);
-  if (stored) {
+  // An empty roster answers the moment it was fetched; on a later failure the
+  // reviewed floor is better membership than a zero-row live fallback.
+  if (stored && stored.entries.length > 0) {
     const snapshot = catalogueFromLive(stored.entries, extraBody);
     signal?.throwIfAborted();
     setStatus(generation, "fallback-live", snapshot, detail, stored.at);

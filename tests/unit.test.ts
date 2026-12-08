@@ -117,6 +117,22 @@ afterEach(() => {
   Object.assign(process.env, realEnv);
 });
 
+/** Force the live-models switch for one call, restoring the shell's value even on failure. */
+async function withLiveModels<T>(
+  value: string | undefined,
+  body: () => T | Promise<T>,
+): Promise<T> {
+  const previous = process.env.MISTRAL_VIBE_LIVE_MODELS;
+  if (value === undefined) delete process.env.MISTRAL_VIBE_LIVE_MODELS;
+  else process.env.MISTRAL_VIBE_LIVE_MODELS = value;
+  try {
+    return await body();
+  } finally {
+    if (previous === undefined) delete process.env.MISTRAL_VIBE_LIVE_MODELS;
+    else process.env.MISTRAL_VIBE_LIVE_MODELS = previous;
+  }
+}
+
 /** A token the CLI and the API both read claims from; only `sub`/`exp` matter. */
 function idToken(subject: string, expiresAt: number): string {
   const payload = Buffer.from(JSON.stringify({ sub: subject, exp: expiresAt })).toString(
@@ -1165,7 +1181,6 @@ test("the wordmark is present and is used as the command banner", () => {
 });
 
 test("the command reports the cached seat meters", async () => {
-  process.env.MISTRAL_VIBE_LIVE_MODELS = "0";
   writeFileSync(process.env.MISTRAL_VIBE_QUOTA!, JSON.stringify({
     usedPercent: 9.05,
     budget: 150,
@@ -1176,66 +1191,67 @@ test("the command reports the cached seat meters", async () => {
     apiUsedPercent: 100,
     apiBudget: 15,
   }));
-  const registered: Record<string, { description: string; handler: (args: string, ctx: unknown) => Promise<string> }> = {};
-  const plugin = await loadPlugin();
-  plugin({
-    registerProvider: () => {},
-    on: () => {},
-    registerCommand: (name: string, def: { description: string; handler: (a: string, c: unknown) => Promise<string> }) => {
-      registered[name] = def;
-    },
-  } as never);
+  await withLiveModels("0", async () => {
+    const registered: Record<string, { description: string; handler: (args: string, ctx: unknown) => Promise<string> }> = {};
+    const plugin = await loadPlugin();
+    plugin({
+      registerProvider: () => {},
+      on: () => {},
+      registerCommand: (name: string, def: { description: string; handler: (a: string, c: unknown) => Promise<string> }) => {
+        registered[name] = def;
+      },
+    } as never);
 
-  const text = await registered["mistral-vibe"].handler("", {
-    hasUI: false,
-    ui: { notify: () => {} },
-  });
+    const text = await registered["mistral-vibe"].handler("", {
+      hasUI: false,
+      ui: { notify: () => {} },
+    });
 
-  expect(text).toStartWith(logoText());
-  expect(text).toContain("Mistral Vibe · status");
-  expect(text).toContain("mistral-vibe · 0 models · reviewed default");
-  expect(text).toContain("Vibe plan · 9.05% used · $13.58 / $150.00");
-  expect(text).toContain("100.00% used · $15.00 cap");
-  expect(text).toContain("2027/01/01");
-  const status = await registered["mistral-vibe"].handler("status", {
-    hasUI: false,
-    ui: { notify: () => {} },
-  });
-  expect(status).toBe(text);
-  const quota = await registered["mistral-vibe"].handler("quota", {
-    hasUI: false,
-    ui: { notify: () => {} },
-  });
-  expect(quota).toContain("$13.58/$150.00 (9.05% used) | Resets on 2027/01/01");
-  await expect(registered["mistral-vibe"].handler("bogus", { hasUI: false, ui: { notify: () => {} } })).resolves.toContain(
-    "Unknown mistral-vibe argument: bogus",
-  );
+    expect(text).toStartWith(logoText());
+    expect(text).toContain("Mistral Vibe · status");
+    expect(text).toContain("mistral-vibe · 0 models · reviewed default");
+    expect(text).toContain("Vibe plan · 9.05% used · $13.58 / $150.00");
+    expect(text).toContain("100.00% used · $15.00 cap");
+    expect(text).toContain("2027/01/01");
+    const status = await registered["mistral-vibe"].handler("status", {
+      hasUI: false,
+      ui: { notify: () => {} },
+    });
+    expect(status).toBe(text);
+    const quota = await registered["mistral-vibe"].handler("quota", {
+      hasUI: false,
+      ui: { notify: () => {} },
+    });
+    expect(quota).toContain("$13.58/$150.00 (9.05% used) | Resets on 2027/01/01");
+    await expect(registered["mistral-vibe"].handler("bogus", { hasUI: false, ui: { notify: () => {} } })).resolves.toContain(
+      "Unknown mistral-vibe argument: bogus",
+    );
 
-  globalThis.fetch = (async () => json({ ok: true })) as unknown as typeof fetch;
-  const doctor = await registered["mistral-vibe"].handler("doctor", {
-    hasUI: false,
-    ui: { notify: () => {} },
-    modelRegistry: { getApiKeyForProvider: async () => "token-here" },
-    sessionManager: { getSessionId: () => "session-xyz" },
-  });
-  expect(doctor).toContain("Credential present");
-  expect(doctor).toContain("Billing HTTP 200 | Models HTTP 200");
-  expect(doctor).toContain("Session session-");
-  expect(readFileSync(process.env.MISTRAL_VIBE_QUOTA!, "utf8")).toContain("9.05");
+    globalThis.fetch = (async () => json({ ok: true })) as unknown as typeof fetch;
+    const doctor = await registered["mistral-vibe"].handler("doctor", {
+      hasUI: false,
+      ui: { notify: () => {} },
+      modelRegistry: { getApiKeyForProvider: async () => "token-here" },
+      sessionManager: { getSessionId: () => "session-xyz" },
+    });
+    expect(doctor).toContain("Credential present");
+    expect(doctor).toContain("Billing HTTP 200 | Models HTTP 200");
+    expect(doctor).toContain("Session session-");
+    expect(readFileSync(process.env.MISTRAL_VIBE_QUOTA!, "utf8")).toContain("9.05");
 
-  globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ detail: "Invalid API Key" }), {
-      status: 401,
-      headers: { "content-type": "application/json" },
-    })) as unknown as typeof fetch;
-  const failed = await registered["mistral-vibe"].handler("doctor", {
-    hasUI: false,
-    ui: { notify: () => {} },
-    modelRegistry: { getApiKeyForProvider: async () => "token-here" },
-    sessionManager: { getSessionId: () => "session-xyz" },
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ detail: "Invalid API Key" }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+    const failed = await registered["mistral-vibe"].handler("doctor", {
+      hasUI: false,
+      ui: { notify: () => {} },
+      modelRegistry: { getApiKeyForProvider: async () => "token-here" },
+      sessionManager: { getSessionId: () => "session-xyz" },
+    });
+    expect(failed).toContain("Billing HTTP 401 | Models HTTP 401");
   });
-  expect(failed).toContain("Billing HTTP 401 | Models HTTP 401");
-  delete process.env.MISTRAL_VIBE_LIVE_MODELS;
 });
 
 test("provider headers never load an unbound tenant", () => {
@@ -1821,11 +1837,9 @@ test("strict privacy drops the machine fingerprint only", () => {
   expect(shaped.metadata.client_name).toBe("vibe_client");
 });
 
-test("pricing is the real list price, and only the free tier is zero", () => {
+test("pricing is the real list price, and only the free tier is zero", async () => {
   expect(REVIEWED_MODEL_COUNT).toBe(6);
-  process.env.MISTRAL_VIBE_LIVE_MODELS = "0";
-  const provider = createPlanProvider();
-  delete process.env.MISTRAL_VIBE_LIVE_MODELS;
+  const provider = await withLiveModels("0", () => createPlanProvider());
   const models = reviewedCatalogue().models;
   const byId = new Map(models.map((model) => [model.id, model]));
   expect(provider.oauth.name).toBe("Mistral Vibe");
@@ -1896,6 +1910,16 @@ const liveEntry = (over: Record<string, unknown> = {}) => ({
   parameters: { reasoning: ["low", "medium", "high"] },
   capabilities: { function_calling: true, vision: true },
   ...over,
+});
+
+/** The single row live mode registers, as the host hands it to modifyModels. */
+const bootstrapRow = () => ({
+  provider: PLAN_PROVIDER_ID,
+  id: BOOTSTRAP_MODEL_ID,
+  name: "bootstrap",
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  reasoning: false,
 });
 
 function catalogueResponse(payload: unknown, status = 200): typeof fetch {
@@ -2137,37 +2161,31 @@ test("a cancelled rejection retires nothing", async () => {
 });
 
 test("the provider hook forwards the host abort signal", async () => {
-  process.env.MISTRAL_VIBE_LIVE_MODELS = "1";
-  try {
-    const provider = createPlanProvider();
-    const controller = new AbortController();
-    globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) =>
-      new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
-      })) as unknown as typeof fetch;
-    const pending = provider.fetchDynamicModels!("key-a", {
-      apiKey: "key-a",
-      baseUrl: "https://api.mistral.ai/v1",
-      signal: controller.signal,
-    });
-    controller.abort();
-    await expect(pending).rejects.toThrow();
-  } finally {
-    delete process.env.MISTRAL_VIBE_LIVE_MODELS;
-  }
+  const provider = await withLiveModels("1", () => createPlanProvider());
+  const controller = new AbortController();
+  const { promise, reject } = Promise.withResolvers<Response>();
+  globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) => {
+    init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+    return promise;
+  }) as unknown as typeof fetch;
+  const pending = provider.fetchDynamicModels!("key-a", {
+    apiKey: "key-a",
+    baseUrl: "https://api.mistral.ai/v1",
+    signal: controller.signal,
+  });
+  controller.abort();
+  await expect(pending).rejects.toThrow();
 });
 
-test("live discovery is the default and static is explicit opt-out", () => {
-  const live = createPlanProvider();
+test("live discovery is the default and static is explicit opt-out", async () => {
+  const live = await withLiveModels(undefined, () => createPlanProvider());
   expect(live.models.map((model) => model.id)).toEqual([BOOTSTRAP_MODEL_ID]);
   expect(live.rules).toBeUndefined();
   expect(typeof live.fetchDynamicModels).toBe("function");
   expect(liveModelsEnabled({} as NodeJS.ProcessEnv)).toBe(true);
   expect(liveModelsEnabled({ MISTRAL_VIBE_LIVE_MODELS: "0" } as NodeJS.ProcessEnv)).toBe(false);
 
-  process.env.MISTRAL_VIBE_LIVE_MODELS = "0";
-  const staticProvider = createPlanProvider();
-  delete process.env.MISTRAL_VIBE_LIVE_MODELS;
+  const staticProvider = await withLiveModels("0", () => createPlanProvider());
   expect(staticProvider.rules).toEqual({ "pricing-status": "free" });
   expect(staticProvider.fetchDynamicModels).toBeUndefined();
 });
@@ -2178,9 +2196,7 @@ test("live projection replaces a provider-keyed host cache with the current cred
     {},
     catalogueResponse({ models: [liveEntry({ id: "only-b", label: "B" })] }),
   );
-  process.env.MISTRAL_VIBE_LIVE_MODELS = "1";
-  const provider = createPlanProvider();
-  delete process.env.MISTRAL_VIBE_LIVE_MODELS;
+  const provider = await withLiveModels("1", () => createPlanProvider());
   const hostRows = [
     {
       provider: "anthropic",
@@ -2214,6 +2230,43 @@ test("live projection replaces a provider-keyed host cache with the current cred
     mode: "api_key",
   });
   expect(projected.map((row) => row.id)).toEqual(["claude-other", "only-b"]);
+});
+
+test("the projection scopes by the fetch's tenant, not the credential shape", async () => {
+  await fetchLiveCatalogue(
+    "key-scope-source",
+    {},
+    catalogueResponse({ models: [liveEntry({ id: "only-scoped", label: "Scoped" })] }),
+  );
+  const provider = await withLiveModels("1", () => createPlanProvider());
+  // The credential carries a tenant the discovery memo never saw. Both paths
+  // must still resolve the same scope, or the projection loses the live rows.
+  const projected = provider.oauth.modifyModels!([bootstrapRow()], {
+    access: "key-scope-source",
+    refresh: "",
+    expires: Number.MAX_SAFE_INTEGER,
+    mode: "api_key",
+    tenant: { organizationId: "org-credential", workspaceId: "ws-credential" },
+  });
+  expect(projected.map((row) => row.id)).toEqual(["only-scoped"]);
+});
+
+test("a live fetch with an unwritable cache projects the reviewed floor", async () => {
+  const blocker = join(cacheDir, "not-a-dir");
+  writeFileSync(blocker, "");
+  process.env.MISTRAL_VIBE_CATALOG = join(blocker, "catalog.json");
+  const live = await fetchLiveCatalogue(
+    "key-unwritable",
+    {},
+    catalogueResponse({ models: [liveEntry({ id: "only-live", label: "Live" })] }),
+  );
+  expect(live.map((row) => row.id)).toEqual(["only-live"]);
+
+  const provider = await withLiveModels("1", () => createPlanProvider());
+  const projected = provider.oauth.modifyModels!([bootstrapRow()], apiKeyCredential("key-unwritable"));
+  // The trade-off: the host's fresh rows are discarded for one projection
+  // rather than risk serving another account's provider-keyed cache.
+  expect(projected.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
 });
 
 test("the modifier restamps zero-rate pricing and drops the bootstrap sentinel", () => {
@@ -2320,9 +2373,13 @@ test("a rejection retires rosters an older attempt could still publish", async (
   expect((await older).map((row) => row.id)).toEqual(["older-model"]);
   expect(catalogueStatus().outcome).toBe("auth-rejected");
 
+  // The rejection is a persisted tombstone, not a healthy empty roster.
+  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json."))!;
+  expect(JSON.parse(readFileSync(join(cacheDir, file), "utf8"))).toMatchObject({ rejected: true, entries: [] });
+
   const fallback = await fetchLiveCatalogue("key-order-reject", {}, catalogueResponse({ error: "down" }, 500));
-  expect(fallback).toEqual([]);
-  expect(catalogueStatus().outcome).toBe("fallback-live");
+  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
 });
 
 test("a stale rejection keeps a newer success and its roster", async () => {
@@ -2358,8 +2415,8 @@ test("a stored roster entry is revalidated at the boundary", async () => {
   writeFileSync(path, JSON.stringify(stored));
 
   const fallback = await fetchLiveCatalogue("key-tamper", {}, catalogueResponse({ error: "down" }, 500));
-  expect(fallback).toEqual([]);
-  expect(catalogueStatus().outcome).toBe("fallback-live");
+  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
 });
 
 test("a stored roster older than Vibe's 30-day cache is ignored", async () => {
@@ -2388,11 +2445,13 @@ test("a stored roster stamped in the future is ignored", async () => {
   expect(catalogueStatus().outcome).toBe("fallback-reviewed");
 });
 
-test("a legitimately empty stored roster stays empty", async () => {
+test("an empty stored roster answers now but is not a transport fallback", async () => {
   await fetchLiveCatalogue("key-empty-cache", {}, catalogueResponse({ models: [] }));
+  expect(catalogueStatus()).toMatchObject({ outcome: "empty", ids: [] });
+
   const fallback = await fetchLiveCatalogue("key-empty-cache", {}, catalogueResponse({ error: "down" }, 500));
-  expect(fallback).toEqual([]);
-  expect(catalogueStatus()).toMatchObject({ outcome: "fallback-live", detail: "HTTP 500" });
+  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(catalogueStatus()).toMatchObject({ outcome: "fallback-reviewed", detail: "HTTP 500" });
 });
 
 test("a live fetch reports success, empty, and failure distinctly", async () => {
@@ -2448,10 +2507,16 @@ test("a rejected credential retires its stored roster", async () => {
   expect(rejected).toEqual([]);
   expect(catalogueStatus().outcome).toBe("auth-rejected");
 
-  // A later failure must not resurrect the rejected credential's roster.
+  // The tombstone is not membership: the picker gets the reviewed floor.
+  const provider = await withLiveModels("1", () => createPlanProvider());
+  const projected = provider.oauth.modifyModels!([bootstrapRow()], apiKeyCredential("key-revoked"));
+  expect(projected.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+
+  // A later failure must not resurrect the rejected credential's roster; the
+  // tombstone is not membership, so the reviewed floor stands in.
   const fallback = await fetchLiveCatalogue("key-revoked", {}, catalogueResponse({ error: "down" }, 500));
-  expect(fallback).toEqual([]);
-  expect(catalogueStatus().outcome).toBe("fallback-live");
+  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
 });
 
 test("catalogue requests carry only the selected credential's tenant", async () => {

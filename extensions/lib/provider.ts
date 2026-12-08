@@ -152,8 +152,9 @@ export function projectPlanModels<T extends ModelRow>(models: T[]): T[] {
  * Replace the host's provider-keyed cached rows with the current credential's
  * own scoped roster. The host discovery cache cannot be keyed by credential,
  * but this projection runs after that cache and can discard rows that belong
- * to another account. A cold/offline scope falls back to reviewed rows; an
- * empty successful/rejected roster is persisted and yields no live rows.
+ * to another account. A cold or offline scope falls back to reviewed rows, and
+ * so does a rejection tombstone: a revoked credential keeps the reviewed floor
+ * while `/mistral-vibe status` still reports `auth-rejected`.
  */
 export function projectLiveModels<T extends ModelRow>(models: T[], credentials: PlanCredentials): T[] {
   const template = models.find(
@@ -163,6 +164,8 @@ export function projectLiveModels<T extends ModelRow>(models: T[], credentials: 
   // Use the same tenant resolution as discovery; otherwise the projection can
   // read a different cache file than the fetch just wrote.
   const scoped = readScopedRoster(credentials.access, cachedTenantForAccess(credentials.access));
+  // A missing scoped roster uses the reviewed floor, not the host's fresh rows:
+  // the host cache is provider-keyed, so those rows may be another account's.
   const configs = scoped
     ? catalogueFromLive(scoped.entries, vibeMetadata()).models
     : reviewedCatalogue(vibeMetadata()).models;

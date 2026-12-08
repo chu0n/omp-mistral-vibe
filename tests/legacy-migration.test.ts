@@ -1,9 +1,22 @@
-import { expect, test } from "bun:test";
-import { migrateLegacyKey } from "../extensions/index.js";
+import { expect, mock, test } from "bun:test";
 import { PLAN_PROVIDER_ID } from "../extensions/lib/provider.js";
 
-type Credential = { type: "api_key"; key: string } | { type: "oauth"; access: string; refresh: string; expires: number; mode: string };
+type ApiKeyCredential = {
+  type: "api_key";
+  key: string;
+  source?: string;
+  accountId?: string;
+  email?: string;
+};
+type OAuthCredential = { type: "oauth"; access: string; refresh: string; expires: number; mode: string };
+type Credential = ApiKeyCredential | OAuthCredential;
 type Row = { id?: number; credential?: Credential };
+
+// extensions/index.ts imports the host provider module; offline tests must stub it.
+mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
+  streamOpenAICompletions: () => { throw new Error("No inference allowed in offline tests"); },
+}));
+const { migrateLegacyKey } = await import("../extensions/index.js");
 
 function context(store: {
   rows: Row[];
@@ -45,6 +58,7 @@ test("migrates one legacy API key through the atomic OAuth upsert", async () => 
   expect(fake.calls).toEqual([
     { type: "oauth", access: "legacy", refresh: "", expires: Number.MAX_SAFE_INTEGER, mode: "api_key" },
   ]);
+  expect(fake.rows).toHaveLength(1);
   expect(fake.rows.map((row) => row.credential?.type)).toEqual(["oauth"]);
 });
 
@@ -66,8 +80,33 @@ test("does not migrate a multi-account store", async () => {
   expect(fake.calls).toEqual([]);
 });
 
-test("skips a host without the atomic OAuth upsert", async () => {
-  const fake = { rows: [{ id: 1, credential: { type: "api_key" as const, key: "legacy" } }] };
+for (const missing of ["getOAuth", "list", "upsertOAuth"] as const) {
+  test(`silently skips an older host without ${missing}`, async () => {
+    const fake = store([{ id: 1, credential: { type: "api_key", key: "legacy" } }]);
+    delete (fake as unknown as Record<string, unknown>)[missing];
+    await migrateLegacyKey(context(fake));
+    expect(fake.calls).toEqual([]);
+    expect(fake.rows[0]?.credential?.type).toBe("api_key");
+  });
+}
+
+test("does not migrate when the host resolves no key", async () => {
+  const fake = store([{ id: 1, credential: { type: "api_key", key: "legacy" } }]);
+  await migrateLegacyKey(context(fake, async () => undefined));
+  expect(fake.calls).toEqual([]);
+});
+
+test("does not migrate when the host resolves an empty key", async () => {
+  const fake = store([{ id: 1, credential: { type: "api_key", key: "legacy" } }]);
+  await migrateLegacyKey(context(fake, ""));
+  expect(fake.calls).toEqual([]);
+});
+
+test("swallows an upsert rejection and keeps the legacy row", async () => {
+  const fake = store([{ id: 1, credential: { type: "api_key", key: "legacy" } }]);
+  fake.upsertOAuth = async () => {
+    throw new Error("host failure");
+  };
   await migrateLegacyKey(context(fake));
   expect(fake.rows[0]?.credential?.type).toBe("api_key");
 });
@@ -84,11 +123,22 @@ test("a login completing during the key read wins", async () => {
   expect(credential?.type === "oauth" ? credential.access : undefined).toBe("fresh");
 });
 
-test("swallows an upsert rejection and keeps the legacy row", async () => {
-  const fake = store([{ id: 1, credential: { type: "api_key", key: "legacy" } }]);
-  fake.upsertOAuth = async () => {
-    throw new Error("host failure");
-  };
-  await migrateLegacyKey(context(fake));
-  expect(fake.rows[0]?.credential?.type).toBe("api_key");
+test("keeps the legacy row identity", async () => {
+  const fake = store([{
+    id: 1,
+    credential: { type: "api_key", key: "legacy", source: "login", accountId: "acct-42", email: "a@b.c" },
+  }]);
+  await migrateLegacyKey(context(fake, "legacy"));
+  expect(fake.calls).toEqual([{
+    type: "oauth",
+    source: "login",
+    accountId: "acct-42",
+    email: "a@b.c",
+    access: "legacy",
+    refresh: "",
+    expires: Number.MAX_SAFE_INTEGER,
+    mode: "api_key",
+  }]);
+  expect(fake.rows[0]?.credential).toMatchObject({ source: "login", accountId: "acct-42", email: "a@b.c" });
+  expect(fake.rows[0]?.credential).not.toHaveProperty("key");
 });
