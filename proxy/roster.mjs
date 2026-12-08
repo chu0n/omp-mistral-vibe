@@ -431,7 +431,9 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
     // for A must never satisfy a request from B.
     const identity = adopt(credential);
     const state = states.get(identity);
-    if (state.outcome !== 'reviewed' && Date.now() - Math.max(state.fetchedAt, state.attemptAt) < ttlMs) {
+    // A failed attempt is cached for the TTL too: retrying every request while
+    // the catalogue endpoint is down stalls each turn without new information.
+    if (Date.now() - Math.max(state.fetchedAt, state.attemptAt) < ttlMs) {
       return snapshot(identity);
     }
     // Snapshot inside the single-flight so a later prune cannot swap it out.

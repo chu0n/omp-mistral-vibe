@@ -740,12 +740,15 @@ async function discoverTenant(idToken: string, doFetch: typeof fetch, signal?: A
     const payload = (await readBoundedJson(response)) as { workspaces?: Array<Record<string, unknown>> };
     signal?.throwIfAborted();
     const workspaces = Array.isArray(payload.workspaces) ? payload.workspaces : [];
-    first ??= workspaces.find((w) => typeof w.id === "string" && typeof w.organization_id === "string");
+    const usable = (w: Record<string, unknown>) =>
+      typeof w.id === "string" && typeof w.organization_id === "string";
+    first ??= workspaces.find(usable);
+    // A malformed first row must not become the string "undefined" in every header.
     const chosen =
-      (workspaceId && workspaces.find((w) => w.id === workspaceId)) ||
+      (workspaceId && workspaces.find((w) => usable(w) && w.id === workspaceId)) ||
       (!workspaceId && organizationId &&
-        workspaces.find((w) => w.organization_id === organizationId)) ||
-      (!workspaceId && !organizationId && workspaces[0]);
+        workspaces.find((w) => usable(w) && w.organization_id === organizationId)) ||
+      (!workspaceId && !organizationId && workspaces.find(usable));
     if (chosen) return { organizationId: String(chosen.organization_id), workspaceId: String(chosen.id) };
     if (workspaces.length < 100) break;
   }

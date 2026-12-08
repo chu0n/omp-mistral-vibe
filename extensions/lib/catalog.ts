@@ -478,6 +478,17 @@ function readRoster(path: string): StoredRoster | undefined {
 
 type RosterWrite = "written" | "stale" | "failed";
 
+/** One rotation mints one scope; the bookkeeping must not grow with them. */
+const MAX_CATALOGUE_SCOPES = 64;
+
+function boundScope(store: Map<string, number> | Set<string>): void {
+  while (store.size > MAX_CATALOGUE_SCOPES) {
+    const oldest = store.keys().next().value;
+    if (oldest === undefined) break;
+    store.delete(oldest);
+  }
+}
+
 /** The attempt stamp already on disk, or 0 for a file written before stamps. */
 function storedStamp(path: string): number {
   try {
@@ -529,9 +540,13 @@ function publishRoster(
 ): void {
   if (order <= (rosterWrites.get(path) ?? 0)) return;
   rosterWrites.set(path, order);
+  boundScope(rosterWrites);
   const result = writeRoster(path, entries, { empty: entries.length === 0, startedAt });
   if (result === "written") retiredRosters.delete(path);
-  else if (result === "failed") retiredRosters.add(path);
+  else if (result === "failed") {
+    retiredRosters.add(path);
+    boundScope(retiredRosters);
+  }
   // "stale": a later attempt in another process owns the file; leave it alone.
 }
 
@@ -544,9 +559,13 @@ function retireRoster(path: string, order: number, startedAt: number): void {
   // resurrect the rejected account's ids. If the cache is unwritable, keep the
   // retirement in memory so this process still refuses the stale roster.
   rosterWrites.set(path, Math.max(written, order));
+  boundScope(rosterWrites);
   const result = writeRoster(path, [], { rejected: true, startedAt });
   if (result === "written") retiredRosters.delete(path);
-  else if (result === "failed") retiredRosters.add(path);
+  else if (result === "failed") {
+    retiredRosters.add(path);
+    boundScope(retiredRosters);
+  }
   // "stale": this rejection started before a later attempt; that file wins.
 }
 
@@ -578,6 +597,11 @@ export function catalogueStatus(): CatalogueStatus {
 }
 
 /** Tests and diagnostics only; never printed with a credential value. */
+/** Test hook: the number of scopes the in-memory ordering holds. */
+export function catalogueBookkeepingSize(): number {
+  return Math.max(rosterAttempts.size, rosterWrites.size, retiredRosters.size);
+}
+
 export function resetCatalogueState(): void {
   ++statusGeneration;
   lastStatus = { outcome: "unavailable", at: 0, ids: [] };
@@ -665,6 +689,7 @@ export async function fetchLiveCatalogue(
   if (tenant) Object.assign(headers, planHeaders(tenant));
   const rosterOrder = (rosterAttempts.get(cachePath) ?? 0) + 1;
   rosterAttempts.set(cachePath, rosterOrder);
+  boundScope(rosterAttempts);
   // Attempt start, not write time: the file must know which evidence is newer.
   const startedAt = Date.now();
 

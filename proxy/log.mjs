@@ -55,7 +55,7 @@ export function createLogger({ level = 'info', format = 'text', stream = process
       const record = { ts: timestamp, level: levelName, event };
       for (const [key, value] of Object.entries(fields)) {
         if (value === undefined || value === null) continue;
-        record[key] = typeof value === 'string' ? value : value;
+        record[key] = value;
       }
       stream.write(`${redact(JSON.stringify(record))}\n`);
       return;

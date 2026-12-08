@@ -552,6 +552,25 @@ test('a cached empty roster does not answer a later failure', async (t) => {
   assert.equal(roster.status().outcome, 'reviewed');
 });
 
+test('a failed catalogue attempt is not retried on every request', async (t) => {
+  const dir = workspace(t);
+  let calls = 0;
+  const roster = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: dir,
+    loadCredential: async () => credential(),
+    ttlMs: 60_000,
+    fetchImpl: async () => {
+      calls += 1;
+      return json({ error: 'down' }, 500);
+    },
+  });
+  await roster.ensureFresh();
+  await roster.ensureFresh();
+  assert.equal(calls, 1);
+  assert.deepEqual(roster.list().map((model) => model.id), reviewedModels().map((model) => model.id));
+});
+
 test('rotation cache files stay bounded', async (t) => {
   const dir = workspace(t);
   for (let index = 0; index < 40; index += 1) {

@@ -17,6 +17,7 @@ import {
 import {
   REVIEWED_CATALOG,
   REVIEWED_MODEL_COUNT,
+  catalogueBookkeepingSize,
   catalogueFromLive,
   catalogueStatus,
   fetchLiveCatalogue,
@@ -2601,6 +2602,13 @@ test("device login reports which step failed", async () => {
   const result = await startDeviceLogin({ fetch: send });
   expect(result.status).toBe("failed");
   expect(result.detail).toBe("synthetic discovery down");
+});
+
+test("discovery bookkeeping stays bounded across rotations", async () => {
+  for (let index = 0; index < 100; index += 1) {
+    await fetchLiveCatalogue(`rotate-${index}`, {}, catalogueResponse({ models: [liveEntry()] }));
+  }
+  expect(catalogueBookkeepingSize()).toBeLessThanOrEqual(64);
 });
 
 test("the declared ladder keeps OMP's vocabulary in ascending order", () => {

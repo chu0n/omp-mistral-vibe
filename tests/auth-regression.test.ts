@@ -170,6 +170,14 @@ test("refresh without exp or expires_in keeps a one-hour lifetime", async () => 
   expect(hours).toBeLessThan(1.01);
 });
 
+test("workspace discovery skips a malformed first row", async () => {
+  const send = transport((url) => url.includes("/users/me/workspaces")
+    ? json({ workspaces: [{ organization_id: "org-1" }, { id: "ws-good", organization_id: "org-good" }] })
+    : undefined);
+  const next = await refreshPlan({ access: "synthetic-malformed-old", refresh: "synthetic-refresh", expires: 1 }, undefined, send);
+  expect(next.tenant).toEqual({ organizationId: "org-good", workspaceId: "ws-good" });
+});
+
 test("refresh refuses an inaccessible pinned workspace instead of billing another", async () => {
   process.env.VIBE_CLI_OIDC_WORKSPACE_ID = "ws-missing";
   const send = transport((url) => url.includes("/users/me/workspaces")
