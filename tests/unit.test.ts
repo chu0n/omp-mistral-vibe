@@ -20,9 +20,6 @@ import {
   parseCataloguePayload,
   resetCatalogueState,
   reviewedCatalogue,
-  hostSupportsPerModelPricing,
-  hostSupportsScopedDiscoveryCache,
-  setHostPricingSupport,
   thinkingFor,
 } from "../extensions/lib/catalog.js";
 import { browserSignIn, resolveConsoleOrigin } from "../extensions/lib/browser-signin.js";
@@ -1845,24 +1842,22 @@ test("a malformed live entry fails the roster, an ineligible one does not", () =
   expect(parseCataloguePayload({ models: [] })).toEqual([]);
 });
 
-test("a capable host keeps an unpriced id with an unknown window", () => {
-  setHostPricingSupport(true);
+test("an unpriced id without a window is always registered", () => {
   const snapshot = catalogueFromLive([{ id: "brand-new-model", name: "Brand New", vision: false }]);
-  expect(snapshot.withheld).toEqual([]);
+  expect(snapshot.ids).toEqual(["brand-new-model"]);
   expect(snapshot.models[0]).toMatchObject({
     id: "brand-new-model",
-    contextWindow: null,
-    maxTokens: null,
+    cost: { input: 0, output: 0 },
+    maxTokens: 32_000,
     pricingStatus: "unknown",
   });
-  // A null window reaches request shaping without inventing a default.
+  expect(snapshot.models[0]?.contextWindow).toBeUndefined();
   expect(
     shapeRequestBody(
       { metadata: { client_name: "vibe_client" }, messages: [{ role: "user" }], model: "brand-new-model" },
       "session",
     ),
   ).toBeDefined();
-  setHostPricingSupport(false);
 });
 
 test("live membership is the roster, not the reviewed table", () => {
@@ -1871,8 +1866,7 @@ test("live membership is the roster, not the reviewed table", () => {
     { id: "brand-new-model", name: "Brand New", contextWindow: 200_000, vision: true },
     { id: "no-window", name: "No Window", vision: false },
   ]);
-  expect(reviewed.ids).toEqual(["mistral-large-4-0"]);
-  expect(reviewed.withheld).toEqual(["brand-new-model", "no-window"]);
+  expect(reviewed.ids).toEqual(["mistral-large-4-0", "brand-new-model", "no-window"]);
 
   const large = reviewed.models[0]!;
   expect(large.cost).toEqual({ input: 0.7, output: 2.1, cacheRead: 0.07, cacheWrite: 0 });
@@ -1892,7 +1886,7 @@ test("live membership is the roster, not the reviewed table", () => {
   expect(catalogueFromLive([]).models).toEqual([]);
 });
 
-test("per-model pricing survives only on a host that preserves it", () => {
+test("zero rates with explicit unknown are the missing-price representation", () => {
   const free = reviewedCatalogue().models.find((model) => model.id === "zai-glm-5-3-flash-vibe-free");
   expect(free?.pricingStatus).toBe("free");
   expect(reviewedCatalogue().models.find((model) => model.id === "mistral-large-4-0")?.pricingStatus)
@@ -1901,20 +1895,14 @@ test("per-model pricing survives only on a host that preserves it", () => {
   const live: Array<{ id: string; name: string; contextWindow: number; vision: boolean }> = [
     { id: "brand-new-model", name: "Brand New", contextWindow: 200_000, vision: false },
   ];
-  setHostPricingSupport(false);
-  expect(catalogueFromLive(live).withheld).toEqual(["brand-new-model"]);
-
-  setHostPricingSupport(true);
-  const unpriced = catalogueFromLive(live);
-  expect(unpriced.withheld).toEqual([]);
-  expect(unpriced.models[0]).toMatchObject({
+  expect(catalogueFromLive(live).models[0]).toMatchObject({
     id: "brand-new-model",
+    contextWindow: 200_000,
     cost: { input: 0, output: 0 },
-    maxTokens: null,
+    maxTokens: 32_000,
     pricingStatus: "unknown",
     reasoning: false,
   });
-  setHostPricingSupport(false);
 });
 
 test("concurrent discovery ladders stay with their own rows", async () => {
@@ -2013,8 +2001,7 @@ test("a cancelled discovery rejects without a fallback roster", async () => {
   ).rejects.toThrow();
 });
 
-test("per-row pricing needs the explicit host capability, not the scope callback", () => {
-  setHostPricingSupport(false);
+test("the cache scope is identity only", () => {
   const plain = createPlanProvider();
   const scope = plain.dynamicModelsCacheScope;
   expect(typeof scope).toBe("function");
@@ -2024,12 +2011,7 @@ test("per-row pricing needs the explicit host capability, not the scope callback
   expect(scope(undefined)).toBeUndefined();
 
   const unknown = [{ id: "brand-new-model", name: "Brand New", contextWindow: 200_000, vision: false }];
-  expect(catalogueFromLive(unknown).withheld).toEqual(["brand-new-model"]);
-
-  createPlanProvider(undefined, { perModelPricing: true });
-  expect(catalogueFromLive(unknown).withheld).toEqual([]);
   expect(catalogueFromLive(unknown).models[0]?.pricingStatus).toBe("unknown");
-  setHostPricingSupport(false);
 });
 
 test("the provider hook forwards the host abort signal", async () => {
@@ -2091,37 +2073,6 @@ test("a legitimately empty stored roster stays empty", async () => {
   const fallback = await fetchLiveCatalogue("key-empty-cache", {}, catalogueResponse({ error: "down" }, 500));
   expect(fallback).toEqual([]);
   expect(catalogueStatus()).toMatchObject({ outcome: "fallback-live", detail: "HTTP 500" });
-});
-
-test("a partial host capability names the missing feature", async () => {
-  setHostPricingSupport(false);
-  createPlanProvider(undefined, { perModelPricing: true, scopedDiscoveryCache: false });
-  expect(hostSupportsPerModelPricing()).toBe(true);
-  expect(hostSupportsScopedDiscoveryCache()).toBe(false);
-
-  await fetchLiveCatalogue("key-partial", {}, catalogueResponse({ models: [liveEntry()] }));
-  const registered: Record<string, { handler: (args: string, ctx: unknown) => Promise<string> }> = {};
-  const plugin = await loadPlugin();
-  plugin({
-    registerProvider: () => {},
-    capabilities: {
-      modelCatalog: { perModelPricingStatus: true, unknownCaps: true, scopedDiscoveryCache: false },
-    },
-    on: () => {},
-    registerCommand: (name: string, def: { handler: (a: string, c: unknown) => Promise<string> }) => {
-      registered[name] = def;
-    },
-  } as never);
-  const status = await registered["mistral-vibe"].handler("status", {
-    hasUI: false,
-    ui: {},
-    models: { list: () => [{ provider: PLAN_PROVIDER_ID, id: "mistral-large-4-0" }] },
-  });
-  expect(status).toContain("host cache not credential-scoped");
-
-  createPlanProvider(undefined, { perModelPricing: true, scopedDiscoveryCache: true });
-  expect(hostSupportsScopedDiscoveryCache()).toBe(true);
-  setHostPricingSupport(false);
 });
 
 test("the cache scope follows endpoint and workspace", () => {
@@ -2235,7 +2186,6 @@ test("status reports active membership, not the enrichment length", async () => 
     models: { list: () => REVIEWED_CATALOG.map((row) => ({ provider: PLAN_PROVIDER_ID, id: row.id })) },
   });
   expect(fallback).toContain("6 models · reviewed fallback");
-  expect(fallback).toContain("host cache not credential-scoped");
   expect(fallback).toContain("HTTP 503");
   expect(fallback).not.toContain("6 models · live");
 });
