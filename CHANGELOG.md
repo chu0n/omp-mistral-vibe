@@ -8,6 +8,11 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+### Fixed
+
+- A device-code login with a non-numeric `expires_in` or `interval` from the issuer
+  now keeps the RFC defaults instead of ending at once or polling without a delay.
+
 ## [0.3.2] - 2026-12-09
 
 Commits: [`c84c134`](https://github.com/chu0n/omp-mistral-vibe/commit/c84c13422e0ce4a9db809f72d08b9e9c77905733), [`5367a4e`](https://github.com/chu0n/omp-mistral-vibe/commit/5367a4e229a733ab63893a12a1fbe9931afd2257), [`381a544`](https://github.com/chu0n/omp-mistral-vibe/commit/381a5444bfc6ddcaa4ec4a2085ea49ea328f0b91), [`87cea2a`](https://github.com/chu0n/omp-mistral-vibe/commit/87cea2a83767355934676403aabc1212798d48b4), [`f72b341`](https://github.com/chu0n/omp-mistral-vibe/commit/f72b3414f651cb59f7e5a1a9eea977478c42866e), [`d4d485c`](https://github.com/chu0n/omp-mistral-vibe/commit/d4d485c500bb80b7c525f11fd8629d0515eb245b)

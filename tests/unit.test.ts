@@ -29,7 +29,7 @@ import {
 } from "../extensions/lib/catalog.js";
 import { browserSignIn, resolveConsoleOrigin } from "../extensions/lib/browser-signin.js";
 import { shapeRequestBody } from "../extensions/lib/request.js";
-import { expiryOf, oidcEndpoints, startDeviceLogin } from "../extensions/lib/device-auth.js";
+import { expiryOf, oidcEndpoints, startDeviceLogin, timingSeconds } from "../extensions/lib/device-auth.js";
 import { logoText } from "../extensions/lib/branding.js";
 import { boundedSignal, MAX_CONTROL_PLANE_JSON_BYTES, readBoundedJson } from "../extensions/lib/http.js";
 import {
@@ -418,6 +418,56 @@ test("a 5xx during the device poll is retried instead of ending the grant", asyn
   expect(result.status).toBe("completed");
   expect(result.tokens?.idToken).toBe(token);
   expect(polls).toBe(3);
+});
+
+test("a device grant with junk timing fields keeps the default pacing and completes", async () => {
+  const token = idToken("user-1", 2_000_000_000);
+  let polls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/.well-known/openid-configuration")) {
+      return json({
+        device_authorization_endpoint: "https://auth.mistral.ai/device",
+        token_endpoint: "https://auth.mistral.ai/token",
+      });
+    }
+    if (url.endsWith("/device")) {
+      return json({
+        device_code: "device-1",
+        user_code: "ABCD-1234",
+        verification_uri: "https://auth.mistral.ai/verify",
+        expires_in: "later",
+        interval: 0,
+      });
+    }
+    if (url.endsWith("/token")) {
+      polls += 1;
+      return json({ id_token: token, refresh_token: "refresh-1" });
+    }
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  const prompts: Array<{ expiresInSeconds: number; intervalSeconds: number }> = [];
+  const result = await startDeviceLogin({
+    onDeviceCode: (prompt) => prompts.push({
+      expiresInSeconds: prompt.expiresInSeconds,
+      intervalSeconds: prompt.intervalSeconds,
+    }),
+  });
+
+  expect(result.status).toBe("completed");
+  expect(result.tokens?.idToken).toBe(token);
+  // The junk expiry takes the RFC default instead of NaN.
+  expect(prompts[0]).toEqual({ expiresInSeconds: 600, intervalSeconds: 0 });
+  expect(polls).toBe(1);
+});
+
+test("device timing falls back to the RFC defaults on junk values", () => {
+  expect(timingSeconds("later", 600)).toBe(600);
+  expect(timingSeconds("soon", 5)).toBe(5);
+  expect(timingSeconds(undefined, 5)).toBe(5);
+  expect(timingSeconds(0, 5)).toBe(0);
+  expect(timingSeconds("120", 5)).toBe(120);
 });
 
 test("the browser exchange retries a 5xx instead of losing the approval", async () => {

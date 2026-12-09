@@ -125,6 +125,15 @@ export async function oidcEndpoints(
 }
 
 /** Sign in with the device grant and persist the resulting tokens. */
+/**
+ * Junk timing fields must not become NaN: a NaN expiry ends the grant at once,
+ * and a NaN poll delay spins the token endpoint with no wait.
+ */
+export function timingSeconds(value: unknown, fallback: number): number {
+  const parsed = Number(value ?? fallback);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
 export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promise<DeviceLoginResult> {
   const doFetch = options.fetch ?? fetch;
   const settings = oidcSettings();
@@ -146,8 +155,8 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
     ) {
       return { status: "failed", detail: "device authorization returned no code" };
     }
-    const expiresIn = Number(started.expires_in ?? 600);
-    const intervalSeconds = Number(started.interval ?? 5);
+    const expiresIn = timingSeconds(started.expires_in, 600);
+    const intervalSeconds = timingSeconds(started.interval, 5);
     options.onDeviceCode?.({
       userCode,
       verificationUri: typeof baseUri === "string" ? baseUri : url,

@@ -74,6 +74,7 @@ result describes one account on one day.
 | H9 | Roster writes are ordered by attempt start across processes; a proxy catalogue with every row unreadable is a failed fetch; unsupported Anthropic parameters are rejected rather than dropped | [R25](#r25-whole-code-review-fixes-2026-12-09) | Verified in code |
 | H10 | Cache files and the tenant memo stay bounded across token rotation; the proxy keeps the reviewed floor when a cached roster is empty; legacy completions reject unsupported parameters | [R26](#r26-paid-seat-review-fixes-2026-12-09) | Verified in code |
 | H11 | Discovery bookkeeping is bounded, a malformed workspace row is skipped, and the proxy caches a failed catalogue attempt for the TTL | [R27](#r27-ponytail-audit-fixes-2026-12-09) | Verified in code |
+| H12 | A device grant with junk timing fields keeps the RFC defaults instead of a NaN deadline or a zero poll delay | [R28](#r28-device-timing-guard-2026-12-09) | Verified in code |
 
 ## R1 Billing attribution
 
@@ -773,6 +774,26 @@ Not checked by the audit: the docs as claims, the tests line by line, and
 recorded rather than fixed: a harmless Node deprecation warning from
 `check-package.mjs`, `.tmp` files a hard crash can leave beside a cache write,
 and an unreachable command-fallback branch in `resolveConfig`.
+
+## R28 Device timing guard, 2026-12-09
+
+Found by the audit-and-fix pass after `0.3.2`; the extension's device-grant path
+did not match the guard its proxy twin already had.
+
+| Defect | Consequence | Fix and proof |
+|---|---|---|
+| `Number(expires_in ?? 600)` and `Number(interval ?? 5)` turned a non-numeric issuer value into `NaN` | A `NaN` deadline ended a healthy grant instantly as `timeout`; a `NaN` poll delay slept zero and hit the token endpoint in a busy loop for the whole grant window | `timingSeconds` returns the RFC defaults 600 and 5 for anything non-finite and leaves numeric values unchanged. Tests: a grant with `expires_in: "later"` completes; `timingSeconds` maps `"later"`/`"soon"`/absent to the fallback, keeps `0` and `"120"` |
+
+| Check | Result | Method |
+|---|---|---|
+| Bun suite | 360 pass, 0 fail, 973 assertions | `bun test` |
+| Per-file isolation | 32, 4, 11, 24, 109 pass; 0 fail each | `bun test tests/<file>.test.ts` |
+| Proxy | 180 pass, 0 fail | `npm run test:proxy` |
+| Package | PASS, 16 files, 173 927 bytes | `npm run check:pack` |
+
+Behaviour change: a device-code login against an issuer that sends junk timing
+fields now completes with default pacing instead of failing as `timeout`. Numeric
+issuer values behave exactly as before.
 
 ## Provenance and prior art
 
