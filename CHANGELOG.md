@@ -8,6 +8,10 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-09
+
+Commits: [`153ceca`](https://github.com/chu0n/omp-mistral-vibe/commit/153ceca42c08a361dba34b97f8a840978515bf49)
+
 ### Fixed
 
 - A device-code login with a non-numeric `expires_in` or `interval` from the issuer
