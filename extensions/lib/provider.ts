@@ -47,10 +47,30 @@ export interface CatalogueDiscoveryContext {
   signal: AbortSignal;
 }
 
+/**
+ * Plugin-local cancellation for the host lifecycle the extension can observe.
+ * Stock 19.4.9 neither forwards its discovery timeout signal nor cancels a
+ * running discovery on a session switch or shutdown, so an old attempt could
+ * still return another session's rows. This is not host-request cancellation:
+ * a host that supplies `context.signal` is honored alongside it.
+ */
+let lifecycleDiscovery = new AbortController();
+
+export function cancelPlanDiscovery(): void {
+  const current = lifecycleDiscovery;
+  lifecycleDiscovery = new AbortController();
+  current.abort(new Error("Mistral Vibe discovery cancelled by session lifecycle"));
+}
+
 /** The Vibe build the requests claim to be; overridable to track the CLI. */
 const VIBE_VERSION = process.env.MISTRAL_VIBE_VERSION?.trim() || "3.2.1";
 /** Stable client affinity; selected-credential tenant headers belong to the stream. */
 const SESSION_ID = randomUUID();
+/** Provider-wide identity for every live and static row. */
+const PLAN_REQUEST_HEADERS: Record<string, string> = {
+  "user-agent": `mistral-client-python/Mistral-Vibe/${VIBE_VERSION}`,
+  "x-affinity": SESSION_ID,
+};
 /**
  * Live discovery is the default: membership follows the seat catalogue. Its
  * roster cache is keyed by provider, not credential, and the host passes its
@@ -93,6 +113,7 @@ interface ModelRow {
   contextWindow?: number | null;
   maxTokens?: number | null;
   pricingStatus?: "free" | "included" | "variable" | "unknown";
+  headers?: Record<string, string>;
 }
 
 /** Reserved bootstrap id; the projection drops it after the host rebuilds the catalog. */
@@ -207,6 +228,9 @@ export function projectLiveModels<T extends ModelRow>(models: T[], credentials: 
       compatConfig: config.compat,
     };
     for (const key of inherited) delete row[key];
+    // The host applies provider headers through a resolver that this projection
+    // replaces; keep the existing identity on every live row.
+    row.headers = { ...PLAN_REQUEST_HEADERS };
     return row as T;
   });
   const live = projectPlanModels(rows);
@@ -311,10 +335,7 @@ export function createPlanProvider(nativeStream?: Parameters<typeof createPlanSt
     baseUrl: planBaseUrl(),
     ...(nativeStream ? { stream: createPlanStream(nativeStream) } : {}),
     usage: planUsageProvider,
-    headers: {
-      "user-agent": `mistral-client-python/Mistral-Vibe/${VIBE_VERSION}`,
-      "x-affinity": SESSION_ID,
-    },
+    headers: { ...PLAN_REQUEST_HEADERS },
     // A bootstrap row makes the supported `modifyModels` hook register; the
     // projection removes it. Live membership is the default; the static opt-out
     // registers the reviewed rows instead.
@@ -326,8 +347,14 @@ export function createPlanProvider(nativeStream?: Parameters<typeof createPlanSt
     ...(live ? {} : { rules: { "pricing-status": "free" } }),
     ...(live
       ? {
-          fetchDynamicModels: (apiKey: string | undefined, context?: CatalogueDiscoveryContext) =>
-            fetchLiveCatalogue(apiKey, vibeMetadata(), fetch, context?.signal),
+          fetchDynamicModels: (apiKey: string | undefined, context?: CatalogueDiscoveryContext) => {
+            // Snapshot the epoch first: a switch creates the next one.
+            const lifecycle = lifecycleDiscovery;
+            const signal = context?.signal
+              ? AbortSignal.any([context.signal, lifecycle.signal])
+              : lifecycle.signal;
+            return fetchLiveCatalogue(apiKey, vibeMetadata(), fetch, signal);
+          },
         }
       : {}),
     oauth: {

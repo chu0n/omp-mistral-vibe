@@ -74,7 +74,7 @@ result describes one account on one day.
 | H9 | Roster writes are ordered by attempt start across processes; a proxy catalogue with every row unreadable is a failed fetch; unsupported Anthropic parameters are rejected rather than dropped | [R25](#r25-whole-code-review-fixes-2026-12-09) | Verified in code |
 | H10 | Cache files and the tenant memo stay bounded across token rotation; the proxy keeps the reviewed floor when a cached roster is empty; legacy completions reject unsupported parameters | [R26](#r26-paid-seat-review-fixes-2026-12-09) | Verified in code |
 | H11 | Discovery bookkeeping is bounded, a malformed workspace row is skipped, and the proxy caches a failed catalogue attempt for the TTL | [R27](#r27-ponytail-audit-fixes-2026-12-09) | Verified in code |
-| H12 | A device grant with junk timing fields keeps the RFC defaults instead of a NaN deadline or a zero poll delay | [R28](#r28-device-timing-guard-2026-12-09) | Verified in code |
+| H12 | A device grant with junk timing fields keeps its documented timing fallbacks instead of a NaN deadline or a zero poll delay | [R28](#r28-device-timing-guard-2026-12-09) | Verified in code |
 
 ## R1 Billing attribution
 
@@ -704,7 +704,7 @@ gap; all were fixed and pinned.
 | Finding | Consequence | Fix and proof |
 |---|---|---|
 | The proxy parsed a catalogue whose every row was unreadable as a successful empty roster and cached it | Clients saw zero models for the cache TTL | `parseCatalogue` returns `null` for an all-malformed payload, so `fallback()` serves the cached or reviewed rows. Test: reviewed ids, outcome `reviewed`, detail `not a catalogue`, no cache file written |
-| Roster ordering was per-process, so an in-flight success could overwrite another process's tombstone | A revoked credential's ids could reappear until the next fetch | The stored roster carries `startedAt` (attempt start, not write time); `writeRoster` refuses a file stamped later. Tests: a late success with an older stamp leaves the file untouched |
+| Roster ordering was per-process, so an in-flight success could overwrite another process's tombstone | A revoked credential's ids could reappear until the next fetch | The stored roster carries `startedAt` (attempt start, not write time); `writeRoster` refuses a file stamped later. Tests: a late success with an older stamp leaves the file untouched. Superseded by R30's durable generation |
 | Anthropic `stop_sequences`, `top_k`, and `top_p` were dropped during conversion, before the dropped-field log | A client relying on them got different output with no error | Rejected with `unsupported_parameter`, like the other unsupported fields; null/absent stay accepted. Tests cover the rejections |
 | Device login collapsed every failure into `device sign-in failed` | The user could not tell which step died | The caught message becomes the detail; an aborted flow still reads `sign-in cancelled`. Test with a failing discovery |
 | Proxy credential record without a finite `expiresAt` refreshed on every request | One single-use grant per request | `ensure()` raises `credential_invalid` and asks for login. Test: no token call |
@@ -782,7 +782,7 @@ did not match the guard its proxy twin already had.
 
 | Defect | Consequence | Fix and proof |
 |---|---|---|
-| `Number(expires_in ?? 600)` and `Number(interval ?? 5)` turned a non-numeric issuer value into `NaN` | A `NaN` deadline ended a healthy grant instantly as `timeout`; a `NaN` poll delay slept zero and hit the token endpoint in a busy loop for the whole grant window | `timingSeconds` returns the RFC defaults 600 and 5 for anything non-finite and leaves numeric values unchanged. Tests: a grant with `expires_in: "later"` completes; `timingSeconds` maps `"later"`/`"soon"`/absent to the fallback, keeps `0` and `"120"` |
+| `Number(expires_in ?? 600)` and `Number(interval ?? 5)` turned a non-numeric issuer value into `NaN` | A `NaN` deadline ended a healthy grant instantly as `timeout`; a `NaN` poll delay slept zero and hit the token endpoint in a busy loop for the whole grant window | `timingSeconds` returns the documented fallbacks 600 and 5 for anything non-finite and leaves numeric values unchanged; 5 seconds is RFC 8628's absent-interval default, while 600 seconds is local client policy. Tests: a grant with `expires_in: "later"` completes; `timingSeconds` maps `"later"`/`"soon"`/absent to the fallback, keeps `0` and `"120"` |
 
 | Check | Result | Method |
 |---|---|---|
@@ -794,6 +794,157 @@ did not match the guard its proxy twin already had.
 Behaviour change: a device-code login against an issuer that sends junk timing
 fields now completes with default pacing instead of failing as `timeout`. Numeric
 issuer values behave exactly as before.
+
+## R29 Reliability integration, 2026-12-09
+
+The joined verification covers device-grant deadlines and HTTP/OAuth error
+classification, budget validation, cache eviction and atomic replacement, native
+identity headers, and proxy stream reconstruction. An existing projection test
+was corrected to require provider identity headers while rejecting inherited
+template headers.
+
+| Check | Result | Method |
+|---|---|---|
+| Extension regressions and callers | 234 pass, 0 fail | `bun test tests/auth-reliability.test.ts tests/cache-reliability.test.ts tests/native-headers.test.ts tests/unit.test.ts tests/auth-regression.test.ts tests/auth-usage-race.test.ts tests/native-regression.test.ts tests/legacy-migration.test.ts` |
+| Proxy | 197 pass, 0 fail | `npm run test:proxy` |
+| Release decisions and deadlines | 15 pass, 0 fail | `node --test scripts/release.test.mjs` |
+| Official SDK consumers | 8 pass, 0 fail | `cd fixtures/sdk && node --test smoke.mjs` |
+| Real OMP host | Worker-reported: nine checks passed on 19.4.9 | `OMP_BIN=<host executable> node scripts/omp-plugin-smoke.mjs`; packed plugin, loopback stub, default-live and static identity headers, discovery/projection and failure states |
+| Package | PASS, 16 files | `npm run check:pack` |
+
+The SDK checks reproduced duplicated Anthropic text/thinking and aliased
+Responses added items; immutable initial snapshots now leave each fragment in
+its delta exactly once. Live projection restores the existing Vibe user-agent;
+both host paths require affinity to equal the request metadata session id.
+
+These are local Windows results, not hosted CI or live vendor certification.
+No release, credential experiment, or paid inference was performed. Registry
+signature verification during publishing remains unexercised here; release
+decision tests use synthetic attestations. Cache locks left by a crashed writer
+need safe manual cleanup; read-only retirement overflow distrusts cached rosters
+until restart. Same-millisecond cross-process ordering, stock-host discovery
+cancellation, and vendor billing guarantees remain limits, not resolved claims.
+The lock-cleanup and same-millisecond-ordering limits are superseded by R30.
+
+## R30 Durable roster coordination, 2026-12-09
+
+The manual `.lock` file and the per-process `startedAt` stamp were removed. A
+Bun SQLite store beside the roster cache now holds a monotonic generation,
+allocated before the request; publication runs under `BEGIN IMMEDIATE` and
+replaces the JSON only when its generation is newer. SQLite releases a dead
+writer's transaction, so no lock file survives a crash and none needs deleting.
+Rosters written before the store carry no generation and are read as older.
+
+| Check | Result | Method |
+|---|---|---|
+| Removed mechanism, same-millisecond start, reversed completion | Older roster overwrote the newer one | Two child processes frozen on one `Date.now`, newer published first, older last; result carried the older id |
+| Removed mechanism, crashed writer | Write stayed `busy` and the old roster served | A leftover `<file>.lock` with no owner; roster unchanged and the lock remained |
+| Durable ordering across processes | 19 pass, 0 fail | `bun test tests/cache-reliability.test.ts`: same-ms frozen starts, reversed completion, rejection then late success, killed during `BEGIN IMMEDIATE` then survivor write, restart, inert legacy lock, legacy roster upgrade |
+| Directly affected catalogue assertions | 109 pass, 0 fail | `bun test tests/unit.test.ts` |
+
+The killed-writer and same-millisecond cases run as real child processes, not
+same-process fakes. A writer killed after allocating a generation but before
+publishing leaves an unused number, which changes no ordering. Mixed plugin
+versions remain uncoordinated and are documented as a limit. R31 supersedes the
+claim that the counter plus JSON alone proves the latest publication.
+
+## R31 Per-scope evidence and non-blocking contention, 2026-12-09
+
+Two gaps followed from R30. The store kept only a global counter, so once
+sibling pruning removed a tombstone's JSON an older in-flight success could
+publish again. And every store call could sit in a SQLite busy wait for five
+seconds, starving the host event loop and its cancellation signal.
+
+The store now records the last published generation per scope; publication
+compares the newer of that row and the JSON, and pruning records the generation
+of every removed sibling inside the same transaction. Evidence rows are bounded
+by a 24-hour age and a 1024-scope cap. Lock attempts use a zero busy timeout,
+retry on a timer, and give up honestly after 500 ms; an abort during allocation
+stops before the request.
+
+| Check | Result | Method |
+|---|---|---|
+| Removed behaviour, pruned tombstone | Old success resurrected the roster (`generation: 1` served) | Child success allocates first; same-prefix rejection and ten sibling writes prune its JSON; the child then publishes |
+| Removed behaviour, contention | Heartbeat gap 987 ms; cancellation waited for the holder | Two-process holder kept a write transaction while the parent fetched with an abort |
+| Pruning interleaving | Pass for a newer tombstone and a newer success | Same-prefix two-process tests: pending old success is refused after ten sibling writes prune the JSON |
+| Event loop and cancellation | Pass; heartbeat gap under 150 ms, abort rejects under 1 s | Parent interval timer plus `AbortController` while the holder lives; then kill the holder and publish without deleting anything |
+| Per-scope evidence bounds | Pass | Rows older than 24 h and rows past 1024 are deleted during publication |
+| Affected callers | 42 pass, 0 fail; 109 pass, 0 fail | `bun test tests/cache-reliability.test.ts tests/host-cancellation.test.ts tests/lifecycle-stability.test.ts`; `bun test tests/unit.test.ts` |
+| Reported provider hook abort | Pass | `bun test tests/unit.test.ts -t "provider hook forwards"`; allocation now checks the signal before the request |
+| Real host loads Bun SQLite | PASS host 19.4.9, packed plugin, every discovery and rejection surface | `node scripts/omp-plugin-smoke.mjs` against the local stub |
+
+The abort fix came from a reported caller regression: allocation yields once
+before the request, so an abort landing there reached a fetch stub whose bounded
+signal was already aborted and never rejected.
+
+## R32 Discarded-evidence floor and durable pruning, 2026-12-09
+
+R31's per-scope rows were bounded by age and count, so cleanup could delete the
+row an old in-flight attempt needed; a late reply then looked newest once its
+JSON had also been pruned. Pruning also unlinked JSON inside the same
+transaction that recorded evidence, so a rollback or process death after the
+unlink lost the only record. And deleting the store left the in-process
+initialized set intact, so the recreated file skipped its schema.
+
+The store now persists a global discarded-evidence floor: cleanup raises it to
+the highest generation it may discard (for the cap, the table maximum) before
+deleting, and publication refuses any attempt at or below it. New allocations take `max(counter, floor) + 1`, so a
+new discovery recovers automatically. Publication records the new scope and all
+prune candidates first and commits; a second locked transaction verifies each
+file still matches and only then unlinks, so rollback or process death after a
+deletion cannot erase evidence. Schema presence is checked on every open, so a
+deleted store recreates its tables.
+
+| Check | Result | Method |
+|---|---|---|
+| Removed behaviour, cap pending reply | Served the old success (`generation: 1`) after cap cleanup deleted the tombstone row | Two-process pending success; rejection and sibling pruning; direct fill past 1024 rows; cleanup publication; release old reply |
+| Removed behaviour, TTL pending reply | Served the old success after TTL cleanup | Same with the tombstone row aged past 24 h |
+| Removed behaviour, prune rollback | Old success resurrected membership | Record, unlink, and throw in one transaction; release the pending reply |
+| Removed behaviour, store recreation | Roster stayed at the pre-delete value | Delete `.sqlite`, fetch again |
+| Cap and TTL floors | Pass, including recovery by a new generation | The two pending-reply tests above |
+| Rollback and process death at deletion | Pass; evidence survives and the old reply is refused | `discardPrunedRosters` with a throwing `afterDiscard`, then a child that exits after unlink |
+| Store recreation | Pass | Delete/recreate test publishes twice after the deletion |
+| Affected callers | 47 pass, 0 fail; 109 pass, 0 fail | `bun test tests/cache-reliability.test.ts tests/host-cancellation.test.ts tests/lifecycle-stability.test.ts`; `bun test tests/unit.test.ts` |
+| Real host | PASS 19.4.9 and every packed-plugin surface | `node scripts/omp-plugin-smoke.mjs` |
+
+The floor is deliberately conservative and global: one discarded high
+generation refuses unrelated older attempts too. Those replies still answer
+live, and every new discovery allocates above the floor.
+
+## R33 Plugin-only reliability acceptance, 2026-12-09
+
+The final joined run used the unmodified installed OMP 19.4.9 host, isolated
+profiles, synthetic credentials and loopback HTTP servers. No OMP patch or
+replacement build is required or shipped. The rejected upstream patch and
+reproducer artifacts were removed.
+
+| Check | Result | Method |
+|---|---|---|
+| Extension tests and callers | 270 pass, 0 fail, 11 files | `bun test tests` |
+| Proxy | 197 pass, 0 fail | `npm run test:proxy` |
+| Release logic | 15 pass, 0 fail | `node --test scripts/release.test.mjs` |
+| Official SDK consumers | 8 pass, 0 fail | `cd fixtures/sdk && node --test smoke.mjs` |
+| Stock-host packed-plugin contract | Nine PASS checks | `node scripts/omp-plugin-smoke.mjs`; default-live/static identity headers, pricing, authoritative empty, failure fallback and rejected-membership retirement |
+| Package | PASS, 17 files | `npm run check:pack` |
+
+Real two-process tests cover equal-clock ordering, old replies after sibling
+pruning, killed transaction holders, evidence eviction, interrupted pruning and
+store recreation. Real loopback lifecycle tests cover connection/body failures,
+cancellation, account switches and shutdown; these are short deterministic
+failure-injection runs, not a long-running uptime measurement.
+
+The plugin cancels discovery on session switch/shutdown and prevents delayed
+credential lookups from starting obsolete refreshes. Stock OMP still supplies no
+immediate caller-cancellation signal. That host limitation is not reported fixed.
+Native coordination uses Bun's built-in SQLite, with no new runtime npm package
+or daemon. Mixed older processes and an unusable coordination store remain
+documented boundaries.
+
+Billing warnings now describe budget visibility rather than key-type or routing
+guarantees. Mistral's published third-party allowance policy remains authoritative;
+no local measurement guarantees future seat attribution. No paid inference,
+real-credential experiment, hosted CI, publication or signature-verification
+publish was performed in this acceptance run.
 
 ## Provenance and prior art
 

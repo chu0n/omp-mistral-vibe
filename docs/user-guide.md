@@ -15,7 +15,7 @@ then the method: **Launch browser** (recommended), **Use an API key**, or
 | Method | What it does | Stored credential |
 |---|---|---|
 | **1. Launch browser** | Mistral's official console sign-in with PKCE, then an exchange for a long-lived Vibe API key | The minted key, stored as an OAuth-shaped credential with `mode: "api_key"` |
-| **2. Use an API key** | Accepts a Vibe key from Code › Vibe CLI; it must expose a Vibe budget | The key, stored as an OAuth-shaped credential with `mode: "api_key"` |
+| **2. Use an API key** | Accepts a Vibe key from Code › Vibe CLI; the gate checks only that a Vibe budget is readable | The key, stored as an OAuth-shaped credential with `mode: "api_key"` |
 | **3. Device code** | OIDC device grant for hosts where the browser flow cannot run; undocumented for third-party clients | Id token, refresh token, expiry, tenant |
 
 From a terminal, `MISTRAL_VIBE_METHOD` selects the method and asks for the warning
@@ -48,7 +48,12 @@ API base is separate and fixed at registration (see
 | Approval denied | `Mistral sign-in was denied` |
 | Workspace cannot mint a Vibe key | `This Mistral workspace can't be used for Mistral Vibe; sign in again and pick another workspace` |
 | Poll endpoint unavailable | `Mistral sign-in status stayed unavailable; run /login again` |
-| No Vibe budget | `This browser sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat.` |
+| No Vibe budget | `This browser sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat. This gate checks budget visibility, not key type or future routing.` |
+
+A readable Vibe budget is a sign-in visibility check. It does not prove key type
+or which allowance a later turn will bill; Mistral's published policy assigns
+third-party harness usage to the API allowance. The status row and the API meter
+report account-level usage; they cannot attribute one turn.
 
 The API-key credential is the one to prefer: browser sign-in mints it through the
 official console flow, and manual sign-in accepts a key you already own. It has no
@@ -114,9 +119,9 @@ $<used>/$<budget> (<percent>% used) | Resets on <YYYY/MM/DD>
 When the host usage service exists, its empty or failed report is authoritative:
 the command does not fetch directly or revive a disk reading. A host without that
 service may read only a cache matching the selected credential and workspace; with
-no selected credential, no meter is shown. Each credential lookup and host report
-read has a two-second display deadline; timeout clears the row and a late result
-cannot repaint it.
+no selected credential, no meter is shown. The credential lookup, host report
+read, and final account re-check share one two-second display deadline; timeout
+clears the row and a late result cannot repaint it.
 
 ## The status row
 

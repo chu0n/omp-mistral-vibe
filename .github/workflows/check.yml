@@ -16,9 +16,41 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
       - run: bun test
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm run test:proxy
       - run: npm run check:pack
+      - name: Release script self-checks
+        run: node --test scripts/release.test.mjs
+
+  sdk-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the pinned official SDKs in isolation
+        run: npm ci --prefix fixtures/sdk
+      - name: Official OpenAI and Anthropic SDK smoke tests
+        working-directory: fixtures/sdk
+        run: node --test smoke.mjs
+
+  omp-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Install the pinned OMP host
+        run: bun install --global "@oh-my-pi/pi-coding-agent@$(node -p "require('./fixtures/omp/package.json').devDependencies['@oh-my-pi/pi-coding-agent']")"
+      - name: Packed plugin loader and request contract against a local stub
+        run: node scripts/omp-plugin-smoke.mjs

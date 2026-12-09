@@ -12,14 +12,21 @@
  * unknown rather than free.
  */
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync, unlinkSync } from "node:fs";
+import {
+  allocateGeneration,
+  cacheStoreScope,
+  discardPrunedRosters,
+  withStoreLock,
+  type PruneCandidate,
+} from "./cache-store.js";
 import { boundedSignal } from "./http.js";
 import {
   cachedTenantForAccess,
   planBaseUrl,
   planHeaders,
-  pruneCacheSiblings,
+  prunableCacheSiblings,
+  replaceCacheFile,
   scopedCacheFile,
   type PlanTenant,
 } from "./plan.js";
@@ -429,8 +436,8 @@ export function reviewedCatalogue(extraBody: Record<string, unknown> = {}): Cata
 interface StoredRoster {
   at: number;
   entries: LiveCatalogueEntry[];
-  /** When the attempt that wrote this file started; orders attempts across processes. */
-  startedAt?: number;
+  /** Durable attempt order; absent on files written before the SQLite store. */
+  generation?: number;
   /** An auth rejection is a tombstone, never membership. */
   rejected?: boolean;
   /** The vendor answered with no ids; distinct from a legacy empty file. */
@@ -438,7 +445,7 @@ interface StoredRoster {
 }
 
 function readRoster(path: string): StoredRoster | undefined {
-  if (retiredRosters.has(path)) return undefined;
+  if (cacheUntrusted || retiredScopes.has(path)) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<StoredRoster>;
     if (parsed.rejected === true) return undefined;
@@ -470,59 +477,150 @@ function readRoster(path: string): StoredRoster | undefined {
         reasoning,
       });
     }
-    return { at: parsed.at as number, entries, ...(parsed.empty === true ? { empty: true } : {}) };
+    return {
+      at: parsed.at as number,
+      entries,
+      ...(parsed.empty === true ? { empty: true } : {}),
+      ...(typeof parsed.generation === "number" && Number.isFinite(parsed.generation)
+        ? { generation: parsed.generation }
+        : {}),
+    };
   } catch {
     return undefined;
   }
 }
 
-type RosterWrite = "written" | "stale" | "failed";
+type RosterWrite = "written" | "stale" | "busy" | "failed";
 
 /** One rotation mints one scope; the bookkeeping must not grow with them. */
 const MAX_CATALOGUE_SCOPES = 64;
 
-function boundScope(store: Map<string, number> | Set<string>): void {
-  while (store.size > MAX_CATALOGUE_SCOPES) {
-    const oldest = store.keys().next().value;
+/**
+ * The newest attempt order that reached one scope. The order comes from a
+ * process-wide counter, so an attempt's value stays comparable after its scope
+ * entry is evicted; the durable generation is what peers compare.
+ */
+interface ScopeState {
+  written: number;
+}
+
+const catalogueScopes = new Map<string, ScopeState>();
+/**
+ * Scopes whose cached roster this process must never serve again, with the
+ * attempt order that proved it. The order has to outlive the scope's ordering
+ * entry: a rejection that could not be persisted is still newer evidence than
+ * an in-flight reply whose write-order entry was evicted.
+ */
+const retiredScopes = new Map<string, { order: number }>();
+/**
+ * A retirement that could not remove its file makes every cached roster
+ * suspect; refusing them all is the bounded way to stay honest.
+ */
+let cacheUntrusted = false;
+let attemptOrder = 0;
+
+function boundScopes(): void {
+  while (catalogueScopes.size > MAX_CATALOGUE_SCOPES) {
+    const oldest = catalogueScopes.keys().next().value;
     if (oldest === undefined) break;
-    store.delete(oldest);
+    catalogueScopes.delete(oldest);
   }
 }
 
-/** The attempt stamp already on disk, or 0 for a file written before stamps. */
-function storedStamp(path: string): number {
+function scopeState(path: string): ScopeState {
+  let state = catalogueScopes.get(path);
+  if (!state) {
+    state = { written: 0 };
+    catalogueScopes.set(path, state);
+    boundScopes();
+  }
+  return state;
+}
+
+/**
+ * Remember that a scope's file must not be served, and from which attempt
+ * order on. Eviction is safe: the file it guarded is removed first, and a file
+ * that cannot be removed makes the whole cache untrusted rather than letting
+ * an old roster return.
+ */
+function retireScope(path: string, order: number): void {
+  const prior = retiredScopes.get(path)?.order ?? 0;
+  retiredScopes.delete(path);
+  retiredScopes.set(path, { order: Math.max(prior, order) });
+  while (retiredScopes.size > MAX_CATALOGUE_SCOPES) {
+    const oldest = retiredScopes.keys().next().value;
+    if (oldest === undefined) break;
+    retiredScopes.delete(oldest);
+    try {
+      unlinkSync(oldest);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") cacheUntrusted = true;
+    }
+  }
+}
+
+/** The durable attempt order already on disk, or 0 for a pre-store file. */
+function storedGeneration(path: string): number {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<StoredRoster>;
-    return typeof parsed.startedAt === "number" && Number.isFinite(parsed.startedAt) ? parsed.startedAt : 0;
+    return typeof parsed.generation === "number" && Number.isFinite(parsed.generation)
+      ? parsed.generation
+      : 0;
   } catch {
     return 0;
   }
 }
 
-function writeRoster(
+async function writeRoster(
   path: string,
   entries: readonly LiveCatalogueEntry[],
-  flags: { rejected?: boolean; empty?: boolean; startedAt: number },
-): RosterWrite {
+  flags: { rejected?: boolean; empty?: boolean; generation: number },
+  signal?: AbortSignal,
+): Promise<RosterWrite> {
   try {
-    // Another process shares this scope. An attempt that started earlier must
-    // not replace the file a later attempt owns, even if it lands last.
-    if (storedStamp(path) > flags.startedAt) return "stale";
-    mkdirSync(dirname(path), { recursive: true });
-    const stored: StoredRoster = {
-      at: Date.now(),
-      entries: entries.slice(0, MAX_ROSTER_ENTRIES),
-      startedAt: flags.startedAt,
-      ...(flags.rejected ? { rejected: true } : {}),
-      ...(flags.empty ? { empty: true } : {}),
-    };
-    // A second process may read this file at any moment; rename, never truncate.
-    const temp = `${path}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify(stored), { mode: 0o600 });
-    renameSync(temp, path);
-    pruneCacheSiblings(path);
+    const scope = cacheStoreScope(path);
+    const candidates: PruneCandidate[] = [];
+    const result = await withStoreLock(path, (tx): RosterWrite => {
+      // The stored JSON, the durable per-scope row, and the discarded floor
+      // are all evidence. The row survives sibling pruning; the JSON covers a
+      // store written before that row existed; the floor covers discarded rows.
+      const published = Math.max(
+        storedGeneration(path),
+        tx.published(scope),
+        tx.floor(),
+      );
+      if (published > flags.generation) return "stale";
+      const stored: StoredRoster = {
+        at: Date.now(),
+        entries: entries.slice(0, MAX_ROSTER_ENTRIES),
+        generation: flags.generation,
+        ...(flags.rejected ? { rejected: true } : {}),
+        ...(flags.empty ? { empty: true } : {}),
+      };
+      // A reader in another process may open this file at any moment; replace
+      // it atomically rather than truncating the live path.
+      replaceCacheFile(path, JSON.stringify(stored));
+      tx.record(scope, flags.generation);
+      // Record every sibling generation before any unlink. The destructive
+      // pass runs in its own transaction so rollback cannot erase evidence.
+      for (const sibling of prunableCacheSiblings(path)) {
+        const generation = storedGeneration(sibling);
+        candidates.push({ path: sibling, scope: cacheStoreScope(sibling), generation });
+        tx.record(cacheStoreScope(sibling), generation);
+      }
+      return "written";
+    }, signal);
+    if (result !== "written") return result ?? "busy";
+    try {
+      await discardPrunedRosters(path, candidates, storedGeneration, signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      // Evidence is already durable; a failed unlink is housekeeping only.
+    }
     return "written";
-  } catch {
+  } catch (error) {
+    // Cancellation publishes nothing; do not misreport it as a failed write.
+    signal?.throwIfAborted();
     // A live roster is valid even when the convenience cache is unwritable.
     return "failed";
   }
@@ -532,41 +630,60 @@ function writeRoster(
  * Only a newer attempt may replace a roster another attempt already wrote for
  * this scope; a slow older reply must not resurrect ids the newer one retired.
  */
-function publishRoster(
+async function publishRoster(
   path: string,
   order: number,
   entries: readonly LiveCatalogueEntry[],
-  startedAt: number,
-): void {
-  if (order <= (rosterWrites.get(path) ?? 0)) return;
-  rosterWrites.set(path, order);
-  boundScope(rosterWrites);
-  const result = writeRoster(path, entries, { empty: entries.length === 0, startedAt });
-  if (result === "written") retiredRosters.delete(path);
-  else if (result === "failed") {
-    retiredRosters.add(path);
-    boundScope(retiredRosters);
-  }
-  // "stale": a later attempt in another process owns the file; leave it alone.
+  generation: number | undefined,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  const state = scopeState(path);
+  if (order <= state.written) return;
+  // A rejection or failed write that happened after this attempt is evidence
+  // this roster must not land, even when the write-order entry was evicted.
+  const retired = retiredScopes.get(path);
+  if (retired && order < retired.order) return;
+  state.written = order;
+  // Without a durable generation this attempt cannot prove it is newer than
+  // another process's write; answer live but leave the cache alone.
+  if (generation === undefined) return;
+  const result = await writeRoster(
+    path,
+    entries,
+    { empty: entries.length === 0, generation },
+    signal,
+  );
+  if (result === "written") retiredScopes.delete(path);
+  else if (result === "failed") retireScope(path, order);
+  // "busy" and "stale": no newer evidence of our own, and the file's is not
+  // ours to discard; leave the roster alone.
 }
 
 /** A rejected credential must not keep showing models on a later failure. */
-function retireRoster(path: string, order: number, startedAt: number): void {
-  const written = rosterWrites.get(path) ?? 0;
+async function retireRoster(
+  path: string,
+  order: number,
+  generation: number | undefined,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  const state = scopeState(path);
   // A newer attempt's success is fresher evidence than this rejection.
-  if (order < written) return;
+  if (order < state.written) return;
   // Persist the tombstone so a later failure or a host-cache hit cannot
-  // resurrect the rejected account's ids. If the cache is unwritable, keep the
-  // retirement in memory so this process still refuses the stale roster.
-  rosterWrites.set(path, Math.max(written, order));
-  boundScope(rosterWrites);
-  const result = writeRoster(path, [], { rejected: true, startedAt });
-  if (result === "written") retiredRosters.delete(path);
-  else if (result === "failed") {
-    retiredRosters.add(path);
-    boundScope(retiredRosters);
+  // resurrect the rejected account's ids. If the write cannot land — unusable
+  // store or unwritable cache — retire in memory so this process still refuses
+  // the old roster.
+  state.written = Math.max(state.written, order);
+  if (generation === undefined) {
+    retireScope(path, order);
+    return;
   }
-  // "stale": this rejection started before a later attempt; that file wins.
+  const result = await writeRoster(path, [], { rejected: true, generation }, signal);
+  if (result === "written") retiredScopes.delete(path);
+  else if (result !== "stale") retireScope(path, order);
+  // "stale": a later stored generation is proof enough; that file wins.
 }
 
 /**
@@ -586,10 +703,6 @@ export function readScopedRoster(
 let lastStatus: CatalogueStatus = { outcome: "unavailable", at: 0, ids: [] };
 /** Only the newest discovery attempt may publish status; older replies still return. */
 let statusGeneration = 0;
-/** Per-scope attempt order and the newest order that actually wrote a roster. */
-const rosterAttempts = new Map<string, number>();
-const rosterWrites = new Map<string, number>();
-const retiredRosters = new Set<string>();
 
 /** The last discovery attempt, for `/mistral-vibe status`; no credentials. */
 export function catalogueStatus(): CatalogueStatus {
@@ -599,15 +712,16 @@ export function catalogueStatus(): CatalogueStatus {
 /** Tests and diagnostics only; never printed with a credential value. */
 /** Test hook: the number of scopes the in-memory ordering holds. */
 export function catalogueBookkeepingSize(): number {
-  return Math.max(rosterAttempts.size, rosterWrites.size, retiredRosters.size);
+  return Math.max(catalogueScopes.size, retiredScopes.size);
 }
 
 export function resetCatalogueState(): void {
   ++statusGeneration;
   lastStatus = { outcome: "unavailable", at: 0, ids: [] };
-  rosterAttempts.clear();
-  rosterWrites.clear();
-  retiredRosters.clear();
+  catalogueScopes.clear();
+  retiredScopes.clear();
+  cacheUntrusted = false;
+  attemptOrder = 0;
 }
 
 function setStatus(
@@ -687,11 +801,19 @@ export async function fetchLiveCatalogue(
     accept: "application/json",
   };
   if (tenant) Object.assign(headers, planHeaders(tenant));
-  const rosterOrder = (rosterAttempts.get(cachePath) ?? 0) + 1;
-  rosterAttempts.set(cachePath, rosterOrder);
-  boundScope(rosterAttempts);
-  // Attempt start, not write time: the file must know which evidence is newer.
-  const startedAt = Date.now();
+  // The local order keeps this process's attempts comparable after eviction;
+  // the durable generation is what another process compares against.
+  const rosterOrder = ++attemptOrder;
+  // Allocated before the request, so a slow attempt keeps the older number.
+  // Contention retries on a timer, so the event loop and cancel keep running.
+  const rosterGeneration = await allocateGeneration(
+    cachePath,
+    storedGeneration(cachePath),
+    signal,
+  );
+  // Allocation yields; an abort that landed there must stop before the fetch,
+  // where a bounded signal is already aborted and may never reject on its own.
+  signal?.throwIfAborted();
 
   let response: Response;
   try {
@@ -706,7 +828,8 @@ export async function fetchLiveCatalogue(
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel().catch(() => {});
     signal?.throwIfAborted();
-    retireRoster(cachePath, rosterOrder, startedAt);
+    await retireRoster(cachePath, rosterOrder, rosterGeneration, signal);
+    signal?.throwIfAborted();
     const empty: CatalogueSnapshot = { models: [], ids: [] };
     setStatus(generation, "auth-rejected", empty, `HTTP ${response.status}`);
     return [];
@@ -742,7 +865,7 @@ export async function fetchLiveCatalogue(
 
   const snapshot = catalogueFromLive(entries, extraBody);
   signal?.throwIfAborted();
-  publishRoster(cachePath, rosterOrder, entries, startedAt);
+  await publishRoster(cachePath, rosterOrder, entries, rosterGeneration, signal);
   signal?.throwIfAborted();
   setStatus(generation, snapshot.models.length > 0 ? "live" : "empty", snapshot, undefined, Date.now());
   return snapshot.models;

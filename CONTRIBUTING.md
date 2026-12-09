@@ -100,6 +100,9 @@ environment. POSIX `0600` is advisory on Windows.
 |---|---|---|
 | `bun test` | The extension suite and every proxy test file | Nothing; offline |
 | `npm run test:proxy` | The proxy on the runtime it ships on | Node `20.10` or newer; offline |
+| `npm ci --prefix fixtures/sdk && (cd fixtures/sdk && node --test smoke.mjs)` | Pinned official OpenAI and Anthropic clients against stub-backed proxy streams | Node 22; network for the pinned SDK install only |
+| `OMP_BIN=omp node scripts/omp-plugin-smoke.mjs` | Packed plugin install, doctor, static/live rows, empty/failed/rejected discovery, shaped turn | Pinned OMP host `19.4.9`; loopback stub only |
+| `node --test scripts/release.test.mjs` | Release decisions, provenance parsing, bounded registry/attestation waits | Nothing; offline |
 | `omp plugin doctor` | The linked package parses; manifest, version, health | Nothing; offline |
 | `omp models mistral-vibe` | The credential's live roster with reviewed context, cap, and ladder | A stored credential |
 | `/mistral-vibe doctor` | Live budget and model probes, status codes only | A signed-in credential |
@@ -372,13 +375,17 @@ a refresh is due. If a refresh fails, wait out the five-minute block and run
 Nothing on a workstation publishes. A version reaches npm only through GitHub
 Actions, and a release is a version bump plus a tag.
 
-`.github/workflows/release.yml` fires on a pushed `v*` tag: `bun test` must pass;
-the tag is compared with `package.json`; `npm run check:pack` requires every shipped
-extension source, the wordmark, README, licence, and manifest, with no test, proxy,
-or repository files; `npm publish --provenance` uploads with a signed statement
-through npm trusted publishing. `.github/workflows/check.yml` runs the suite and
-pack check on pushes and pull requests. A workflow file proves configuration, not
-that a remote run passed.
+`.github/workflows/release.yml` fires on a pushed `v*` tag. Its `publish` job
+waits for the same official-SDK and packed-plugin OMP gates that
+`.github/workflows/check.yml` runs, then runs `bun test`, compares the tag with
+`package.json`, and runs `npm run check:pack`. `scripts/release.mjs` publishes only
+a missing artifact; if the version already exists, it skips only when the packed
+integrity matches and the SLSA attestation names this repository, tag, and commit.
+Post-publish it waits for bounded registry convergence and verifies the installed
+artifact with `npm audit signatures` in an isolated consumer. The cryptographic
+checks require the npm registry and GitHub's OIDC/attestation service, so they are
+hosted-only; local runs use synthetic attestations. A workflow file proves
+configuration, not that a remote run passed.
 
 ```sh
 git switch main && git pull

@@ -8,6 +8,40 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+### Changed
+
+- Chat sampling controls the proxy cannot honor now return `unsupported_parameter`
+  instead of silently changing the requested behavior.
+- Anthropic tool calls wait for the complete streamed identity before delivery;
+  text continues streaming. Proxy roster fallback rejects future timestamps and
+  snapshots older than 30 days.
+- CI checks the packed plugin in OMP and exercises the proxy with the official
+  OpenAI and Anthropic SDKs. Release recovery verifies the artifact and provenance
+  before skipping an already published version.
+- Sign-in warnings distinguish readable account budgets from guaranteed billing
+  attribution and explain that PAYG may consume prepaid credits.
+
+### Fixed
+
+- Device approval respects both the issuer lifetime and request deadline, including
+  polling waits, transient failures, and cancellation.
+- Sign-in distinguishes an unavailable budget service from an absent Vibe
+  allowance without accepting an unconfirmed credential.
+- Catalogue ordering survives scope eviction and sibling pruning across processes.
+  Native SQLite coordination releases abandoned writer locks automatically;
+  contended cache operations yield without blocking the host.
+- Quota and tenant cache replacement no longer exposes partial files to readers.
+- Responses and Anthropic stream starts no longer duplicate text or thinking;
+  Anthropic tool arguments are delivered once.
+- Native quota display shares one two-second budget across account lookup,
+  report reading, and the final account check.
+- Session switches and shutdown cancel in-flight discovery and prevent delayed
+  credential lookups from starting obsolete work. Stock OMP still supplies no
+  immediate caller-cancellation signal.
+- Budget reads recover from interrupted response bodies without retrying malformed
+  or oversized JSON. A lost refresh response reports possible grant consumption
+  without replaying the single-use request.
+
 ## [0.3.3] - 2026-12-09
 
 Commits: [`153ceca`](https://github.com/chu0n/omp-mistral-vibe/commit/153ceca42c08a361dba34b97f8a840978515bf49)
@@ -15,7 +49,8 @@ Commits: [`153ceca`](https://github.com/chu0n/omp-mistral-vibe/commit/153ceca42c
 ### Fixed
 
 - A device-code login with a non-numeric `expires_in` or `interval` from the issuer
-  now keeps the RFC defaults instead of ending at once or polling without a delay.
+  now keeps the local 600-second expiry fallback and RFC 8628's five-second polling
+  default instead of ending at once or polling without a delay.
 
 ## [0.3.2] - 2026-12-09
 

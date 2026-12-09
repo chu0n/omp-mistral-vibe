@@ -229,6 +229,20 @@ test('a foreign Host header is refused on a loopback bind', async (t) => {
   assert.equal(JSON.parse(result.body).error.code, 'invalid_host');
 });
 
+test('a non-loopback anonymous bind is an explicit opt-in and keeps the Origin guard', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const proxy = await startProxy(t, { host: '0.0.0.0', allowAnonymous: true, upstream: upstream.url });
+  assert.equal(proxy.config.loopback, false);
+  assert.equal(proxy.config.token, undefined);
+
+  const foreign = await fetch(`${proxy.base}/v1/models`, { headers: { origin: 'https://evil.example' } });
+  assert.equal(foreign.status, 403);
+  assert.equal((await foreign.json()).error.code, 'origin_not_allowed');
+
+  const local = await fetch(`${proxy.base}/v1/models`);
+  assert.equal(local.status, 200);
+});
+
 test('a body above the limit is refused with 413', async (t) => {
   const proxy = await startProxy(t, { maxBodyBytes: 64 });
   const response = await fetch(`${proxy.base}/v1/chat/completions`, {
@@ -555,6 +569,73 @@ test('an upstream close without a completion marker is reported as truncated', a
   assert.equal(text.includes('partial'), true);
   assert.equal(text.includes('upstream_truncated'), true);
   assert.equal(text.split('data: [DONE]').length - 1, 0);
+});
+
+test('a non-streaming client sees an idle upstream as a 504', { timeout: 5_000 }, async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sseFrame({
+      id: 'up-1',
+      object: 'chat.completion.chunk',
+      created: 1_700_000_000,
+      model: 'mistral-large-4-0',
+      choices: [{ index: 0, delta: { content: [{ type: 'text', text: 'partial' }] }, finish_reason: null }],
+    }));
+    // Deliberately never ends: the buffered path must still watch for silence.
+  });
+  const proxy = await startProxy(t, { upstream: upstream.url, idleTimeoutMs: 100 });
+
+  const response = await fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody()),
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 504);
+  assert.equal(body.error.code, 'upstream_idle_timeout');
+});
+
+test('a non-streaming client sees a truncated upstream as a 502', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => {
+    writeSse(res, [
+      sseFrame({
+        id: 'up-1',
+        object: 'chat.completion.chunk',
+        created: 1_700_000_000,
+        model: 'mistral-large-4-0',
+        choices: [{ index: 0, delta: { content: [{ type: 'text', text: 'partial' }] }, finish_reason: null }],
+      }),
+    ]);
+  });
+  const proxy = await startProxy(t, { upstream: upstream.url });
+
+  const response = await fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody()),
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 502);
+  assert.equal(body.error.code, 'upstream_truncated');
+});
+
+test('a chat sampling control the proxy cannot honour is rejected before upstream', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const proxy = await startProxy(t, { upstream: upstream.url });
+
+  const response = await fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody({ top_p: 0.5 })),
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(body.error.code, 'unsupported_parameter');
+  assert.equal(body.error.param, 'top_p');
+  assert.equal(upstream.requests.length, 0);
 });
 
 test('a client disconnect aborts the upstream request', async (t) => {

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CATALOG } from '../catalog.mjs';
@@ -30,6 +31,45 @@ function workspace(t) {
   const dir = mkdtempSync(join(tmpdir(), 'mistral-vibe-roster-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+/**
+ * Retire key-0, make its file unreadable, overflow the retirement slots, then
+ * restore a valid stale roster before the fallback. A retention proven only by
+ * absence must not be forgotten.
+ */
+async function evictionAfterCorruptRetirement(dir, corrupt) {
+  const upstream = 'https://api.example/v1';
+  const fileFor = (bearer) =>
+    join(dir, `model-catalog.${createHash('sha256').update(JSON.stringify([upstream, bearer, undefined, undefined])).digest('hex')}.json`);
+  const stale = JSON.stringify({
+    at: Date.now(),
+    entries: [{ id: 'stale-model', name: 'Stale', contextWindow: 200_000, vision: false }],
+    unpriced: [],
+  });
+  let status = 401;
+  let credentialValue = credential('key-0');
+  const roster = createRoster({
+    upstream,
+    dataDir: dir,
+    loadCredential: async () => credentialValue,
+    fetchImpl: async () => json({ detail: 'no' }, status),
+  });
+
+  await roster.refresh();
+  const file = fileFor('key-0');
+  corrupt(file);
+  for (let index = 1; index < 33; index += 1) {
+    credentialValue = credential(`key-${index}`);
+    await roster.refresh();
+  }
+
+  rmSync(file, { recursive: true, force: true });
+  writeFileSync(file, stale);
+  status = 500;
+  credentialValue = credential('key-0');
+  await roster.ensureFresh();
+  return roster;
 }
 
 test('the proxy catalogue parser separates failure from an empty roster', () => {
@@ -179,6 +219,204 @@ test('a rejected credential empties the roster instead of keeping rows', async (
   await roster.refresh();
   assert.equal(roster.status().outcome, 'reviewed');
   assert.ok(!roster.list().some((model) => model.id === 'new-model'));
+});
+
+test('a rejected roster stays retired when its cache file survives the unlink', async (t) => {
+  const dir = workspace(t);
+  let status = 200;
+  const roster = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: dir,
+    loadCredential: async () => credential(),
+    fetchImpl: async () => (status === 200 ? json({ models: [live({ id: 'new-model', label: 'New', max_context_length: 200_000 })] }) : json({ detail: 'no' }, status)),
+  });
+  await roster.ensureFresh();
+  const [name] = readdirSync(dir).filter((entry) => entry.startsWith('model-catalog.'));
+  const file = join(dir, name);
+  const stale = readFileSync(file, 'utf8');
+
+  status = 401;
+  await roster.refresh();
+  assert.equal(roster.status().outcome, 'auth-rejected');
+
+  // Simulate an unlink that failed: the revoked roster is still on disk.
+  writeFileSync(file, stale);
+  status = 500;
+  await roster.refresh();
+  assert.equal(roster.status().outcome, 'reviewed');
+  assert.ok(!roster.list().some((model) => model.id === 'new-model'));
+});
+
+test('a rejected credential leaves a tombstone that survives a restart', async (t) => {
+  const dir = workspace(t);
+  let status = 200;
+  const first = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: dir,
+    loadCredential: async () => credential(),
+    fetchImpl: async () => (status === 200 ? json({ models: [live({ id: 'new-model', label: 'New', max_context_length: 200_000 })] }) : json({ detail: 'no' }, status)),
+  });
+  await first.ensureFresh();
+  status = 401;
+  await first.refresh();
+  assert.equal(first.status().outcome, 'auth-rejected');
+
+  const [name] = readdirSync(dir).filter((entry) => entry.startsWith('model-catalog.'));
+  const stored = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+  assert.equal(stored.rejected, true);
+  assert.deepEqual(stored.entries, []);
+
+  const second = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: dir,
+    loadCredential: async () => credential(),
+    fetchImpl: async () => {
+      throw new TypeError('fetch failed');
+    },
+  });
+  await second.ensureFresh();
+  assert.equal(second.status().outcome, 'reviewed');
+  assert.ok(!second.list().some((model) => model.id === 'new-model'));
+});
+
+test('evicting a retirement never resurrects an older stale cache', async (t) => {
+  const dir = workspace(t);
+  const upstream = 'https://api.example/v1';
+  const fileFor = (bearer) =>
+    join(dir, `model-catalog.${createHash('sha256').update(JSON.stringify([upstream, bearer, undefined, undefined])).digest('hex')}.json`);
+  const stale = JSON.stringify({
+    at: Date.now(),
+    entries: [{ id: 'stale-model', name: 'Stale', contextWindow: 200_000, vision: false }],
+    unpriced: [],
+  });
+  const files = [];
+  for (let index = 0; index < 33; index += 1) {
+    const file = fileFor(`key-${index}`);
+    writeFileSync(file, stale);
+    files.push(file);
+  }
+
+  let status = 401;
+  let credentialValue = credential('key-0');
+  const roster = createRoster({
+    upstream,
+    dataDir: dir,
+    loadCredential: async () => credentialValue,
+    fetchImpl: async () => json({ detail: 'no' }, status),
+  });
+  for (let index = 0; index < 33; index += 1) {
+    credentialValue = credential(`key-${index}`);
+    await roster.refresh();
+    // Simulate a tombstone that could not be written and an unlink that failed.
+    writeFileSync(files[index], stale);
+  }
+
+  status = 500;
+  credentialValue = credential('key-0');
+  await roster.ensureFresh();
+  assert.equal(roster.status().outcome, 'reviewed');
+  assert.ok(!roster.list().some((model) => model.id === 'stale-model'));
+});
+
+test('a recoverable unreadable retirement is not evicted and cannot serve stale rows', async (t) => {
+  const dir = workspace(t);
+  const roster = await evictionAfterCorruptRetirement(dir, (file) => {
+    rmSync(file, { force: true });
+    mkdirSync(file);
+  });
+  assert.equal(roster.status().outcome, 'reviewed');
+  assert.ok(!roster.list().some((model) => model.id === 'stale-model'));
+});
+
+test('a recoverable malformed retirement is not evicted and cannot serve stale rows', async (t) => {
+  const dir = workspace(t);
+  const roster = await evictionAfterCorruptRetirement(dir, (file) => {
+    writeFileSync(file, '{"rejected":');
+  });
+  assert.equal(roster.status().outcome, 'reviewed');
+  assert.ok(!roster.list().some((model) => model.id === 'stale-model'));
+});
+
+test('a successful rewrite clears the retirement', async (t) => {
+  const dir = workspace(t);
+  let status = 200;
+  const roster = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: dir,
+    loadCredential: async () => credential(),
+    fetchImpl: async () => (status === 200 ? json({ models: [live({ id: 'new-model', label: 'New', max_context_length: 200_000 })] }) : json({ detail: 'no' }, status)),
+  });
+  await roster.ensureFresh();
+  status = 401;
+  await roster.refresh();
+  assert.equal(roster.status().outcome, 'auth-rejected');
+  assert.deepEqual(roster.list(), []);
+
+  status = 200;
+  await roster.refresh();
+  assert.equal(roster.status().outcome, 'live');
+  assert.deepEqual(roster.list().map((model) => model.id), ['new-model']);
+
+  status = 500;
+  await roster.refresh();
+  assert.equal(roster.status().outcome, 'fallback-live');
+  assert.deepEqual(roster.list().map((model) => model.id), ['new-model']);
+});
+
+test('a future-stamped roster does not suppress the refresh', async (t) => {
+  const dir = workspace(t);
+  const first = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: dir,
+    loadCredential: async () => credential(),
+    fetchImpl: async () => json({ models: [live({ id: 'new-model', label: 'New', max_context_length: 200_000 })] }),
+  });
+  await first.ensureFresh();
+  const [name] = readdirSync(dir).filter((entry) => entry.startsWith('model-catalog.'));
+  const file = join(dir, name);
+  const stored = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...stored, at: Date.now() + 24 * 60 * 60 * 1000 }));
+
+  let calls = 0;
+  const second = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: dir,
+    loadCredential: async () => credential(),
+    fetchImpl: async () => {
+      calls += 1;
+      return json({ models: [live()] });
+    },
+  });
+  await second.ensureFresh();
+  assert.equal(calls, 1);
+  assert.equal(second.status().outcome, 'live');
+});
+
+test('a cache beyond the stale bound is not served on failure', async (t) => {
+  const dir = workspace(t);
+  const first = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: dir,
+    loadCredential: async () => credential(),
+    fetchImpl: async () => json({ models: [live({ id: 'new-model', label: 'New', max_context_length: 200_000 })] }),
+  });
+  await first.ensureFresh();
+  const [name] = readdirSync(dir).filter((entry) => entry.startsWith('model-catalog.'));
+  const file = join(dir, name);
+  const stored = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...stored, at: Date.now() - 31 * 24 * 60 * 60 * 1000 }));
+
+  const second = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: dir,
+    loadCredential: async () => credential(),
+    fetchImpl: async () => {
+      throw new TypeError('fetch failed');
+    },
+  });
+  await second.ensureFresh();
+  assert.equal(second.status().outcome, 'reviewed');
+  assert.ok(!second.list().some((model) => model.id === 'new-model'));
 });
 
 test('a restart can serve the previous live roster without a network answer', async (t) => {

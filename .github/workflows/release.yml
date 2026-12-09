@@ -11,12 +11,43 @@ permissions:
   id-token: write
 
 jobs:
+  sdk-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the pinned official SDKs in isolation
+        run: npm ci --prefix fixtures/sdk
+      - name: Official OpenAI and Anthropic SDK smoke tests
+        working-directory: fixtures/sdk
+        run: node --test smoke.mjs
+
+  omp-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Install the pinned OMP host
+        run: bun install --global "@oh-my-pi/pi-coding-agent@$(node -p "require('./fixtures/omp/package.json').devDependencies['@oh-my-pi/pi-coding-agent']")"
+      - name: Packed plugin loader and request contract against a local stub
+        run: node scripts/omp-plugin-smoke.mjs
+
   publish:
+    needs: [sdk-smoke, omp-smoke]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
 
       - name: Test
         run: bun test
@@ -29,7 +60,8 @@ jobs:
         run: npm run test:proxy
 
       # Trusted publishing needs npm 11.5 or newer on the runner.
-      - run: npm install --global npm@latest
+      - name: Pin npm
+        run: npm install --global npm@11.21.3
 
       - name: Version matches the tag
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
@@ -40,18 +72,14 @@ jobs:
       - name: Extract release notes from the changelog
         run: |
           version="${GITHUB_REF_NAME#v}"
-          notes="$RUNNER_TEMP/release-notes.md"
-          awk -v v="$version" '
-            index($0, "## [" v "]") == 1 { found = 1; next }
-            found && index($0, "## [") == 1 { exit }
-            found { print }
-          ' CHANGELOG.md > "$notes"
-          if ! grep -q '[^[:space:]]' "$notes"; then
-            echo "no changelog section for $version" >&2
-            exit 1
-          fi
+          node scripts/release.mjs notes --version "$version" --out "$RUNNER_TEMP/release-notes.md"
 
-      - run: npm publish --provenance --access public
+      # Reruns after a GitHub-release failure must not republish. The script
+      # publishes only a missing artifact, and skips only the exact verified one.
+      - name: Publish npm artifact (recoverable)
+        run: node scripts/release.mjs publish --ref "$GITHUB_REF" --sha "$GITHUB_SHA"
+        env:
+          NPM_CONFIG_PROVENANCE: "true"
 
       - name: Publish GitHub release
         env:

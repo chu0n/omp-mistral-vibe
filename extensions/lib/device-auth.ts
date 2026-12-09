@@ -9,7 +9,7 @@
  */
 
 import { setTimeout as delay } from "node:timers/promises";
-import { boundedSignal, readBoundedJson } from "./http.js";
+import { boundedSignal, httpTimeoutMs, readBoundedJson } from "./http.js";
 
 const DEFAULT_ISSUER = "https://auth.mistral.ai";
 const DEFAULT_CLIENT_ID = "829da7e7-628f-4795-829a-8cca609c76d4";
@@ -134,6 +134,16 @@ export function timingSeconds(value: unknown, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+/** `Retry-After` is a lower bound for the next poll, in seconds or a date. */
+function retryAfterMs(headers: Headers): number {
+  const raw = headers.get("retry-after")?.trim();
+  if (!raw) return 0;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1_000);
+  const at = Date.parse(raw);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : 0;
+}
+
 export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promise<DeviceLoginResult> {
   const doFetch = options.fetch ?? fetch;
   const settings = oidcSettings();
@@ -155,8 +165,10 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
     ) {
       return { status: "failed", detail: "device authorization returned no code" };
     }
-    const expiresIn = timingSeconds(started.expires_in, 600);
-    const intervalSeconds = timingSeconds(started.interval, 5);
+    // A non-positive lifetime cannot be polled. The 600s fallback is this
+    // client's own policy; RFC 8628 does not define one.
+    const expiresIn = Math.max(0, timingSeconds(started.expires_in, 600)) || 600;
+    const intervalSeconds = Math.max(0, timingSeconds(started.interval, 5));
     options.onDeviceCode?.({
       userCode,
       verificationUri: typeof baseUri === "string" ? baseUri : url,
@@ -165,20 +177,58 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
       intervalSeconds,
     });
 
-    const deadline = Date.now() + (options.timeoutMs ?? expiresIn * 1_000);
+    const lifetimeMs = expiresIn * 1_000;
+    const requestedMs =
+      options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? options.timeoutMs
+        : lifetimeMs;
+    // A caller may shorten the wait but never extend the issuer's grant.
+    const deadline = Date.now() + Math.min(requestedMs, lifetimeMs);
     let intervalMs = Math.max(1_000, intervalSeconds * 1_000);
-    while (Date.now() < deadline) {
+    for (;;) {
       if (options.signal?.aborted) return { status: "failed", detail: "sign-in cancelled" };
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      // Never sleep past the grant: the last wait ends at the deadline.
       try {
-        await delay(intervalMs, undefined, { signal: options.signal });
+        await delay(Math.min(intervalMs, remaining), undefined, { signal: options.signal });
       } catch {
         return { status: "failed", detail: "sign-in cancelled" };
       }
-      const { payload: poll } = await postFormRetry(doFetch, meta.tokenEndpoint, {
-        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-        device_code: deviceCode,
-        client_id: settings.clientId,
-      }, options.signal);
+      if (options.signal?.aborted) return { status: "failed", detail: "sign-in cancelled" };
+      if (Date.now() >= deadline) break;
+      let result: { response: Response; payload: Record<string, unknown> };
+      try {
+        // One poll per interval. RFC 8628 requires this spacing, so a retry
+        // must not jump ahead of the server's requested interval.
+        result = await postForm(doFetch, meta.tokenEndpoint, {
+          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+          device_code: deviceCode,
+          client_id: settings.clientId,
+        }, options.signal, deadline);
+      } catch (error) {
+        if (options.signal?.aborted) return { status: "failed", detail: "sign-in cancelled" };
+        if (Date.now() >= deadline) break;
+        // RFC 8628: a connection timeout also increases the poll interval.
+        intervalMs += 5_000;
+        continue;
+      }
+      const poll = result.payload;
+      // The HTTP status decides transient transport failures before the body
+      // can look like an OAuth error.
+      if (result.response.status === 429 || result.response.status >= 500) {
+        intervalMs = Math.max(intervalMs, retryAfterMs(result.response.headers));
+        continue;
+      }
+      // Any other non-OK answer is definitive unless the body names one of
+      // the two retryable OAuth errors; this stops 401/403 and detail-only 4xx.
+      if (
+        !result.response.ok &&
+        poll.error !== "authorization_pending" &&
+        poll.error !== "slow_down"
+      ) {
+        return { status: "failed", detail: "device authorization was rejected" };
+      }
       if (poll.error === "authorization_pending") continue;
       if (poll.error === "slow_down") {
         intervalMs += 5_000;
@@ -209,13 +259,19 @@ async function postForm(
   url: string,
   fields: Record<string, string>,
   signal?: AbortSignal,
+  deadline?: number,
 ): Promise<{ response: Response; payload: Record<string, unknown> }> {
   signal?.throwIfAborted();
   const response = await doFetch(url, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(fields).toString(),
-    signal: boundedSignal(signal),
+    signal: boundedSignal(
+      signal,
+      deadline === undefined
+        ? undefined
+        : Math.min(httpTimeoutMs(), Math.max(1, deadline - Date.now())),
+    ),
   });
   const payload = (await readBoundedJson(response).catch(() => ({}))) as Record<string, unknown>;
   signal?.throwIfAborted();
@@ -232,7 +288,7 @@ async function postFormRetry(
   fields: Record<string, string>,
   signal?: AbortSignal,
 ): Promise<{ response: Response | undefined; payload: Record<string, unknown> }> {
-  let last: { response: Response | undefined; payload: Record<string, unknown> } | undefined;
+  let last: { response: Response; payload: Record<string, unknown> } | undefined;
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (signal?.aborted) throw new Error("device sign-in cancelled");

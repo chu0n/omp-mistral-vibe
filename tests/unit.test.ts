@@ -22,6 +22,7 @@ import {
   catalogueStatus,
   fetchLiveCatalogue,
   parseCataloguePayload,
+  readScopedRoster,
   resetCatalogueState,
   reviewedCatalogue,
   effortForLadder,
@@ -99,6 +100,15 @@ async function loadPlugin() {
 }
 
 const realFetch = globalThis.fetch;
+/** Allocation yields before the request; let the fetch stub be reached. */
+async function untilFetches(pending: unknown[], count: number): Promise<void> {
+  const deadline = Date.now() + 2000;
+  while (pending.length < count) {
+    if (Date.now() > deadline) throw new Error("the fetch stub was not reached");
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+
 const realEnv = { ...process.env };
 let cacheDir: string;
 
@@ -457,12 +467,12 @@ test("a device grant with junk timing fields keeps the default pacing and comple
 
   expect(result.status).toBe("completed");
   expect(result.tokens?.idToken).toBe(token);
-  // The junk expiry takes the RFC default instead of NaN.
+  // The junk expiry takes the local 600s fallback instead of NaN.
   expect(prompts[0]).toEqual({ expiresInSeconds: 600, intervalSeconds: 0 });
   expect(polls).toBe(1);
 });
 
-test("device timing falls back to the RFC defaults on junk values", () => {
+test("device timing falls back to its documented defaults on junk values", () => {
   expect(timingSeconds("later", 600)).toBe(600);
   expect(timingSeconds("soon", 5)).toBe(5);
   expect(timingSeconds(undefined, 5)).toBe(5);
@@ -2134,6 +2144,7 @@ test("concurrent discovery ladders stay with their own rows", async () => {
 
   const a = fetchLiveCatalogue("key-ladder-a", {}, fetchImpl);
   const b = fetchLiveCatalogue("key-ladder-b", {}, fetchImpl);
+  await untilFetches(pending, 2);
   pending[1]!(response(["high"]));
   await b;
   pending[0]!(response(["low"]));
@@ -2395,6 +2406,7 @@ test("a late discovery cannot publish status over a newer one", async () => {
 
   const a = fetchLiveCatalogue("status-key-a", {}, fetchImpl);
   const b = fetchLiveCatalogue("status-key-b", {}, fetchImpl);
+  await untilFetches(pending, 2);
   pending[1]!(live());
   await b;
   expect(catalogueStatus().outcome).toBe("live");
@@ -2420,6 +2432,7 @@ test("a slower older discovery cannot overwrite the newer roster", async () => {
 
   const older = fetchLiveCatalogue("key-order", {}, fetchImpl);
   const newer = fetchLiveCatalogue("key-order", {}, fetchImpl);
+  await untilFetches(pending, 2);
   pending[1]!(roster("newer-model", "Newer"));
   expect((await newer).map((row) => row.id)).toEqual(["newer-model"]);
   pending[0]!(roster("older-model", "Older"));
@@ -2441,6 +2454,7 @@ test("a rejection retires rosters an older attempt could still publish", async (
 
   const older = fetchLiveCatalogue("key-order-reject", {}, fetchImpl);
   const newer = fetchLiveCatalogue("key-order-reject", {}, fetchImpl);
+  await untilFetches(pending, 2);
   pending[1]!(new Response(JSON.stringify({ detail: "no" }), { status: 401 }));
   expect(await newer).toEqual([]);
   expect(catalogueStatus().outcome).toBe("auth-rejected");
@@ -2455,7 +2469,7 @@ test("a rejection retires rosters an older attempt could still publish", async (
   expect(catalogueStatus().outcome).toBe("auth-rejected");
 
   // The rejection is a persisted tombstone, not a healthy empty roster.
-  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json."))!;
+  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json.") && name.endsWith(".json"))!;
   expect(JSON.parse(readFileSync(join(cacheDir, file), "utf8"))).toMatchObject({ rejected: true, entries: [] });
 
   const fallback = await fetchLiveCatalogue("key-order-reject", {}, catalogueResponse({ error: "down" }, 500));
@@ -2473,6 +2487,7 @@ test("a stale rejection keeps a newer success and its roster", async () => {
 
   const rejected = fetchLiveCatalogue("key-stale-reject", {}, fetchImpl);
   const succeeded = fetchLiveCatalogue("key-stale-reject", {}, fetchImpl);
+  await untilFetches(pending, 2);
   pending[1]!(
     new Response(JSON.stringify({ models: [liveEntry({ id: "newer-model", label: "Newer" })] }), {
       status: 200,
@@ -2489,7 +2504,7 @@ test("a stale rejection keeps a newer success and its roster", async () => {
 
 test("a stored roster entry is revalidated at the boundary", async () => {
   await fetchLiveCatalogue("key-tamper", {}, catalogueResponse({ models: [liveEntry()] }));
-  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json."))!;
+  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json.") && name.endsWith(".json"))!;
   const path = join(cacheDir, file);
   const stored = JSON.parse(readFileSync(path, "utf8")) as { entries: Array<Record<string, unknown>> };
   stored.entries[0]!.id = "bad id";
@@ -2502,7 +2517,7 @@ test("a stored roster entry is revalidated at the boundary", async () => {
 
 test("a stored roster older than Vibe's 30-day cache is ignored", async () => {
   await fetchLiveCatalogue("key-stale", {}, catalogueResponse({ models: [liveEntry()] }));
-  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json."))!;
+  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json.") && name.endsWith(".json"))!;
   const path = join(cacheDir, file);
   const stored = JSON.parse(readFileSync(path, "utf8")) as { at: number };
   stored.at = Date.now() - 31 * 24 * 60 * 60 * 1000;
@@ -2515,7 +2530,7 @@ test("a stored roster older than Vibe's 30-day cache is ignored", async () => {
 
 test("a stored roster stamped in the future is ignored", async () => {
   await fetchLiveCatalogue("key-future", {}, catalogueResponse({ models: [liveEntry()] }));
-  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json."))!;
+  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json.") && name.endsWith(".json"))!;
   const path = join(cacheDir, file);
   const stored = JSON.parse(readFileSync(path, "utf8")) as { at: number };
   stored.at = Date.now() + 365 * 24 * 60 * 60 * 1000;
@@ -2539,7 +2554,7 @@ test("a successful empty roster is membership; a legacy empty file is not", asyn
   // 0.3.0 wrote `{entries: []}` on a transient rejection, so an unmarked empty
   // list must not empty the picker after an upgrade.
   await fetchLiveCatalogue("key-empty-shape", {}, catalogueResponse({ models: [liveEntry()] }));
-  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json."))!;
+  const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json.") && name.endsWith(".json"))!;
   const path = join(cacheDir, file);
   writeFileSync(path, JSON.stringify({ at: Date.now(), entries: [] }));
   const provider = await withLiveModels("1", () => createPlanProvider());
@@ -2589,34 +2604,35 @@ test("a projected row does not inherit the template's planning state", async () 
       "promptCacheConfig",
       "maxContextWindow",
       "omitMaxOutputTokens",
-      "headers",
       "resolveHeaders",
     ]) {
       expect(row).not.toHaveProperty(key);
     }
+    expect(row.headers).toEqual(provider.headers);
+    expect(row.headers).not.toHaveProperty("x-other");
   }
 });
 
-test("an attempt that started before another process's roster cannot replace it", async () => {
-  const realNow = Date.now;
-  const base = realNow();
-  try {
-    // Another process, with a later start, owns the file.
-    Date.now = () => base + 60_000;
-    await fetchLiveCatalogue("key-cross-process", {}, catalogueResponse({ models: [liveEntry({ id: "kept", label: "Kept" })] }));
-    const file = readdirSync(cacheDir).find(
-      (name) => name.startsWith("catalog.json.") && readFileSync(join(cacheDir, name), "utf8").includes('"kept"'),
-    )!;
-    resetCatalogueState();
+test("an attempt holding an older durable generation cannot replace the roster", async () => {
+  const key = "key-cross-process";
+  await fetchLiveCatalogue(key, {}, catalogueResponse({ models: [liveEntry({ id: "kept", label: "Kept" })] }));
 
-    // This process started earlier: its late success must not overwrite.
-    Date.now = () => base;
-    await fetchLiveCatalogue("key-cross-process", {}, catalogueResponse({ models: [liveEntry({ id: "late", label: "Late" })] }));
-    const stored = JSON.parse(readFileSync(join(cacheDir, file), "utf8"));
-    expect(stored.entries.map((entry: { id: string }) => entry.id)).toEqual(["kept"]);
-  } finally {
-    Date.now = realNow;
-  }
+  const pending: Array<(response: Response) => void> = [];
+  const slow = (async () => {
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    pending.push(resolve);
+    return promise;
+  }) as unknown as typeof fetch;
+  // This attempt allocated its generation before the later write landed.
+  const older = fetchLiveCatalogue(key, {}, slow);
+
+  await fetchLiveCatalogue(key, {}, catalogueResponse({ models: [liveEntry({ id: "kept", label: "Kept" })] }));
+  pending[0]!(new Response(JSON.stringify({ models: [liveEntry({ id: "late", label: "Late" })] }), {
+    status: 200,
+  }));
+  await older;
+
+  expect(readScopedRoster(key)?.entries.map((entry) => entry.id)).toEqual(["kept"]);
 });
 
 test("device login reports cancellation instead of a generic failure", async () => {

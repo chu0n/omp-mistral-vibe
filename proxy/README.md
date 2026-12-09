@@ -189,6 +189,10 @@ curl -s http://127.0.0.1:8790/v1/chat/completions \
 Open WebUI: *Admin, Settings, Connections, OpenAI*, URL
 `http://127.0.0.1:8790/v1`, key `none` or the `--token` value.
 
+Sampling controls the proxy cannot honour — `top_p`, `top_k`, `stop`,
+`presence_penalty`, `frequency_penalty`, `seed`, `logit_bias` — are rejected with
+`unsupported_parameter` instead of being dropped; a `null` value is treated as unset.
+
 ### Legacy OpenAI completions
 
 ```sh
@@ -234,7 +238,10 @@ export ANTHROPIC_API_KEY=<client token>
 ```
 
 Client tools, tool results, images, thinking levels, and streaming are translated.
-Server tools and documents are not implemented; `stop_sequences`, `top_k`, and
+A tool call buffers until terminal close because Chat has no name-complete
+marker: the `tool_use` block starts with an empty `input`, then one
+`input_json_delta` carries the complete arguments. Server tools and documents are
+not implemented; `stop_sequences`, `top_k`, and
 `top_p` are rejected with `unsupported_parameter` instead of being dropped
 silently, and Anthropic `metadata` is dropped.
 
@@ -409,7 +416,10 @@ repository root has [`.env.example`](../.env.example) with placeholders; copy it
 
 - The body is rebuilt from an allowlist. `store`, `thinking`, `metadata`, and
   `prompt_cache_key` are dropped or replaced; `n` other than `1`,
-  `response_format`, and `logprobs` are rejected with a clear error.
+  `response_format`, and `logprobs` are rejected with a clear error. The Chat
+  sampling controls `top_p`, `top_k`, `stop`, `presence_penalty`,
+  `frequency_penalty`, `seed`, and `logit_bias` are rejected with
+  `unsupported_parameter` rather than forwarded; `null` stays accepted.
 - Responses state is not stored. `previous_response_id`, `conversation`,
   `background`, `item_reference`, file inputs, built-in tools, and structured
   `text.format` are rejected.
@@ -436,8 +446,11 @@ repository root has [`.env.example`](../.env.example) with placeholders; copy it
 - Membership follows the seat's live roster. A reviewed id the seat omits is not
   served; a live id the table lacks is served with unknown pricing and no output
   cap; a failed fetch falls back to the identity-scoped cache then to reviewed
-  rows. The startup line names the active state. A model the account cannot run is
-  surfaced by the upstream error.
+  rows. A cache stamped in the future, or older than 30 days, is ignored, so the
+  fallback is bounded. An auth rejection rewrites the scoped file as a rejected
+  tombstone; if the data directory is unwritable, revocation is in-memory only and
+  a restart can serve the old file. The startup line names the active state. A
+  model the account cannot run is surfaced by the upstream error.
 - The rotating refresh POST is single-attempt; an ambiguous failure is reported as
   an unresolved grant and needs a new login. It is not replayed. This fix is in the
   working tree, not in a published build (the proxy is source only).
@@ -493,10 +506,12 @@ line records method, path, status, duration, and upstream status.
 credential and its tenant headers, inside a 15-second deadline and a 2 MB response
 cap. A successful empty list is an empty roster; a non-catalogue body or a
 network/HTTP/parse failure is a fallback; `401`/`403` empties the roster and
-retires the scoped cache, so a later failure serves reviewed rows rather than a
-revoked live list. Fallback reads the last cache file for the same upstream,
-credential, and tenant; with none, the reviewed rows stand in. The result is reused
-for 15 minutes.
+retires the scoped cache by writing a rejected tombstone (best effort; the
+retirement stays in memory when the directory is unwritable), so a later failure
+serves reviewed rows rather than a revoked live list. Fallback reads the last cache
+file for the same upstream, credential, and tenant; a stamp in the future or older
+than 30 days is ignored, and with no usable file the reviewed rows stand in. The
+result is reused for 15 minutes.
 
 Each refresh captures the credential identity, and adopting a different identity
 invalidates the installed roster before the TTL check; a late reply from the

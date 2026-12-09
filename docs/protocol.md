@@ -42,15 +42,17 @@ the bearer and needs no tenant headers. The experimental OIDC fallback uses the 
 token instead, accepted only when the request also names the tenant; without the
 tenant headers that token is rejected with `401 Invalid API Key`.
 
-Billing: with the Vibe client shape the request bills the seat. Without it the
-same token, tenant, and endpoint bill the API allowance.
+Billing: the Vibe client shape is the measured seat marker; without it the same
+token, tenant, and endpoint bill the API allowance. Mistral's published policy
+assigns non-Mistral third-party harness usage to the API monthly allowance, so
+treat the seat result as measured behavior, not a guarantee.
 
 | Header | Purpose | Value |
 |---|---|---|
 | `authorization` | Authentication | `Bearer <Vibe API key>`, or `Bearer <OIDC id token>` for the fallback |
 | `x-external-organization-id` | Authentication (OIDC only) | The organization id |
 | `x-external-workspace-id` | Authentication (OIDC only) | The workspace id |
-| `user-agent` | Seat attribution | `mistral-client-python/Mistral-Vibe/<version>` |
+| `user-agent` | Measured seat marker | `mistral-client-python/Mistral-Vibe/<version>` |
 | `x-affinity` | Cache affinity | The host session id, stable across resume |
 | `x-session-id` | None | The host session id; the API ignores it |
 
@@ -64,9 +66,12 @@ key's explicit binding, removing stale model/caller tenant copies first. Plain
 keys carry no tenant. Authorization and stream parsing remain the native adapter's
 responsibility.
 
-The four values that select the seat are `client_name`, `call_source`, the user
-agent, and `x-affinity`. They are not cosmetic. Normalising them away moves
-traffic to the API allowance without an error message.
+The request reproduces four Vibe identity fields: `client_name`, `call_source`,
+the user agent, and `x-affinity`. Only `call_source` was independently isolated
+in the dated control: adding it moved a request from `402` to the seat while the
+API meter stayed flat. The user agent and affinity were not ablated separately,
+so their individual necessity is inferred from the client capture, not measured.
+This is measured behavior, not a routing guarantee.
 
 ### Credential sources
 
@@ -75,8 +80,8 @@ Three credentials reach the same bearer position.
 Browser sign-in uses the console PKCE flow and stores the minted Vibe API key. The
 key is long-lived and needs no refresh. Manual API-key sign-in accepts the same
 kind of key and validates it before storing. Both are refused when the budget
-endpoint returns no `vibe_budget`, because a plain Studio key authenticates and
-bills the wrong allowance.
+endpoint returns no positive `vibe_budget`, because the seat cannot be confirmed.
+The gate checks budget visibility, not key type or future routing.
 
 The experimental device grant stores the OIDC id token and its refresh token. The
 API accepts that token directly when the request names the tenant; it lives about
@@ -211,16 +216,18 @@ and Cursor. Anything else is `unknown`.
 
 ### `call_source` and the allowance
 
-`metadata.call_source` is the switch that has been measured most directly. With a
-non-empty `call_source`, a turn is attributed to the Vibe seat; remove it and the
-same credential bills the API allowance.
+`metadata.call_source` is the marker measured most directly. In the dated
+controls, a non-empty `call_source` attributed the turn to the Vibe seat; removing
+it billed the API allowance.
 
 On 2026-12-04, with the account's API allowance already at 100 percent, the
 identical request without `call_source` returned `402`, and with `call_source`
 returned `200`. The seat meter moved and the API meter stayed at 100 percent.
 
-Mistral's published policy still states that third-party harness usage counts
-toward the API allowance. Record this as a measured behavior of the current
+Mistral's [subscription documentation](https://docs.mistral.ai/admin/billing-usage/subscriptions)
+and the [2026-11-23 notice](https://www.reddit.com/r/MistralAI/comments/1y3nr3a/vibe_update_vibe_allowance_changes/)
+assign third-party harness usage to the API allowance; ACP with Mistral's own
+harness is the accepted exception. Record this as measured behavior of the current
 deployment and a vendor-policy risk, not as a guarantee. Re-measure both meters
 after any vendor notice; the procedure is in
 [diagnostics.md](diagnostics.md#billing-diagnosis).
@@ -261,7 +268,8 @@ classified like any other secondary call.
 The four machine fields — `os`, `arch`, `os_version`, `terminal_emulator` — are a
 process fingerprint rather than an identity. `MISTRAL_VIBE_PRIVACY=strict` removes
 those four and keeps everything else, including the billing keys. Removing the
-billing keys would move the turn to the API allowance.
+billing keys removes the measured seat marker; Mistral's published policy already
+assigns third-party harness usage to the API allowance.
 
 ## Session identity
 
@@ -279,9 +287,9 @@ The provider stream uses the host session id for `metadata.session_id` and
 available. It sends no `prompt_cache_key`. A resumed session therefore keeps the
 same affinity, matching Vibe 3.2.1. Vibe's headless mode names itself
 `vibe_programmatic`; the extension uses the interactive `vibe_client`, which is
-the mode OMP runs. `call_source` is the billing selector in both. The proxy derives
-its conversation identity from a client session header, `metadata.session_id`, or a
-hash of the first messages.
+the mode OMP runs. `call_source` is the measured billing marker in both. The proxy
+derives its conversation identity from a client session header,
+`metadata.session_id`, or a hash of the first messages.
 
 ## Prompt cache
 
@@ -515,14 +523,17 @@ checklist, with the detail above as the reference:
 5. **Dynamic membership.** Fetch the seat catalogue for the resolved credential and
    keep an identity-scoped last-good cache. Reviewed prices and output policy are
    separate enrichment; an unreviewed id is included with zero rates and no wire
-   cap.
+   cap. The `/model-catalog?surface=vibe-code` endpoint is a Vibe implementation
+   interface, not a published public API contract; keep the reviewed fallback.
 6. **Token-rotation ordering.** The refresh token is single-use. Either resolve the
    tenant before spending it (as the extension does) or persist the rotated pair
    before the tenant lookup (as the proxy does). Never replay a rotating POST after
    an ambiguous result.
-7. **Safe meter verification.** One short shaped turn with the budget read before
-   and after; the seat percentage must move and the API percentage must not. Do not
-   ablate a shape field on an account whose API credit is not expendable.
+7. **Safe meter verification.** One short shaped turn with both meters read in a
+   quiet window before and after. A seat increase with an unchanged API meter is
+   consistent with seat billing; movement during the baseline, both meters moving,
+   or a reset-window change is inconclusive. Do not ablate a shape field on an
+   account whose API credit is not expendable.
 
 ## Re-verifying the contract
 
@@ -543,8 +554,9 @@ produces an edit.
    the machine, the strict-privacy list.
 5. If the reasoning field or an accepted level changes, update the catalogue. The
    clamp and the picker map follow from it.
-6. If the client identity changes, re-measure before adopting it: run one turn and
-   confirm the seat meter moves while the API meter stays flat.
+6. If the client identity changes, re-measure before adopting it: run one turn in
+   a quiet window and compare both meters. A single run is evidence, not proof of
+   future routing.
 7. If the host starts adding a field, adjust the compat flags rather than filtering
    the body afterwards. The flags are the supported path.
 

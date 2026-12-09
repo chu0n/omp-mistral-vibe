@@ -1,0 +1,8 @@
+{
+  "name": "omp-mistral-vibe-omp-smoke",
+  "private": true,
+  "description": "Pins the tested OMP host for the packed-plugin loader smoke",
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "19.4.9"
+  }
+}

@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   PLAN_PROVIDER_ID,
+  cancelPlanDiscovery,
   createPlanProvider,
   liveModelsEnabled,
   planSessionId,
@@ -119,6 +120,7 @@ export default function (pi: ExtensionAPI): void {
 
   let displayCredentialId: number | undefined;
   let displayRevision = 0;
+  let sessionRevision = 0;
   let discoveryRefresh: Promise<void> | undefined;
   let displayContext: StatusContext | undefined;
   const liveQuota = async (ctx: CommandContext) => {
@@ -140,12 +142,19 @@ export default function (pi: ExtensionAPI): void {
   };
   const startSession = async (ctx: { hasUI: boolean }) => {
     const host = ctx as unknown as CommandContext;
+    // A switch/shutdown advances this before the lookup can resolve; a stale
+    // session must not start a refresh under the replacement epoch.
+    const revision = ++sessionRevision;
     await migrateLegacyKey(host);
+    if (revision !== sessionRevision) return;
     // The host's discovery cache is keyed by provider only. Fetch online once
     // per session so a different account never inherits the previous roster.
     discoveryRefresh = Promise.resolve()
       .then(() => resolveSelectedKey(host))
-      .then((resolved) => (resolved?.apiKey ? host.modelRegistry?.refreshRuntimeProviders?.("online") : undefined))
+      .then((resolved) => {
+        if (revision !== sessionRevision) return undefined;
+        return resolved?.apiKey ? host.modelRegistry?.refreshRuntimeProviders?.("online") : undefined;
+      })
       .catch(() => {});
     if (ctx.hasUI) await paint(host);
   };
@@ -153,6 +162,8 @@ export default function (pi: ExtensionAPI): void {
     await startSession(ctx);
   });
   pi.on("session_switch", async (_event, ctx) => {
+    cancelPlanDiscovery();
+    ++sessionRevision;
     ++displayRevision;
     displayContext = undefined;
     displayCredentialId = undefined;
@@ -169,6 +180,8 @@ export default function (pi: ExtensionAPI): void {
     }
   });
   pi.on("session_shutdown", () => {
+    cancelPlanDiscovery();
+    ++sessionRevision;
     ++displayRevision;
     displayContext = undefined;
     displayCredentialId = undefined;
@@ -360,7 +373,10 @@ async function nativeQuota(
   selected: (id: number | undefined) => void,
 ): Promise<PlanQuota | undefined> {
   try {
-    const resolved = await withDeadline(resolveSelectedKey(ctx), 2_000, undefined);
+    // One display budget for the whole read: a fresh 2s per step could keep
+    // the status stale for six seconds while the account changed underneath.
+    const deadline = Date.now() + 2_000;
+    const resolved = await withDeadline(resolveSelectedKey(ctx), Math.max(0, deadline - Date.now()), undefined);
     if (!resolved?.apiKey) { selected(undefined); return undefined; }
     const key = resolved.apiKey;
     const tenant = cachedTenantForAccess(key);
@@ -369,7 +385,11 @@ async function nativeQuota(
       selected(resolved.credentialId);
       return readQuota(key, tenant);
     }
-    const reports = await withDeadline(usage.reports({ provider: PLAN_PROVIDER_ID }), 2_000, undefined);
+    const reports = await withDeadline(
+      usage.reports({ provider: PLAN_PROVIDER_ID }),
+      Math.max(0, deadline - Date.now()),
+      undefined,
+    );
     const credentialKey = usageCredentialKey(key, tenant);
     const credentialScope = usageCredentialKey("", tenant);
     const report = reports?.find((entry) =>
@@ -378,7 +398,7 @@ async function nativeQuota(
     if (!report) { selected(undefined); return undefined; }
     // The read was keyed to the bearer resolved above. An account switch may
     // finish while it awaits; never paint the old account's meter.
-    const current = await withDeadline(resolveSelectedKey(ctx), 2_000, undefined);
+    const current = await withDeadline(resolveSelectedKey(ctx), Math.max(0, deadline - Date.now()), undefined);
     if (!sameSelection(resolved, current)) { selected(undefined); return undefined; }
     const reportId = typeof report.metadata?.credentialId === "number" ? report.metadata.credentialId : undefined;
     selected(resolved.credentialId ?? reportId);
@@ -414,7 +434,15 @@ function quotaLine(quota: PlanQuota | undefined): string {
   const minutes = Math.max(0, Math.round((Date.now() - quota.fetchedAt) / 60_000));
   const plan = planTag(quota);
   const line = `${plan ? `${plan} · ` : ""}${format.format(used)}/${format.format(quota.budget)} (${quota.usedPercent.toFixed(2)}% used) | Resets on ${reset}`;
-  return minutes > 30 ? `${line}\nMeasured ${minutes} minutes ago; run /mistral-vibe quota to refresh.` : line;
+  const resetAt = Date.parse(quota.resetAt);
+  const notes = [
+    ...(minutes > 30 ? [`Measured ${minutes} minutes ago; run /mistral-vibe quota to refresh.`] : []),
+    // A reading whose reset date is in the past no longer describes this window.
+    ...(Number.isFinite(resetAt) && resetAt < Date.now()
+      ? ["The stored reading's reset date has passed; refresh when the host's usage policy allows."]
+      : []),
+  ];
+  return notes.length > 0 ? `${line}\n${notes.join(" ")}` : line;
 }
 
 function quotaFormatter(quota: PlanQuota): Intl.NumberFormat {

@@ -753,7 +753,10 @@ export function createResponsesStream({ id, model, createdAt, request }) {
       summary: [{ type: 'summary_text', text: '' }],
     };
     output.push(reasoning);
-    return [event('response.output_item.added', { output_index: index, item: reasoning })];
+    // Snapshot the nested summary: the accumulator below keeps growing, and an
+    // event holding its reference would serialize the first delta twice.
+    const item = { ...reasoning, summary: reasoning.summary.map((part) => ({ ...part })) };
+    return [event('response.output_item.added', { output_index: index, item })];
   };
 
   const ensureMessage = () => {
@@ -768,8 +771,10 @@ export function createResponsesStream({ id, model, createdAt, request }) {
     };
     message.content.push({ type: 'output_text', text: '', annotations: [] });
     output.push(message);
+    // Same snapshot rule for the nested content part.
+    const item = { ...message, content: message.content.map((part) => ({ ...part })) };
     return [
-      event('response.output_item.added', { output_index: index, item: message }),
+      event('response.output_item.added', { output_index: index, item }),
       event('response.content_part.added', {
         item_id: message.id,
         output_index: index,
@@ -1013,43 +1018,33 @@ export function createAnthropicStream({ id, model }) {
     if (text) return [];
     text = { index: nextIndex++, block: { type: 'text', text: '' } };
     blocks.push(text);
-    return [event('content_block_start', { index: text.index, content_block: text.block })];
+    // Snapshot the empty block: the accumulator below keeps growing, and an
+    // event holding its reference would serialize the first delta twice.
+    return [event('content_block_start', { index: text.index, content_block: { ...text.block } })];
   };
   const ensureThinking = () => {
     if (thinking) return [];
     thinking = { index: nextIndex++, block: { type: 'thinking', thinking: '', signature: '' } };
     blocks.push(thinking);
-    return [event('content_block_start', { index: thinking.index, content_block: thinking.block })];
+    // Same snapshot rule: the start event must carry no content of its own.
+    return [event('content_block_start', { index: thinking.index, content_block: { ...thinking.block } })];
   };
   const ensureTool = (call) => {
     const key = Number.isInteger(call.index) ? call.index : 0;
-    const existing = tools.get(key);
-    if (existing) return existing;
-    const tool = {
-      index: nextIndex++,
-      block: {
-        type: 'tool_use',
-        id: typeof call.id === 'string' && call.id !== '' ? call.id : itemId('toolu'),
-        name: '',
-        input: {},
-      },
-      args: '',
-      started: false,
-    };
-    tools.set(key, tool);
-    blocks.push(tool);
-    return tool;
-  };
-  const startTool = (tool, events) => {
-    if (tool.started) return;
-    tool.started = true;
-    events.push(event('content_block_start', { index: tool.index, content_block: tool.block }));
-    if (tool.args !== '') {
-      events.push(event('content_block_delta', {
-        index: tool.index,
-        delta: { type: 'input_json_delta', partial_json: tool.args },
-      }));
+    let tool = tools.get(key);
+    if (!tool) {
+      tool = {
+        block: {
+          type: 'tool_use',
+          id: typeof call.id === 'string' && call.id !== '' ? call.id : itemId('toolu'),
+          name: '',
+          input: {},
+        },
+        args: '',
+      };
+      tools.set(key, tool);
     }
+    return tool;
   };
 
   return {
@@ -1092,22 +1087,13 @@ export function createAnthropicStream({ id, model }) {
           if (Array.isArray(delta.tool_calls)) {
             for (const call of delta.tool_calls) {
               const tool = ensureTool(call);
+              // Identity and name may arrive after the first argument fragment;
+              // keep the latest non-empty id and append name fragments.
+              if (typeof call.id === 'string' && call.id !== '') tool.block.id = call.id;
               const name = call.function?.name;
               if (typeof name === 'string' && name !== '') tool.block.name += name;
               const args = call.function?.arguments;
-              if (typeof args === 'string' && args !== '') {
-                tool.args += args;
-                if (tool.started) {
-                  events.push(event('content_block_delta', {
-                    index: tool.index,
-                    delta: { type: 'input_json_delta', partial_json: args },
-                  }));
-                }
-              }
-              // A tool name may arrive in pieces. Delay content_block_start
-              // until arguments or close, so the client never receives a
-              // truncated name in the start event.
-              if (tool.args !== '') startTool(tool, events);
+              if (typeof args === 'string' && args !== '') tool.args += args;
             }
           }
           if (typeof choice.finish_reason === 'string') finishReason = choice.finish_reason;
@@ -1118,11 +1104,21 @@ export function createAnthropicStream({ id, model }) {
     close() {
       const events = [];
       for (const block of [...blocks].sort((a, b) => a.index - b.index)) {
-        if (block.block.type === 'tool_use') {
-          startTool(block, events);
-          block.block.input = toolInput(block.args);
-        }
         events.push(event('content_block_stop', { index: block.index }));
+      }
+      // Chat has no name-complete marker: identity (id and name) is only known
+      // at terminal close, so tool arguments buffer rather than risk a block
+      // started with an empty or truncated name.
+      for (const tool of tools.values()) {
+        const index = nextIndex++;
+        events.push(event('content_block_start', { index, content_block: tool.block }));
+        if (tool.args !== '') {
+          events.push(event('content_block_delta', {
+            index,
+            delta: { type: 'input_json_delta', partial_json: tool.args },
+          }));
+        }
+        events.push(event('content_block_stop', { index }));
       }
       events.push(event('message_delta', {
         delta: { stop_reason: anthropicStopReason(finishReason), stop_sequence: null },

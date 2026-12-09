@@ -70,8 +70,9 @@ all requested with mode `0600` and none containing a token:
 The API-key path is long-lived. The key is accepted only after `GET /models`
 succeeds and `GET /billing/budget` returns a numeric
 `vibe_budget.usage_percentage`. A key that authenticates but exposes no Vibe budget
-is refused, because it would bill the API allowance. The refresh handler is never
-called for a key.
+is refused because the seat cannot be confirmed. The gate checks budget visibility,
+not key type or future routing; Mistral's published policy assigns third-party
+harness usage to the API allowance. The refresh handler is never called for a key.
 
 The device-grant path stores the id token as the access value. It lives about
 fifteen minutes, and OMP refreshes it before expiry. Mistral rotates the refresh
@@ -109,9 +110,10 @@ git worktree and never reads OMP's or the Vibe CLI's credential store.
 
 A static key is used only when passed explicitly: `VIBE_API_KEY`, `--api-key`,
 `--api-key-file`, or `MISTRAL_VIBE_PROXY_API_KEY_FILE`. Ambient `MISTRAL_API_KEY`
-is deliberately ignored, because a Studio key there would authenticate and could
-bill the API allowance. `serve` validates a static key against the budget endpoint
-before the port opens and exits if it has no `vibe_budget`.
+is deliberately ignored, because an ambient key could authenticate and bill the
+API allowance. `serve` validates a static key against the budget endpoint before
+the port opens and exits if it has no `vibe_budget`; that check confirms
+visibility, not key type or future routing.
 
 There is no implicit `.env` loading. Load a file explicitly, for example
 `node --env-file=.env proxy/main.mjs serve`. `.env.example` contains placeholders
@@ -174,9 +176,11 @@ standard error in text or JSON; there is no file sink and no retention policy.
 - **No rate limit.** There is no per-client quota or throttling. A local process
   that holds the token can consume the seat as fast as the upstream allows.
 - **Vendor risk.** Using a Vibe seat from a third-party harness is subject to
-  Mistral's allowance rules and account terms. The measured request shape is not a
-  guarantee that the seat keeps paying, and the account can be limited, suspended,
-  or closed.
+  Mistral's [allowance rules](https://docs.mistral.ai/admin/billing-usage/subscriptions)
+  and account terms. The measured request shape is not a guarantee that the seat
+  keeps paying, and the account can be limited, suspended, or closed. Pay-as-you-go
+  can charge prepaid credits on whichever allowance the vendor bills; the Vibe
+  meter is not a spending cap.
 
 `--shape minimal` is a debugging mode. It sends no Vibe client shape, so turns can
 bill the API allowance. Do not use it in a deployment.
@@ -198,10 +202,12 @@ metadata before it leaves:
 
 Strict mode is a fingerprint control, not anonymity: the session id, the
 workspace, the model, the prompt, the tool definitions, and the conversation still
-reach Mistral. The billing metadata stays because removing it would move the turn
-to the API allowance; the tenant headers stay because a device-grant credential is
-rejected without them. The request carries no `prompt_cache_key`; the session id
-and `x-affinity` are the only session-derived identifiers.
+reach Mistral. The billing metadata stays because it is the measured seat marker;
+removing it removes that marker, while Mistral's published policy already assigns
+third-party harness usage to the API allowance. The tenant headers stay because a
+device-grant credential is rejected without them. The request carries no
+`prompt_cache_key`; the session id and `x-affinity` are the only session-derived
+identifiers.
 
 The extension sends no telemetry of its own. Its traffic goes to the configured API
 base and the configured OIDC issuer. The proxy sends no telemetry. The capture

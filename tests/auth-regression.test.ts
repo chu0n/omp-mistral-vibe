@@ -307,7 +307,10 @@ test("refresh never replays a rotating token after a dropped response", async ()
       if (url.endsWith("/token")) { tokenCalls += 1; throw new Error("synthetic dropped response"); }
       return undefined;
     })).catch((error) => error);
-  expect(error.message).toBe("synthetic dropped response");
+  expect(error.message).toBe(
+    "Vibe plan refresh was not completed (the token endpoint did not answer); the rotating refresh token may already have been spent, so it was not replayed. Check connectivity, then run /login mistral-vibe again.",
+  );
+  expect(error.message).not.toContain("synthetic dropped response");
   expect(tokenCalls).toBe(1);
 });
 

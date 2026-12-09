@@ -77,13 +77,13 @@ test('minimal shape sends no metadata, cache key or affinity', () => {
 });
 
 test('unknown client keys are dropped and reported by name', () => {
-  const { body, dropped } = shape({ store: false, thinking: 'high', foo: 1, presence_penalty: 0.5 });
+  const { body, dropped } = shape({ store: false, thinking: 'high', foo: 1, safety_identifier: 'x' });
   assert.equal(body.store, undefined);
   assert.equal(body.thinking, undefined);
   assert.equal(body.foo, undefined);
-  assert.equal(body.presence_penalty, undefined);
+  assert.equal(body.safety_identifier, undefined);
   // `thinking` is consumed as an effort hint, so it is handled rather than dropped.
-  assert.deepEqual([...dropped].sort(), ['foo', 'presence_penalty', 'store']);
+  assert.deepEqual([...dropped].sort(), ['foo', 'safety_identifier', 'store']);
   assert.equal(body.reasoning_effort, 'high');
 });
 
@@ -211,6 +211,28 @@ test('parameters that cannot be honoured are rejected instead of silently droppe
   assert.throws(() => shape({ response_format: { type: 'json_object' } }), (error) => error.param === 'response_format');
   assert.throws(() => shape({ logprobs: true }), (error) => error.param === 'logprobs');
   assert.throws(() => shape({ max_tokens: -5 }), (error) => error.param === 'max_tokens');
+});
+
+test('Chat sampling controls the proxy cannot honour are rejected, null stays accepted', () => {
+  const controls = {
+    top_p: 0.5,
+    top_k: 5,
+    stop: ['END'],
+    presence_penalty: 0.1,
+    frequency_penalty: 0.1,
+    seed: 7,
+    logit_bias: { '1': 1 },
+  };
+  for (const [key, value] of Object.entries(controls)) {
+    assert.throws(
+      () => shape({ [key]: value }),
+      (error) => error instanceof ShapeError && error.code === 'unsupported_parameter' && error.param === key,
+      `${key} must not be dropped silently`,
+    );
+  }
+  for (const key of Object.keys(controls)) {
+    assert.doesNotThrow(() => shape({ [key]: null }), `${key}: null is unset`);
+  }
 });
 
 test('platform, arch and terminal use the CLI spelling', () => {

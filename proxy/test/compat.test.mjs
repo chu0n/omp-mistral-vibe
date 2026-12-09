@@ -142,6 +142,49 @@ test('the Responses stream emits text and a completed response', () => {
   assert.equal(completed.usage.total_tokens, 5);
 });
 
+test('Responses start events snapshot empty nested content while deltas carry each fragment once', () => {
+  const writer = createResponsesStream({
+    id: 'resp_1',
+    model: 'mistral-large-4-0',
+    createdAt: 1_700_000_000,
+    request: { input: 'hi' },
+  });
+  const events = [...writer.start()];
+  events.push(...writer.push({
+    chunks: [{ choices: [{ index: 0, delta: { reasoning_content: 'Think', content: 'Hello' } }] }],
+  }));
+  events.push(...writer.push({
+    chunks: [{ choices: [{ index: 0, delta: { reasoning_content: ' more', content: ' world' }, finish_reason: 'stop' }] }],
+  }));
+  events.push(...writer.close());
+
+  // Serialise each start event individually after the stream finished, as the
+  // HTTP writer does: the nested accumulator must not leak into it.
+  const added = events.filter((event) => event.type === 'response.output_item.added');
+  const reasoningItem = JSON.parse(JSON.stringify(added.find((event) => event.data.item.type === 'reasoning').data)).item;
+  const messageItem = JSON.parse(JSON.stringify(added.find((event) => event.data.item.type === 'message').data)).item;
+  assert.deepEqual(reasoningItem.summary, [{ type: 'summary_text', text: '' }]);
+  assert.deepEqual(messageItem.content, [{ type: 'output_text', text: '', annotations: [] }]);
+
+  const text = events
+    .filter((event) => event.type === 'response.output_text.delta')
+    .map((event) => event.data.delta)
+    .join('');
+  const reasoning = events
+    .filter((event) => event.type === 'response.reasoning_summary_text.delta')
+    .map((event) => event.data.delta)
+    .join('');
+  assert.equal(text, 'Hello world');
+  assert.equal(reasoning, 'Think more');
+
+  // The completed response also names each fragment once.
+  const completed = events.at(-1).data.response;
+  assert.equal(completed.output_text, 'Hello world');
+  assert.deepEqual(completed.output.find((item) => item.type === 'message').content, [
+    { type: 'output_text', text: 'Hello world', annotations: [] },
+  ]);
+});
+
 test('a length-limited Responses stream ends with response.incomplete', () => {
   const writer = createResponsesStream({
     id: 'resp_1',
@@ -403,9 +446,119 @@ test('Anthropic waits for a split tool name before starting the block', () => {
   const second = writer.push({
     chunks: [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { name: 'weather', arguments: '{}' } }] } }] }],
   });
-  const start = [...first, ...second].find((event) => event.type === 'content_block_start');
+  const start = [...first, ...second, ...writer.close()].find((event) => event.type === 'content_block_start');
   assert.equal(start.data.content_block.name, 'get_weather');
   assert.equal(start.data.content_block.type, 'tool_use');
+});
+
+test('Anthropic buffers an args-first tool call until its identity is complete', () => {
+  const writer = createAnthropicStream({ id: 'msg_1', model: 'mistral-large-4-0' });
+  writer.start();
+  const early = writer.push({
+    chunks: [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '{"id":' } }] } }] }],
+  });
+  const late = writer.push({
+    chunks: [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'toolu_9', function: { name: 'look' } }] } }] }],
+  });
+  const rest = writer.push({
+    chunks: [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { name: 'up', arguments: '1}' } }] } }] }],
+  });
+
+  // No block may start while the name is still a fragment.
+  assert.equal([...early, ...late, ...rest].some((event) => event.type === 'content_block_start'), false);
+
+  const events = [...early, ...late, ...rest, ...writer.close()];
+  const start = events.find((event) => event.type === 'content_block_start');
+  assert.equal(start.data.content_block.id, 'toolu_9');
+  assert.equal(start.data.content_block.name, 'lookup');
+  // The start event carries an empty input; the wire payload must not repeat
+  // the complete arguments before the delta that delivers them.
+  assert.deepEqual(JSON.parse(JSON.stringify(start.data)).content_block.input, {});
+  const delta = events.find((event) => event.type === 'content_block_delta');
+  assert.equal(delta.data.delta.type, 'input_json_delta');
+  assert.equal(delta.data.delta.partial_json, '{"id":1}');
+  const reconstructed = events
+    .filter((event) => event.data?.delta?.type === 'input_json_delta')
+    .map((event) => event.data.delta.partial_json)
+    .join('');
+  assert.deepEqual(JSON.parse(reconstructed), { id: 1 });
+});
+
+test('Anthropic keeps interleaved fragmented tool identities apart', () => {
+  const writer = createAnthropicStream({ id: 'msg_1', model: 'mistral-large-4-0' });
+  writer.start();
+  writer.push({
+    chunks: [{
+      choices: [{
+        index: 0,
+        delta: {
+          tool_calls: [
+            { index: 0, function: { arguments: '{"q":' } },
+            { index: 1, function: { arguments: '{"n":' } },
+          ],
+        },
+      }],
+    }],
+  });
+  writer.push({
+    chunks: [{
+      choices: [{
+        index: 0,
+        delta: {
+          tool_calls: [
+            { index: 1, id: 'toolu_b', function: { name: 'put_' } },
+            { index: 0, id: 'toolu_a', function: { name: 'get_' } },
+          ],
+        },
+      }],
+    }],
+  });
+  writer.push({
+    chunks: [{
+      choices: [{
+        index: 0,
+        delta: {
+          tool_calls: [
+            { index: 0, function: { name: 'weather', arguments: '1}' } },
+            { index: 1, function: { name: 'thing', arguments: '2}' } },
+          ],
+        },
+        finish_reason: 'tool_calls',
+      }],
+    }],
+  });
+
+  const events = writer.close();
+  const starts = events.filter((event) => event.type === 'content_block_start');
+  assert.deepEqual(starts.map((event) => event.data.content_block.name), ['get_weather', 'put_thing']);
+  assert.deepEqual(starts.map((event) => event.data.content_block.id), ['toolu_a', 'toolu_b']);
+  const deltas = events.filter((event) => event.type === 'content_block_delta');
+  assert.deepEqual(deltas.map((event) => event.data.delta.partial_json), ['{"q":1}', '{"n":2}']);
+});
+
+test('Anthropic start events snapshot empty text and thinking while deltas carry each fragment once', () => {
+  const writer = createAnthropicStream({ id: 'msg_1', model: 'mistral-large-4-0' });
+  const events = [...writer.start()];
+  events.push(...writer.push({
+    chunks: [{ choices: [{ index: 0, delta: { reasoning_content: 'Think', content: 'Hello' } }] }],
+  }));
+  events.push(...writer.push({
+    chunks: [{ choices: [{ index: 0, delta: { reasoning_content: ' more', content: ' world' }, finish_reason: 'stop' }] }],
+  }));
+  events.push(...writer.close());
+
+  const starts = events.filter((event) => event.type === 'content_block_start');
+  const textStart = starts.find((event) => event.data.content_block.type === 'text');
+  const thinkingStart = starts.find((event) => event.data.content_block.type === 'thinking');
+  // Serialise individually, as the HTTP writer does, after the stream finished.
+  assert.deepEqual(JSON.parse(JSON.stringify(textStart.data)).content_block, { type: 'text', text: '' });
+  assert.deepEqual(JSON.parse(JSON.stringify(thinkingStart.data)).content_block, { type: 'thinking', thinking: '', signature: '' });
+
+  const deltas = events.filter((event) => event.type === 'content_block_delta');
+  const text = deltas.filter((event) => event.data.delta.type === 'text_delta').map((event) => event.data.delta.text).join('');
+  const thinking = deltas.filter((event) => event.data.delta.type === 'thinking_delta').map((event) => event.data.delta.thinking).join('');
+  assert.equal(text, 'Hello world');
+  assert.equal(thinking, 'Think more');
 });
 
 test('Anthropic rejects a non-positive max_tokens instead of using the 32k default', () => {

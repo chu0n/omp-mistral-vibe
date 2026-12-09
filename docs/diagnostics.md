@@ -75,27 +75,30 @@ allowance a turn would bill. They also never refresh: an expired token reads as
 |---|---|---|
 | `401 Invalid API Key` on a turn while a credential exists | An id token lacks its own tenant headers, or the bearer is invalid | Sign in again; another identity's cache must never supply tenant headers |
 | `401` immediately after upgrading from a build that used another provider id | OMP keys a credential by the exact provider id, so the older row is never read | One `/login` to create the `mistral-vibe` credential |
-| `402 billing_api_budget_exhausted`, code `2303` | The request is shaped like an API client, so it billed the API allowance, and that allowance is spent | Restore the client shape: `metadata.call_source` of `vibe_code`, the Vibe `user-agent`, and an affinity header |
-| `402` with `Vibe budget exhausted.`, code `2304` | The shape worked and the seat's included usage is spent | Wait for the seat reset; no client change helps |
-| `402` after choosing an API key | The key is valid, but the request lost the Vibe client shape | Treat as shape drift, not as a bad key |
-| `402` on a turn that otherwise looks correct | The shape is missing or was stripped before the request left | Inspect one capture; confirm the provider, not a passthrough, serves the model |
-| `API budget` rises while `Billing` stays flat | Turns are billing the API allowance | Treat as shape drift; the token is not at fault |
+| `402 billing_api_budget_exhausted`, code `2303` | The vendor says the API allowance is spent | Check `metadata.call_source`, the Vibe `user-agent`, and affinity. If the shape is intact, the vendor routed a shaped third-party request to the API allowance; that is a policy/attribution change, not a local key fault |
+| `402` with `Vibe budget exhausted.`, code `2304` | The vendor says the seat allowance is spent | Wait for the seat reset; this is evidence about that response, not proof of how later turns will be routed |
+| `402` after choosing an API key | The key is valid, but the request may have lost the Vibe client shape or been routed by policy | Check the shape first; a shaped request can still be API-billed |
+| `402` on a turn that otherwise looks correct | The shape is missing or was stripped before the request left, or the vendor assigned the turn to the API allowance | Inspect one capture; confirm the provider, not a passthrough, serves the model. If the capture is shaped, treat it as vendor policy, not a local fault |
+| `API budget` rises while `Billing` stays flat | The API allowance moved; this can be this turn, another session, or lagged accounting | Do not attribute a single reading. Use the quiet-window comparison in [Billing diagnosis](#billing-diagnosis) |
 | `No API key found for mistral-vibe`, clears within five minutes | OMP blocked the provider after a refresh threw | Wait for the block to expire |
-| `No API key found for mistral-vibe`, does not clear | The refresh token was rotated and the response never arrived, so the stored token is dead | One `/login` |
-| `Vibe plan refresh failed (HTTP <code>) — run /login mistral-vibe again` | A non-retryable answer from the token endpoint, for example `invalid_grant` | `/login`; retrying the same credential cannot succeed |
+| `No API key found for mistral-vibe`, does not clear | The rotating refresh POST may have spent the token without storing a replacement | One `/login` |
+| `Vibe plan refresh rejected (invalid_grant) — run /login mistral-vibe again` | The token endpoint definitively rejected the grant | `/login`; retrying the same credential cannot succeed |
+| `Vibe plan refresh was not completed (<reason>); the rotating refresh token may already have been spent, so it was not replayed. Check connectivity, then run /login mistral-vibe again.` | The refresh POST was ambiguous: no answer, a non-token reply, or an unreadable body. The token may or may not have been spent | Check connectivity, then `/login`. This is not proof the grant was killed; the client did not replay it |
 | `Vibe tenant is not cached (<detail>). Run /login mistral-vibe again; the refresh token was not used.` | The tenant could not be read, so the refresh was not attempted | `/login`; the stored refresh token is still usable |
 | `Billing unknown — run /login` in `status` | No live meter and no readable cache | Not an error: a meter read never fails a session |
 
-The `API budget` row in `status` is the drift guard. It must stay flat while turns
-are billed to the seat. Movement means the request shape no longer selects the
-seat, whatever the credential is.
+The `API budget` row in `status` is an observation aid, not a drift proof. A quiet
+account can show whether one turn is consistent with seat billing; concurrent
+sessions, other members, and lagged accounting can move either meter. Use the
+controlled comparison below and keep `inconclusive` as a valid result.
 
 ### Failing sign-in
 
 | Message | Cause | Action |
 |---|---|---|
 | `Vibe API key rejected (HTTP 401)` | The pasted key is invalid, revoked, or not a Vibe key | Generate a new key from Code › Vibe CLI; the plugin validates with `GET /models` before storing anything |
-| `This key has no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat.` | The key authenticates, but the budget endpoint returned no seat meter | Use a Vibe key; a normal Studio key is refused by design |
+| `This key has no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat. This gate checks budget visibility, not key type or future routing.` | The key authenticates, but the budget endpoint returned no seat meter | The gate confirms only that the credential can read a positive Vibe budget now. It does not prove key type or future routing |
+| `Vibe plan key sign-in could not confirm the Vibe budget (<detail>)...` | The budget read failed; this says nothing about entitlement | Retry `/login`; run `/mistral-vibe doctor` if it persists. The gate checks visibility, not key type or future routing |
 | `Vibe workspace discovery failed (HTTP <code>)` | `GET /users/me/workspaces` failed during sign-in | `5xx` is upstream, `401` is the fresh id token; retry, then treat as an outage |
 | `Vibe account has no workspace to bill` | The account lists no workspace for this client | Choose or create a workspace, then sign in again |
 | `Vibe plan sign-in returned no refresh token` | The grant did not include `offline_access` | Check the scope override; the default scope includes it |
@@ -104,14 +107,20 @@ seat, whatever the credential is.
 | `Mistral Vibe sign-in cancelled: risk not accepted` | The account-risk gate was left blank or answered `no` | Nothing was sent; answer `yes` to continue |
 | `Sign-in method is not 1 (browser), 2 (API key) or 3 (device code)` | The method prompt got an answer that names no method | Nothing was sent; answer `1`, `2`, `3`, or the method name |
 
-All three methods store into the same `mistral-vibe` credential and reach the
-seat. An API-key credential is the recommended end state because it removes an
-entire failure class: no refresh token, so it cannot be rotated, lost in flight, or
-trip the five-minute block. Use browser sign-in to mint one, or paste an existing
-Vibe key; keep the device grant for hosts where the browser flow cannot run.
+All three methods store into the same `mistral-vibe` credential and send the same
+shaped request. An API-key credential is the recommended end state because it
+removes an entire failure class: no refresh token, so it cannot be rotated, lost
+in flight, or trip the five-minute block. Use browser sign-in to mint one, or
+paste an existing Vibe key; keep the device grant for hosts where the browser flow
+cannot run.
 
-A key is not automatically a seat credential. The API decides by request shape:
-the same key without the Vibe client shape bills the API allowance.
+A key is not automatically a seat credential. The vendor decides the allowance;
+the request shape is the measured marker, not a controllable guarantee. Mistral's
+[subscription documentation](https://docs.mistral.ai/admin/billing-usage/subscriptions)
+assigns non-Mistral third-party tools and harnesses to the API monthly usage, and
+the [ACP route](https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides) is the
+published third-party path that keeps Vibe usage. A readable Vibe budget at
+sign-in does not change that policy.
 
 ### A `401` is usually the tenant, not the token
 
@@ -128,22 +137,27 @@ token pair and leaves the tenant as it was. A sign-in writes both, which is why 
 
 ### A `402` names the spent allowance in its code
 
-Code `2303` with `API budget exhausted.` means the turn drew the API allowance:
-either the client shape was lost, or that credit was spent by other traffic. Code
-`2304` with `Vibe budget exhausted.` means the shape worked and the seat is spent,
-which no client change can fix. Other `402` codes cover credits, payment failures,
-and spending limits; they are outside this provider's control.
+Code `2303` with `API budget exhausted.` means the vendor says the turn drew the
+API allowance and that allowance is spent. Code `2304` with `Vibe budget
+exhausted.` means the vendor says the seat allowance is spent. Either code is
+evidence about that response, not proof of how every later request will be
+routed; the same shaped request can be assigned differently after a vendor
+change. Other `402` codes cover credits, payment failures, and spending limits;
+they are outside this provider's control.
 
-The meters separate the cases, and the drift signature is a `402` on a seat that
-should still have credit: check `metadata.client_name` and `metadata.call_source`
-first, then the user agent and affinity, then the tenant headers. A `402` from the
-budget probe is different again: it reports a billing condition on the
-organization and says nothing about a chat request.
+A `402` on a seat that should still have credit is a reason to inspect
+`metadata.client_name` and `metadata.call_source`, then the user agent and
+affinity, then the tenant headers. A shaped request can still be API-billed by
+vendor policy. A `402` from the budget probe is different again: it reports a
+billing condition on the organization and says nothing about a chat request.
 
 Vendor policy is a separate risk. Third-party harness use of a seat is subject to
 Mistral's allowance rules, and a measured shape is not a promise that the seat
-keeps paying. When a shaped request starts returning `402` on an account that used
-to succeed, report the change; do not treat it as a local fault.
+keeps paying. The [2026-11-23 notice](https://www.reddit.com/r/MistralAI/comments/1y3nr3a/vibe_update_vibe_allowance_changes/)
+assigns third-party harness usage to the API allowance from 2026-12-01; ACP with
+Mistral's own harness is the accepted exception. When a shaped request starts
+returning `402` on an account that used to succeed, report the change; do not
+treat it as a local fault.
 
 ## Where credentials and meters live
 
@@ -345,7 +359,8 @@ latency one.
 
 ## Billing diagnosis
 
-Read the budget endpoint before and after one short turn, with the same credential:
+Read the budget endpoint in a quiet window around one short turn, with the same
+credential:
 
 ```sh
 curl -sS https://api.mistral.ai/v1/billing/budget \
@@ -356,22 +371,29 @@ curl -sS https://api.mistral.ai/v1/billing/budget \
 ```
 
 For an API-key credential, omit the two tenant headers. The response carries
-`vibe_budget` and `api_budget`; a turn on the seat moves the first and leaves the
-second flat. Percentages are printed with two decimals; compare them as returned.
-If the seat delta is too small to read, repeat the turn, and treat any movement on
-the API meter as a failure regardless of the seat figure.
+`vibe_budget` and `api_budget`. Read both meters twice with no local turns, a few
+seconds apart. If either meter moves, the account is not quiet: stop, and do not
+attribute the change to this client.
+
+Then read both meters immediately before and after one short turn, with the same
+credential and tenant. Percentages are printed with two decimals; compare them as
+returned. Vendor accounting can lag, and other sessions or members can move
+either meter. A single pair of reads is a correlation, not proof.
 
 | Observation | Reading |
 |---|---|
-| Seat percentage rises, API percentage unchanged | The turn billed the seat; the shape is intact |
-| API percentage rises | The turn billed the API allowance; the shape was lost or altered |
-| `402` code `2303` on a request meant for the seat | The request carried the tenant but not the client shape, or the API credit is spent elsewhere |
-| `402` code `2304` | The seat is spent and the shape is working |
+| Quiet baseline; seat rises above resolution, API unchanged, same reset window | Consistent with seat billing; not proof of future routing |
+| API rises, seat unchanged | Consistent with API-allowance billing; another session or lag can also explain it |
+| Either meter moves during the baseline, both move, or the reset window changes | Inconclusive: concurrent or lagged traffic. Do not attribute the turn |
+| Seat delta is below the printed resolution | Inconclusive: repeat later or use a larger turn |
+| `402` code `2303` on a request meant for the seat | The vendor says the API allowance is spent. Check the shape; if it is intact, this is vendor routing/policy, not a local key fault |
+| `402` code `2304` | The vendor says the seat is spent; evidence about that response, not proof of routing |
 | `402` from `GET /billing/budget` | A billing condition on the organization, not evidence about a chat request |
 
 Do not verify by deleting a shape element against an account whose API credit is
 not expendable: that request already billed `api_budget`, and once the allowance is
-spent every such request answers `402` while valid seat-funded turns keep working.
+spent every such request answers `402` while turns the vendor still bills to the
+seat keep working.
 Compare a capture against
 [protocol.md](protocol.md#metadata-and-turn-identity) instead, or use the capture
 proxy's mock mode. For the proxy, read `GET /v1/proxy/quota` before and after one

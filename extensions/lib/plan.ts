@@ -11,9 +11,10 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { browserSignIn, resolveConsoleOrigin } from "./browser-signin.js";
 import { expiryOf, oidcEndpoints, oidcSettings, startDeviceLogin } from "./device-auth.js";
 import { boundedSignal, readBoundedJson } from "./http.js";
@@ -185,23 +186,74 @@ function cacheFile(env: string | undefined, name: string, access: string, tenant
 const CACHE_SIBLINGS_KEPT = 8;
 const CACHE_FILE_PATTERN = /^(.*)\.[0-9a-f]{64}\.json$/;
 
-/** Housekeeping only: a read-only cache must never fail a turn. */
-export function pruneCacheSiblings(path: string): void {
+/** Sibling paths rotation housekeeping would delete; empty on any failure. */
+export function prunableCacheSiblings(path: string): string[] {
   try {
     const match = CACHE_FILE_PATTERN.exec(basename(path));
-    if (!match) return;
+    if (!match) return [];
     const dir = dirname(path);
     const prefix = `${match[1]}.`;
     const current = basename(path);
-    const siblings = readdirSync(dir)
+    return readdirSync(dir)
       .filter((name) => name !== current && name.startsWith(prefix) && CACHE_FILE_PATTERN.exec(name)?.[1] === match[1])
       .map((name) => ({ name, at: statSync(join(dir, name)).mtimeMs }))
-      .sort((a, b) => b.at - a.at);
-    for (const stale of siblings.slice(CACHE_SIBLINGS_KEPT - 1)) {
-      unlinkSync(join(dir, stale.name));
-    }
+      .sort((a, b) => b.at - a.at)
+      .slice(CACHE_SIBLINGS_KEPT - 1)
+      .map((stale) => join(dir, stale.name));
   } catch {
-    // Pruning is best effort; the cache being read-only is fine.
+    return [];
+  }
+}
+
+/** Housekeeping only: a read-only cache must never fail a turn. */
+export function pruneCacheSiblings(path: string): void {
+  for (const stale of prunableCacheSiblings(path)) {
+    try {
+      unlinkSync(stale);
+    } catch {
+      // Pruning is best effort; the cache being read-only is fine.
+    }
+  }
+}
+
+let cacheTempSequence = 0;
+const RENAME_RETRIES = 50;
+const RENAME_RETRY_MS = 1;
+const renameSleep = new Int32Array(new SharedArrayBuffer(4));
+
+/**
+ * Replace a cache file without ever exposing a half-written one. The target is
+ * opened for truncation by `writeFileSync`, so readers racing that write could
+ * parse an empty or partial file; a unique temp plus rename avoids it.
+ */
+export function replaceCacheFile(path: string, content: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const temp = `${path}.${process.pid}.${++cacheTempSequence}.tmp`;
+  try {
+    writeFileSync(temp, content, { mode: 0o600 });
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        renameSync(temp, path);
+        return;
+      } catch (error) {
+        // Windows refuses to replace a file another process currently has
+        // open. Readers close quickly; retry rather than lose the update.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (
+          (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") ||
+          attempt >= RENAME_RETRIES
+        ) {
+          throw error;
+        }
+        Atomics.wait(renameSleep, 0, 0, RENAME_RETRY_MS);
+      }
+    }
+  } finally {
+    try {
+      unlinkSync(temp);
+    } catch {
+      // Renamed away, or never created.
+    }
   }
 }
 
@@ -370,6 +422,17 @@ async function signInTarget(
   return resolveConsoleOrigin(typed);
 }
 
+/**
+ * The seat is a gate for every sign-in. An unreadable budget is not evidence
+ * that the account is unentitled, but neither outcome stores a credential.
+ */
+function quotaGateError(noun: string, absent: string, read: QuotaRead): Error {
+  if (read.outcome !== "unavailable") return new Error(absent);
+  return new Error(
+    `Vibe plan ${noun} sign-in could not confirm the Vibe budget (${read.detail ?? "no response"}). The credential was not stored; retry /login mistral-vibe, and run /mistral-vibe doctor if it persists. This gate checks budget visibility, not key type or future routing.`,
+  );
+}
+
 /** The console flow: browser approval, then exchange for a long-lived Vibe key. */
 async function loginWithBrowser(
   callbacks: PlanLoginCallbacks,
@@ -385,14 +448,15 @@ async function loginWithBrowser(
     onProgress: callbacks.onProgress,
     consoleOrigin: await signInTarget(callbacks, configured),
   });
-  const quota = await refreshQuota(key, undefined, doFetch, callbacks.signal);
-  if (!quota) {
-    throw new Error(
-      "This browser sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat.",
-    );
+  const read = await requestQuota(key, undefined, doFetch, callbacks.signal);
+  if (!read.quota) {
+    throw quotaGateError("browser",
+      "This browser sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat. This gate checks budget visibility, not key type or future routing.",
+      read);
   }
+  const quota = read.quota;
   if (quota.payg) {
-    callbacks.onProgress?.("warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed");
+    callbacks.onProgress?.("warning: pay-as-you-go is enabled; prepaid credits can be charged on whichever allowance the vendor bills, and the Vibe seat meter is not a spending cap");
   }
   callbacks.signal?.throwIfAborted();
   rememberCredentialTenant(key, undefined);
@@ -435,17 +499,18 @@ async function loginWithApiKey(
     throw new Error(`Vibe API key rejected (HTTP ${response.status})`);
   }
   await response.body?.cancel();
-  // A normal Studio key authenticates too, but it bills the API allowance.
-  // Require the Vibe budget block before storing it, and keep any existing
-  // tenant if the key is rejected.
-  const quota = await refreshQuota(key, undefined, doFetch, callbacks.signal);
-  if (!quota) {
-    throw new Error(
-      "This key has no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat.",
-    );
+  // Another product-area key can authenticate too. Require the Vibe budget
+  // block before storing it: that confirms visibility, not key type or future
+  // routing. Keep any existing tenant if the key is rejected.
+  const read = await requestQuota(key, undefined, doFetch, callbacks.signal);
+  if (!read.quota) {
+    throw quotaGateError("key",
+      "This key has no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat. This gate checks budget visibility, not key type or future routing.",
+      read);
   }
+  const quota = read.quota;
   if (quota.payg) {
-    callbacks.onProgress?.("warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed");
+    callbacks.onProgress?.("warning: pay-as-you-go is enabled; prepaid credits can be charged on whichever allowance the vendor bills, and the Vibe seat meter is not a spending cap");
   }
   // A key works without tenant headers; drop any tenant from a prior account.
   callbacks.signal?.throwIfAborted();
@@ -492,14 +557,15 @@ async function loginWithDeviceCode(
   const tokens = result.tokens;
   if (!tokens.refreshToken) throw new Error("Vibe plan sign-in returned no refresh token");
   const tenant = await discoverTenant(tokens.idToken, doFetch, callbacks.signal);
-  const quota = await refreshQuota(tokens.idToken, tenant, doFetch, callbacks.signal);
-  if (!quota) {
-    throw new Error(
-      "This device sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat.",
-    );
+  const read = await requestQuota(tokens.idToken, tenant, doFetch, callbacks.signal);
+  if (!read.quota) {
+    throw quotaGateError("device",
+      "This device sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat. This gate checks budget visibility, not key type or future routing.",
+      read);
   }
+  const quota = read.quota;
   if (quota.payg) {
-    callbacks.onProgress?.("warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed");
+    callbacks.onProgress?.("warning: pay-as-you-go is enabled; prepaid credits can be charged on whichever allowance the vendor bills, and the Vibe seat meter is not a spending cap");
   }
   callbacks.signal?.throwIfAborted();
   writeTenant(tenant, tokens.idToken);
@@ -571,23 +637,48 @@ export async function refreshPlan(
   await refreshQuota(credentials.access, tenant, send, signal);
   const settings = oidcSettings();
   const meta = await oidcEndpoints(settings.issuer, send, signal);
-  const response = await tokenRequest(
-    send,
-    meta.tokenEndpoint,
-    new URLSearchParams({
-      grant_type: "refresh_token",
-      client_id: settings.clientId,
-      refresh_token: credentials.refresh,
-    }).toString(),
-    signal,
-  );
-  const payload = (await readBoundedJson(response).catch(() => ({}))) as Record<string, unknown>;
+  let response: Response;
+  try {
+    response = await tokenRequest(
+      send,
+      meta.tokenEndpoint,
+      new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: settings.clientId,
+        refresh_token: credentials.refresh,
+      }).toString(),
+      signal,
+    );
+  } catch {
+    // A caller cancel keeps its own identity; anything else after the POST may
+    // have spent the single-use grant, so never expose or replay the raw error.
+    signal?.throwIfAborted();
+    throw new Error(
+      "Vibe plan refresh was not completed (the token endpoint did not answer); the rotating refresh token may already have been spent, so it was not replayed. Check connectivity, then run /login mistral-vibe again.",
+    );
+  }
+  let payload: Record<string, unknown> = {};
+  let bodyReadable = true;
+  try {
+    payload = (await readBoundedJson(response)) as Record<string, unknown>;
+  } catch {
+    bodyReadable = false;
+  }
   signal?.throwIfAborted();
   if ((response.ok || response.status === 400 || response.status === 401) && payload?.error === "invalid_grant") {
     throw new OAuthInvalidGrantError();
   }
   if (!response.ok || typeof payload?.id_token !== "string") {
-    throw new Error(`Vibe plan refresh failed (HTTP ${response.status}) — run /login mistral-vibe again`);
+    // A reply that is neither a token nor a definitive rejection may have
+    // spent the single-use grant. Say so; never replay it.
+    const reason = !response.ok
+      ? `HTTP ${response.status}`
+      : bodyReadable
+        ? "no id_token in the response"
+        : "the response body could not be read";
+    throw new Error(
+      `Vibe plan refresh was not completed (${reason}); the rotating refresh token may already have been spent, so it was not replayed. Check connectivity, then run /login mistral-vibe again.`,
+    );
   }
   const expires = millis(
     expiryOf(payload.id_token) ??
@@ -606,6 +697,173 @@ export async function refreshPlan(
 }
 
 /**
+ * Why a budget read did or did not produce a seat meter. `unentitled` is a
+ * successful answer with no `vibe_budget` or a non-positive allowance;
+ * `unavailable` is a transport, HTTP, body or schema failure and says nothing
+ * about the seat.
+ */
+export interface QuotaRead {
+  outcome: "ok" | "unentitled" | "unavailable";
+  quota?: PlanQuota;
+  detail?: string;
+}
+
+const BUDGET_ATTEMPTS = 3;
+const BUDGET_RETRY_FLOOR_MS = 250;
+
+/** The header is the server's own pacing; the shared request signal bounds it. */
+function budgetRetryMs(headers: Headers, fallback: number): number {
+  const raw = headers.get("retry-after")?.trim();
+  if (!raw) return fallback;
+  const seconds = Number(raw);
+  const parsed = Number.isFinite(seconds) ? seconds * 1_000 : Date.parse(raw) - Date.now();
+  return Number.isFinite(parsed) ? Math.max(parsed, 0) : fallback;
+}
+
+/** A GET is safe to retry; the total wait stays under one request deadline. */
+async function readBudget(
+  headers: Record<string, string>,
+  doFetch: typeof fetch,
+  signal?: AbortSignal,
+): Promise<{ payload?: unknown; detail: string }> {
+  const readSignal = boundedSignal(signal);
+  let detail = "no budget response";
+  for (let attempt = 0; attempt < BUDGET_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await doFetch(`${planBaseUrl()}/billing/budget`, {
+        headers,
+        signal: readSignal,
+      });
+      if (response.status === 429 || response.status >= 500) {
+        detail = `HTTP ${response.status}`;
+        if (attempt === BUDGET_ATTEMPTS - 1) break;
+        await response.body?.cancel().catch(() => {});
+        try {
+          await delay(budgetRetryMs(response.headers, BUDGET_RETRY_FLOOR_MS * 2 ** attempt), undefined, {
+            signal: readSignal,
+          });
+        } catch {
+          break;
+        }
+        continue;
+      }
+      if (!response.ok) return { detail: `HTTP ${response.status}` };
+      try {
+        // Read the body inside the same deadline as the request.
+        return { payload: await readBoundedJson(response) };
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        // The deadline is spent; a later attempt cannot fit inside it.
+        if (readSignal.aborted) return { detail: "request timed out" };
+        // A complete body that is not JSON, or one past the cap, is not a
+        // transient transport loss: retrying it cannot change the answer.
+        if (
+          error instanceof SyntaxError ||
+          (error instanceof Error && error.message.startsWith("Control-plane response exceeds"))
+        ) {
+          return { detail: "budget response was unreadable" };
+        }
+        // The socket failed after the headers: the GET is safe to retry, and
+        // the interrupted body must not keep the connection alive.
+        await response.body?.cancel().catch(() => {});
+        detail = "network error";
+        if (attempt === BUDGET_ATTEMPTS - 1) break;
+        try {
+          await delay(BUDGET_RETRY_FLOOR_MS * 2 ** attempt, undefined, { signal: readSignal });
+        } catch {
+          break;
+        }
+        continue;
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      // A fetch error can carry a URL or credential-derived text; never pass it on.
+      detail = readSignal.aborted ? "request timed out" : "network error";
+      if (attempt === BUDGET_ATTEMPTS - 1) break;
+      try {
+        await delay(BUDGET_RETRY_FLOOR_MS * 2 ** attempt, undefined, { signal: readSignal });
+      } catch {
+        break;
+      }
+    }
+  }
+  return { detail };
+}
+
+/** Read the seat meters and keep the difference between absent and unreadable. */
+export async function requestQuota(
+  idToken: string,
+  tenant: PlanTenant | undefined,
+  doFetch: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<QuotaRead> {
+  signal?.throwIfAborted();
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${idToken}`,
+    accept: "application/json",
+  };
+  if (tenant) Object.assign(headers, planHeaders(tenant));
+  // The plan name is decoration; start it with the meter read so a slow
+  // subscription endpoint does not serialize the sign-in.
+  const [budgetRead, planName] = await Promise.all([
+    readBudget(headers, doFetch, signal),
+    planNameOf(headers, doFetch, signal),
+  ]);
+  const { payload, detail } = budgetRead;
+  signal?.throwIfAborted();
+  if (payload === undefined) return { outcome: "unavailable", detail };
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+    return { outcome: "unavailable", detail: "budget response was not an object" };
+  }
+  const budget = payload as { vibe_budget?: unknown; api_budget?: unknown };
+  if (budget.vibe_budget === undefined) return { outcome: "unentitled" };
+  const seat = budget.vibe_budget;
+  if (seat === null || typeof seat !== "object" || Array.isArray(seat)) {
+    return { outcome: "unavailable", detail: "vibe_budget was not an object" };
+  }
+  const usage = seat as Record<string, unknown>;
+  // A present block with missing or malformed fields is a schema failure, not
+  // a vendor saying this account has no seat.
+  if (typeof usage.usage_percentage !== "number" || !Number.isFinite(usage.usage_percentage)) {
+    return { outcome: "unavailable", detail: "vibe_budget usage was unreadable" };
+  }
+  if (typeof usage.initial_budget !== "number" || !Number.isFinite(usage.initial_budget)) {
+    return { outcome: "unavailable", detail: "vibe_budget allowance was unreadable" };
+  }
+  // Vibe hides a budget with no positive allowance; a percentage alone is
+  // not a seat meter. Match that read rather than invent a zero-budget meter.
+  const usedPercent = usage.usage_percentage;
+  const budgetAmount = usage.initial_budget;
+  if (budgetAmount <= 0) return { outcome: "unentitled" };
+  const api =
+    budget.api_budget !== null &&
+    typeof budget.api_budget === "object" &&
+    !Array.isArray(budget.api_budget)
+      ? budget.api_budget as Record<string, unknown>
+      : undefined;
+  const quota: PlanQuota = {
+    usedPercent,
+    budget: budgetAmount,
+    currency: typeof usage.currency === "string" ? usage.currency : "USD",
+    resetAt: typeof usage.reset_at === "string" ? usage.reset_at : "",
+    payg: typeof usage.payg_enabled === "boolean" ? usage.payg_enabled : undefined,
+    fetchedAt: Date.now(),
+    apiUsedPercent: typeof api?.usage_percentage === "number" ? api.usage_percentage : undefined,
+    apiBudget: typeof api?.initial_budget === "number" ? api.initial_budget : undefined,
+    planName,
+  };
+  signal?.throwIfAborted();
+  try {
+    const path = quotaCache(idToken, tenant);
+    replaceCacheFile(path, JSON.stringify(quota));
+    pruneCacheSiblings(path);
+  } catch {
+    // The meters are valid even when the convenience cache is unwritable.
+  }
+  return { outcome: "ok", quota };
+}
+
+/**
  * Read and cache the seat meters. A failed read returns no quota; login rejects
  * it, while refresh treats the reading as a convenience.
  */
@@ -616,58 +874,7 @@ export async function refreshQuota(
   signal?: AbortSignal,
 ): Promise<PlanQuota | undefined> {
   try {
-    signal?.throwIfAborted();
-    const headers: Record<string, string> = {
-      authorization: `Bearer ${idToken}`,
-      accept: "application/json",
-    };
-    if (tenant) Object.assign(headers, planHeaders(tenant));
-    const [response, planName] = await Promise.all([
-      doFetch(`${planBaseUrl()}/billing/budget`, {
-        headers,
-        signal: boundedSignal(signal),
-      }),
-      planNameOf(headers, doFetch, signal),
-    ]);
-    signal?.throwIfAborted();
-    if (!response.ok) return undefined;
-    const budget = (await readBoundedJson(response)) as {
-      vibe_budget?: Record<string, unknown>;
-      api_budget?: Record<string, unknown>;
-    };
-    signal?.throwIfAborted();
-    const seat = budget.vibe_budget;
-    // Vibe hides a budget with no positive allowance; a percentage alone is
-    // not a seat meter. Match that read rather than invent a zero-budget meter.
-    if (typeof seat?.usage_percentage !== "number") return undefined;
-    if (typeof seat.initial_budget !== "number" || seat.initial_budget <= 0) return undefined;
-    const quota: PlanQuota = {
-      usedPercent: seat.usage_percentage,
-      budget: seat.initial_budget,
-      currency: typeof seat.currency === "string" ? seat.currency : "USD",
-      resetAt: typeof seat.reset_at === "string" ? seat.reset_at : "",
-      payg: typeof seat.payg_enabled === "boolean" ? seat.payg_enabled : undefined,
-      fetchedAt: Date.now(),
-      apiUsedPercent:
-        typeof budget.api_budget?.usage_percentage === "number"
-          ? budget.api_budget.usage_percentage
-          : undefined,
-      apiBudget:
-        typeof budget.api_budget?.initial_budget === "number"
-          ? budget.api_budget.initial_budget
-          : undefined,
-      planName,
-    };
-    signal?.throwIfAborted();
-    try {
-      const path = quotaCache(idToken, tenant);
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, JSON.stringify(quota), { mode: 0o600 });
-      pruneCacheSiblings(path);
-    } catch {
-      // The meters are valid even when the convenience cache is unwritable.
-    }
-    return quota;
+    return (await requestQuota(idToken, tenant, doFetch, signal)).quota;
   } catch {
     signal?.throwIfAborted();
     return undefined;
@@ -816,8 +1023,7 @@ function readTenant(access: string): PlanTenant | undefined {
 function writeTenant(tenant: PlanTenant, access: string): void {
   try {
     const path = tenantCache(access);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(tenant), { mode: 0o600 });
+    replaceCacheFile(path, JSON.stringify(tenant));
     pruneCacheSiblings(path);
   } catch {
     // Credentials carry the tenant even when the metadata cache is unwritable.

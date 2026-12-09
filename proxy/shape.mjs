@@ -21,6 +21,13 @@ const HANDLED_KEYS = new Set([
   'model',
   'messages',
   'temperature',
+  'top_p',
+  'top_k',
+  'stop',
+  'presence_penalty',
+  'frequency_penalty',
+  'seed',
+  'logit_bias',
   'stream',
   'stream_options',
   'tools',
@@ -225,6 +232,15 @@ function resolveMaxTokens(request) {
 }
 
 function rejectUnsupported(request) {
+  // Named here so the allowlist never forwards a control the proxy cannot honour.
+  for (const key of ['top_p', 'top_k', 'stop', 'presence_penalty', 'frequency_penalty', 'seed', 'logit_bias']) {
+    if (request[key] !== undefined && request[key] !== null) {
+      throw new ShapeError(`${key} is not supported by this proxy.`, {
+        code: 'unsupported_parameter',
+        param: key,
+      });
+    }
+  }
   if (request.n !== undefined && request.n !== 1) {
     throw new ShapeError('n is not supported: this proxy serves one completion per request.', {
       code: 'unsupported_parameter',

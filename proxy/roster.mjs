@@ -11,9 +11,10 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CATALOG } from './catalog.mjs';
+import { writeJsonAtomic } from './store.mjs';
 
 const MAX_RESPONSE_BYTES = 2_000_000;
 const MAX_ID_LENGTH = 128;
@@ -22,6 +23,7 @@ const MAX_CONTEXT = 100_000_000;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*$/;
 const MAX_CACHE_FILES = 32;
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
+const MAX_CACHE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_IDENTITY_STATES = 8;
 
@@ -194,6 +196,12 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
   const states = new Map();
   let activeIdentity;
   const inflight = new Map();
+  // A retirement survives a failed unlink, so a stale file cannot resurrect a
+  // revoked roster later in this process.
+  const retired = new Set();
+  // When every retirement slot names a stale file that could not be rewritten,
+  // stop trusting cached rosters at all rather than forget one of them.
+  let cacheUntrusted = false;
 
   function cachePath(credential) {
     return dataDir ? join(dataDir, `model-catalog.${identityOf(upstream, credential)}.json`) : undefined;
@@ -201,10 +209,13 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
 
   function readCache(credential) {
     const path = cachePath(credential);
-    if (!path) return undefined;
+    if (!path || cacheUntrusted || retired.has(path)) return undefined;
     try {
       const parsed = JSON.parse(readFileSync(path, 'utf8'));
+      if (parsed.rejected === true) return undefined;
       if (!Number.isFinite(parsed.at) || !Array.isArray(parsed.entries)) return undefined;
+      // A future stamp would otherwise never age out after a clock rollback.
+      if (parsed.at > Date.now() || Date.now() - parsed.at > MAX_CACHE_AGE_MS) return undefined;
       const entries = [];
       for (const raw of parsed.entries) {
         // Stored rows are normalized; one invalid row is dropped, as Vibe's
@@ -226,10 +237,56 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
   function retireCache(credential) {
     const path = cachePath(credential);
     if (!path) return;
+    // Persist a tombstone so a restart also refuses this roster. If the file
+    // cannot be rewritten, an unlink is the remaining file-level guard.
+    let persisted = false;
     try {
-      rmSync(path, { force: true });
+      writeJsonAtomic(path, { rejected: true, at: Date.now(), entries: [], unpriced: [] });
+      persisted = true;
     } catch {
-      // A failed unlink cannot block the authoritative empty roster.
+      // Fall through to the unlink; the in-memory retirement still applies.
+    }
+    if (!persisted) {
+      try {
+        rmSync(path, { force: true });
+      } catch {
+        // Keep the in-memory retirement: a failed unlink cannot resurrect the roster.
+      }
+    }
+    retired.add(path);
+    evictRetired();
+  }
+
+  /** A cache file is safe to forget only when disk no longer names a live roster. */
+  function retainsStaleRoster(path) {
+    try {
+      return JSON.parse(readFileSync(path, 'utf8')).rejected !== true;
+    } catch (error) {
+      // Only an absent file proves the revoked roster is gone. A permission,
+      // sharing, or transient I/O failure, or a temporarily malformed file, is
+      // not proof: keep distrusting it.
+      return error?.code !== 'ENOENT';
+    }
+  }
+
+  function evictRetired() {
+    while (retired.size > MAX_CACHE_FILES) {
+      let victim;
+      for (const path of retired) {
+        if (!retainsStaleRoster(path)) {
+          victim = path;
+          break;
+        }
+      }
+      if (victim === undefined) {
+        // Every slot still names a stale file that storage refuses to rewrite or
+        // remove. Memory is bounded; cached rosters are not trusted again in this
+        // process, so no forgotten retirement can serve a revoked list.
+        cacheUntrusted = true;
+        retired.clear();
+        break;
+      }
+      retired.delete(victim);
     }
   }
 
@@ -252,8 +309,8 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
     const path = cachePath(credential);
     if (!path) return;
     try {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, JSON.stringify({ at: Date.now(), entries, unpriced: rows }), { mode: 0o600 });
+      writeJsonAtomic(path, { at: Date.now(), entries, unpriced: rows });
+      retired.delete(path);
       pruneCacheSiblings(path);
     } catch {
       // A live roster is valid even when the convenience cache is unwritable.

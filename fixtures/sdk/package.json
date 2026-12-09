@@ -1,0 +1,10 @@
+{
+  "name": "omp-mistral-vibe-sdk-smoke",
+  "private": true,
+  "type": "module",
+  "description": "Isolated official OpenAI and Anthropic SDK smoke tests for the stub-backed proxy",
+  "devDependencies": {
+    "@anthropic-ai/sdk": "1.18.0",
+    "openai": "7.71.0"
+  }
+}

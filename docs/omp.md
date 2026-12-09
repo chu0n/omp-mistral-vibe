@@ -66,7 +66,7 @@ pi.registerProvider("mistral-vibe", {
 | `baseUrl` | Endpoint base, read once at registration from `MISTRAL_VIBE_BASE` |
 | `headers` | A plain object or a function; a function is awaited on every request |
 | `models` | Live default registers a bootstrap row and discovery replaces membership; `MISTRAL_VIBE_LIVE_MODELS=0` uses reviewed rows |
-| `fetchDynamicModels` | Registered by default. Receives the resolved key; stock hosts pass no abort signal, and the host's own 15-second discovery budget creates a signal it does not forward |
+| `fetchDynamicModels` | Registered by default. Receives the resolved key; stock hosts pass no abort signal and do not cancel discovery on a session switch or shutdown. The extension aborts its own in-flight fetch on those events. A newer host may pass `{ apiKey, baseUrl, signal }`; it is combined with the lifecycle signal |
 | `oauth.login` / `refreshToken` / `getApiKey` | The login handler, the refresh before expiry, and the request bearer from a stored credential |
 | `oauth.modifyModels` | Restores per-row `pricingStatus`, and null unreviewed caps/context, after the host rebuilds its allowlisted rows. Browser/pasted keys are stored as OAuth-shaped credentials with `mode: "api_key"` so this supported hook runs |
 | `stream` | Provider-scoped wrapper around prepared model/API-mapped options; delegates once to the public adapter |
@@ -152,8 +152,13 @@ Remaining limits:
   signal to `fetchDynamicModels`. The live projection replaces this provider's
   cached rows with the current credential's scoped roster and passes other
   providers through, so another account's ids are not shown; a stale scoped
-  roster is the remaining freshness risk. `MISTRAL_VIBE_LIVE_MODELS=0` avoids
-  both host dependencies.
+  roster is the remaining freshness risk. The extension aborts its own
+  in-flight discovery on `session_switch` and `session_shutdown`; a pending
+  credential lookup is generation-guarded so it cannot start a refresh for a
+  session that already ended. This is plugin-local lifecycle cancellation, not
+  host-request cancellation; only a host that forwards `context.signal` can
+  cancel the host's own deadline. `MISTRAL_VIBE_LIVE_MODELS=0` avoids both host
+  dependencies.
 - **Vendor policy.** Seat attribution remains measured behavior, not a guarantee.
 
 The plugin-side safeguards remain: identity is captured before the first await;
@@ -190,10 +195,10 @@ settings; see
 
 | Event | When | Used here |
 |---|---|---|
-| `session_start` | Session opens | Yes; reads host usage reports and paints the selected meter |
+| `session_start` | Session opens | Yes; reads host usage reports, paints the selected meter, and starts one credential-scoped online discovery |
 | `turn_end` | Turn settles | Yes; repaints the footer from the host-owned usage cache |
-| `session_shutdown` | Session ends | Yes; invalidates pending display work |
-| `session_switch` | Selected session changes (`19.4.9`) | Yes; resets the footer identity and repaints |
+| `session_shutdown` | Session ends | Yes; aborts in-flight discovery and invalidates pending display work |
+| `session_switch` | Selected session changes (`19.4.9`) | Yes; aborts in-flight discovery, resets the footer identity and repaints, and starts the new session's refresh |
 | `credential_disabled` | Host disables a credential, excluding user removal | Yes; clears only a matching displayed credential |
 | `before_provider_request` | Before a session request | Not registered; provider `stream` owns shaping |
 | `after_provider_response` | Response-headers stage | No; it carries no usage, body, or error |
@@ -388,7 +393,12 @@ outcome comes before adjusting the provider.
 |---|---|---|
 | Legacy API-key label | A multi-account store can skip the session-start migration | Re-login once; a single row is migrated automatically |
 | Live discovery cache (about two hours) | In live mode (the default), plain `omp models` can show a previous credential's roster | `session_start` and the modifier replace it with the scoped roster; set `MISTRAL_VIBE_LIVE_MODELS=0` for the reviewed table |
-| No host cancellation signal for discovery | In live mode the host caps discovery at 15 s but cannot abort the socket; the plugin finishes at 12 s so the request is actually cancelled | Set `MISTRAL_VIBE_LIVE_MODELS=0` to avoid discovery, or raise `MISTRAL_VIBE_HTTP_TIMEOUT_MS` above real latency |
+| Read-only roster cache | A rejection or failed replacement retires that scope in memory. Past 64 retirements that cannot remove their file, the process refuses every cached roster (and cannot fall back to disk after a permissions fix) until it restarts | Fix the file permissions and restart the host; the trust loss is process-lifetime by design |
+| Unusable or contended coordination store | If the SQLite store cannot be opened, or another writer holds it past the 500 ms budget, the attempt has no durable order and skips roster writes; live replies still return and a rejection retires the scope in memory only. Lock attempts are non-blocking slices with timer retries, so the host event loop, footer deadline, and cancellation keep running | Keep the cache directory writable. Leftover `.lock` files from older versions are inert and need no cleanup |
+| Mixed plugin versions | The durable generation orders attempts only between processes that use it; a pre-SQLite process still writing the same profile is not coordinated | Run one plugin version per profile |
+| Discarded evidence floor | Bounded cleanup can discard the per-scope row an old in-flight attempt would need; attempts at or below the discarded floor are refused conservatively, so that reply answers live but is not cached | Start a new discovery; its generation is above the floor and is cached normally |
+| No host cancellation signal at the 15 s deadline | Stock `19.4.9` and upstream main create a discovery-timeout signal but do not pass it to `fetchDynamicModels`, so the plugin finishes at 12 s to cancel the socket itself. A delayed credential lookup cannot start a refresh after the session ends | Set `MISTRAL_VIBE_LIVE_MODELS=0` to avoid discovery, or raise `MISTRAL_VIBE_HTTP_TIMEOUT_MS` above real latency |
+| Discovery survives session switch/shutdown in stock host | OMP does not cancel runtime discovery on `session_switch`/`session_shutdown`; the plugin aborts its own in-flight catalogue fetch on both. This is plugin-local lifecycle cancellation, not host-request cancellation; a stale attempt writes no roster or status | None required; a host that forwards `context.signal` can replace the plugin-local signal |
 | Reviewed enrichment drift | A price, name, or output policy can lag the vendor page | Re-read the seat catalogue and vendor pages before a release; membership needs no release |
 | Monthly footer | Native whitelist excludes `mistral-vibe` | Keep the thin footer consuming native reports |
 | PAYG/informational limits | Host lacks informational-only limit semantics | Enforce only explicit non-PAYG seat; keep other counters in metadata/notes |
