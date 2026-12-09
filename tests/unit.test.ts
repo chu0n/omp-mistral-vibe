@@ -2670,12 +2670,13 @@ test("device login reports which step failed", async () => {
   expect(result.detail).toBe("synthetic discovery down");
 });
 
+// 100 scopes exceed the 64-entry bound; Windows CI measured 5.3 s.
 test("discovery bookkeeping stays bounded across rotations", async () => {
   for (let index = 0; index < 100; index += 1) {
     await fetchLiveCatalogue(`rotate-${index}`, {}, catalogueResponse({ models: [liveEntry()] }));
   }
   expect(catalogueBookkeepingSize()).toBeLessThanOrEqual(64);
-});
+}, 30_000);
 
 test("the declared ladder keeps OMP's vocabulary in ascending order", () => {
   const payload = {

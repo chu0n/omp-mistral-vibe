@@ -39,6 +39,11 @@ import {
   scopedCacheFile,
 } from "../extensions/lib/plan.js";
 
+// 64 live scopes per eviction, each with durable SQLite commits; Windows CI
+// measured 11.6 s for the slowest one-eviction case (run 48332969673). These
+// fixed-work tests carry an explicit budget instead of a global timeout raise.
+const ROTATION_TEST_TIMEOUT_MS = 30_000;
+
 const realEnv = { ...process.env };
 let cacheDir: string;
 
@@ -124,7 +129,7 @@ test("scope eviction keeps the attempt order monotonic", async () => {
   await rotateScopes("filler");
   await fetchLiveCatalogue(key, {}, catalogueResponse(["new-1"]));
   expect(ids(key)).toEqual(["new-1"]);
-});
+}, ROTATION_TEST_TIMEOUT_MS);
 
 test("a rejection after eviction still tombstones an older stored roster", async () => {
   const key = "key-retire-evict";
@@ -138,7 +143,7 @@ test("a rejection after eviction still tombstones an older stored roster", async
   const fallback = await fetchLiveCatalogue(key, {}, down);
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
   expect(catalogueStatus().outcome).toBe("fallback-reviewed");
-});
+}, ROTATION_TEST_TIMEOUT_MS);
 
 test("an older reply never replaces the newer roster for one scope", async () => {
   const pending: Array<(response: Response) => void> = [];
@@ -748,7 +753,7 @@ test("an older reply after two evictions cannot replace a newer same-ms reply", 
   } finally {
     Date.now = realNow;
   }
-});
+}, ROTATION_TEST_TIMEOUT_MS);
 
 test("an older success after two evictions cannot replace a newer same-ms tombstone", async () => {
   const realNow = Date.now;
@@ -776,7 +781,7 @@ test("an older success after two evictions cannot replace a newer same-ms tombst
   } finally {
     Date.now = realNow;
   }
-});
+}, ROTATION_TEST_TIMEOUT_MS);
 
 test("an unpersisted rejection survives ordering eviction", async () => {
   const key = "key-retired-evict";
@@ -796,7 +801,7 @@ test("an unpersisted rejection survives ordering eviction", async () => {
 
   const fallback = await fetchLiveCatalogue(key, {}, down);
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-});
+}, ROTATION_TEST_TIMEOUT_MS);
 
 test("a retired scope refuses an older reply after ordering eviction", async () => {
   const key = "key-retire-generation";
@@ -824,7 +829,7 @@ test("a retired scope refuses an older reply after ordering eviction", async () 
   expect(readScopedRoster(key)).toBeUndefined();
   const fallback = await fetchLiveCatalogue(key, {}, down);
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-});
+}, ROTATION_TEST_TIMEOUT_MS);
 
 test("a newer success clears an unpersisted retirement", async () => {
   const key = "key-retire-recovery";
