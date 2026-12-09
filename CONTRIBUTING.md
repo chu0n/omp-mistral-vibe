@@ -19,12 +19,11 @@ Read [docs/protocol.md](docs/protocol.md) and
 [docs/evidence.md](docs/evidence.md) before changing authentication, request
 shaping, or a documented claim.
 
-**The rule that outranks the others: never move traffic off the Vibe seat.** The
-API decides the billing bucket from the request shape — the bearer, the two tenant
-headers, the Vibe user agent, a stable affinity value, and metadata with
-`client_name: "vibe_client"` and `call_source: "vibe_code"`. A request that
-authenticates but lacks the shape bills the API allowance. This is measured
-behavior, not a vendor guarantee.
+**Preserve the native Vibe request contract.** Keep the selected bearer, tenant
+headers, Vibe user agent, stable affinity, and metadata with
+`client_name: "vibe_client"` and `call_source: "vibe_code"`. Do not silently
+switch to another credential, provider, or request shape. These fields reproduce
+Vibe's client behavior; they do not guarantee the vendor's billing bucket.
 
 Billing-critical files: `vibeMetadata()` and the provider header function in
 `extensions/lib/provider.ts`, `shapeRequestBody()` in `extensions/lib/request.ts`,
@@ -203,11 +202,12 @@ Keep these invariants:
   explicit caller cap, a published cap, and hook replacements survive.
 - Every outbound call the extension makes goes through `boundedSignal()`.
 
-Prove the change with one short live turn and a budget read before and after:
-`vibe_budget.usage_percentage` moves and `api_budget.usage_percentage` does not. If
-the API meter moves, stop and restore the shape rather than retrying the turn.
-Update [docs/protocol.md](docs/protocol.md) and [docs/models.md](docs/models.md) in
-the same change.
+Verify the request contract against the loopback fixture first. Live turns need
+the account holder's explicit authorization and risk acceptance. Account-level
+budget readings cannot attribute one turn or guarantee future billing. Record
+observations accurately in [docs/protocol.md](docs/protocol.md) and
+[docs/models.md](docs/models.md), without changing the native contract to chase
+a billing meter.
 
 The proxy rebuilds from an allowlist; the extension composes caller `onPayload` and
 shapes the prepared result last through provider `stream`, not a session request

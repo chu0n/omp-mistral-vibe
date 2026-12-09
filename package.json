@@ -1,6 +1,6 @@
 {
   "name": "omp-mistral-vibe",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Mistral Vibe plan as a native OMP provider: real prices, thinking levels, no child process.",
   "type": "module",
   "license": "MIT",
@@ -28,7 +28,7 @@
   ],
   "scripts": {
     "test": "bun test",
-    "test:proxy": "node --test proxy/test/auth-store.test.mjs proxy/test/compat.test.mjs proxy/test/config.test.mjs proxy/test/roster.test.mjs proxy/test/server.test.mjs proxy/test/shape.test.mjs proxy/test/translate.test.mjs",
+    "test:proxy": "node --test proxy/test/auth-store.test.mjs proxy/test/compat.test.mjs proxy/test/config.test.mjs proxy/test/login-risk.test.mjs proxy/test/roster.test.mjs proxy/test/server.test.mjs proxy/test/shape.test.mjs proxy/test/translate.test.mjs",
     "check:pack": "node scripts/check-package.mjs"
   },
   "pi": {

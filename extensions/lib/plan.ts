@@ -103,8 +103,8 @@ function riskPrompt(): string {
   return framed(
     [
       `⚠ Mistral Vibe: use ${RISK_LABEL}`,
-      "Personal seat, not an API plan: another harness can look like unexpected traffic.",
-      "The account can be limited, suspended, or closed.",
+      "Billing: third-party harness use counts toward the API allowance; PAYG can charge prepaid credits.",
+      "Risk: the account can be limited, locked, suspended, or banned.",
       `Terms: ${TERMS_URL}`,
     ],
     'Type "yes" to accept the risk and continue',
@@ -358,18 +358,59 @@ async function chooseMethod(callbacks: PlanLoginCallbacks): Promise<LoginMethod>
   throw new Error("Sign-in method is not 1 (browser), 2 (API key) or 3 (device code)");
 }
 
+/** Reject a pending consent prompt when its caller abort signal fires. */
+function raceConsent<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  const { promise: settled, resolve, reject } = Promise.withResolvers<T>();
+  let done = false;
+  const onAbort = () => {
+    if (done) return;
+    done = true;
+    signal.removeEventListener("abort", onAbort);
+    reject(signal.reason);
+  };
+  // Subscribe before checking an already-aborted signal: an onPrompt that
+  // aborts synchronously may also return a rejected promise, and that rejection
+  // still needs a handler.
+  promise.then(
+    (value) => {
+      if (done) return;
+      done = true;
+      signal.removeEventListener("abort", onAbort);
+      resolve(value);
+    },
+    (error) => {
+      if (done) return;
+      done = true;
+      signal.removeEventListener("abort", onAbort);
+      reject(error);
+    },
+  );
+  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) onAbort();
+  return settled;
+}
+
 /** The typed gate: every sign-in method passes it before any browser or network action. */
-async function askGate(callbacks: PlanLoginCallbacks, message: string): Promise<string> {
+async function askGate(
+  callbacks: PlanLoginCallbacks,
+  message: string,
+  signal?: AbortSignal,
+): Promise<string> {
   if (typeof callbacks.onPrompt !== "function") {
     throw new Error(
       "Mistral Vibe sign-in needs an interactive host to confirm the account risk",
     );
   }
-  const answer = await callbacks.onPrompt({
-    message,
-    placeholder: RISK_ACCEPT,
-    riskAcknowledgement: true,
-  });
+  signal?.throwIfAborted();
+  const answer = await raceConsent(
+    callbacks.onPrompt({
+      message,
+      placeholder: RISK_ACCEPT,
+      riskAcknowledgement: true,
+    }),
+    signal,
+  );
   return typeof answer === "string" ? answer.trim().toLowerCase() : "";
 }
 
@@ -465,7 +506,7 @@ async function loginWithBrowser(
 
 /** No link is opened and no request is sent until the account holder types yes. */
 async function acceptRisk(callbacks: PlanLoginCallbacks): Promise<void> {
-  const answer = await askGate(callbacks, riskPrompt());
+  const answer = await askGate(callbacks, riskPrompt(), callbacks.signal);
   if (answer !== RISK_ACCEPT) {
     throw new Error(RISK_CANCEL);
   }

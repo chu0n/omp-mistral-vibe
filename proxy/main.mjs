@@ -10,6 +10,7 @@
  */
 
 import process from 'node:process';
+import { createInterface } from 'node:readline/promises';
 import { CATALOG, MODEL_IDS } from './catalog.mjs';
 import { AuthError, CredentialManager } from './auth.mjs';
 import { createRoster } from './roster.mjs';
@@ -124,7 +125,7 @@ async function runServe(config) {
       const quota = await credentials.quota();
       console.log(`seat ${formatQuota(quota)}`);
       if (quota.vibe_budget.payg_enabled === true) {
-        console.warn('warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed.');
+        console.warn(PAYG_BILLING_NOTE);
       }
     } catch (error) {
       const refusal = staticKeyRefusal(error);
@@ -177,8 +178,43 @@ async function runServe(config) {
   registerShutdown(server);
 }
 
+const LOGIN_RISK_WARNING = [
+  'warning: signing in to Mistral Vibe can bill this account and put it at risk.',
+  'Turns may bill the API allowance or PAYG (pay-as-you-go) credits on whichever allowance Mistral bills; this login does not guarantee a Vibe seat or free usage.',
+  'Mistral may limit, lock, suspend, or ban the account, which stops this login and the proxy.',
+  'Continue only if you accept API/PAYG billing and account lock/ban risk.',
+].join(' ');
+
+const PAYG_BILLING_NOTE =
+  'warning: pay-as-you-go is enabled; turns may bill API/PAYG credits on whichever allowance Mistral bills. This login does not guarantee continued Vibe-seat billing.';
+
+/** A typed yes on the CLI; EOF, blank input, and SIGINT all decline. */
+function confirmLoginRisk() {
+  return new Promise((resolve) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY === true });
+    let settled = false;
+    const finish = (accepted) => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      resolve(accepted);
+    };
+    rl.on('SIGINT', () => finish(false));
+    rl.on('close', () => finish(false));
+    rl.question('Type "yes" to continue: ')
+      .then((answer) => finish(answer.trim().toLowerCase() === 'yes'))
+      .catch(() => finish(false));
+  });
+}
+
 async function runLogin(config) {
   assertOutsideRepository(config.dataDir);
+  console.warn(LOGIN_RISK_WARNING);
+  if (!(await confirmLoginRisk())) {
+    console.error('login cancelled: no billing and account-risk consent; nothing was changed.');
+    process.exitCode = 1;
+    return;
+  }
   const logger = makeLogger(config);
   if (config.apiKey) {
     console.log('note: a static API key is configured and takes precedence; the stored login below is kept for later use.');
@@ -206,7 +242,7 @@ async function runLogin(config) {
     const line = formatQuota(result.quota);
     if (line) console.log(`Seat ${line}`);
     if (result.quota.vibe_budget.payg_enabled === true) {
-      console.warn('warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed.');
+      console.warn(PAYG_BILLING_NOTE);
     }
     return;
   }
@@ -216,7 +252,7 @@ async function runLogin(config) {
   const line = formatQuota(result.quota);
   if (line) console.log(`Seat ${line}`);
   if (result.quota.vibe_budget.payg_enabled === true) {
-    console.warn('warning: pay-as-you-go is enabled, so usage above the Vibe allowance is billed.');
+    console.warn(PAYG_BILLING_NOTE);
   }
 }
 

@@ -64,6 +64,17 @@ fallback.
 | Static Vibe key | the key | none | long-lived, no refresh |
 | OIDC device grant (experimental) | the account's id token | both `x-external-*` headers | about 15 minutes, refreshed |
 
+### Billing and account-risk consent
+
+Every explicit `login` (browser or `--device-code`) first prints a warning that
+turns may bill API or PAYG credits on whichever allowance Mistral bills, that the
+login does not guarantee a Vibe seat, and that Mistral may limit, lock, suspend,
+or ban the account. It then requires the typed answer `yes`, before any network
+or credential-store action. `no`, blank input, end-of-input, and Ctrl+C exit
+non-zero and change nothing. There is no remembered consent, environment variable,
+or CLI flag that skips the prompt. `serve`, automatic token refresh, and use of an
+existing credential never prompt. A piped `yes` works for headless runs.
+
 ### Browser sign-in (recommended)
 
 ```sh

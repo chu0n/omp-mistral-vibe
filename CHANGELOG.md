@@ -8,6 +8,8 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-09
+
 ### Changed
 
 - Chat sampling controls the proxy cannot honor now return `unsupported_parameter`
@@ -18,8 +20,9 @@ counts and acceptance matrices are not repeated here.
 - CI checks the packed plugin in OMP and exercises the proxy with the official
   OpenAI and Anthropic SDKs. Release recovery verifies the artifact and provenance
   before skipping an already published version.
-- Sign-in warnings distinguish readable account budgets from guaranteed billing
-  attribution and explain that PAYG may consume prepaid credits.
+- Every explicit native and proxy sign-in requires acceptance of API/PAYG billing
+  and account restriction or ban risks. Accepted sign-ins keep the native flow;
+  budget visibility does not guarantee billing attribution.
 
 ### Fixed
 

@@ -18,7 +18,7 @@
  */
 
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -146,6 +146,30 @@ function startStub() {
     }
     state.requests.push({ method: req.method, url: req.url, headers: req.headers, body });
 
+    if (String(req.url).includes("/billing/budget")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        vibe_budget: {
+          usage_percentage: 1,
+          initial_budget: 10,
+          currency: "USD",
+          reset_at: "2027-01-01T00:00:00Z",
+        },
+        api_budget: { usage_percentage: 0, initial_budget: 10 },
+      }));
+      return;
+    }
+    if (String(req.url).includes("/billing/subscription")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ plan_name: "smoke" }));
+      return;
+    }
+    if (String(req.url).endsWith("/models")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ object: "list", data: [] }));
+      return;
+    }
+
     if (String(req.url).includes("/model-catalog")) {
       if (state.mode === "failed") {
         res.writeHead(500, { "content-type": "application/json" });
@@ -224,6 +248,70 @@ async function prepareProfile(tag, packedDir, credentialFile) {
   const auth = JSON.parse((await ompRun(profile, ["auth", "export"], env)).stdout);
   assert.deepEqual(auth.credentials.map((entry) => entry.provider), ["mistral-vibe"], "profile must contain only the smoke credential");
   return { profile, env };
+}
+
+async function preparePluginProfile(tag, packedDir) {
+  const profile = `plugin-smoke-${tag}-${randomBytes(3).toString("hex")}`;
+  profiles.push(profile);
+  const catalogPrefix = join(tempRoot, `catalog-${tag}`);
+  mkdirSync(catalogPrefix, { recursive: true });
+  const env = isolatedEnv(profile, catalogPrefix);
+
+  await ompRun(profile, ["plugin", "install", packedDir, "--json"], env);
+  const plugins = JSON.parse((await ompRun(profile, ["plugin", "list", "--json"], env)).stdout);
+  assert.deepEqual(plugins.npm.map((entry) => entry.name), [pkg.name], "profile must contain only the packed plugin");
+  assert.deepEqual(plugins.marketplace, [], "profile must not inherit marketplace plugins");
+  assert.deepEqual(await authProviders(profile, env), [], "fresh profile must have no credential");
+  return { profile, env };
+}
+
+async function authProviders(profile, env) {
+  const auth = JSON.parse((await ompRun(profile, ["auth", "export"], env)).stdout);
+  return auth.credentials.map((entry) => entry.provider).sort();
+}
+
+/**
+ * Drive the actual terminal `omp login` readline flow. Piped stdin is the
+ * supported terminal path: it is not a mock of the host, and the same prompts
+ * a human answers are the ones this feed answers. No host patch or TUI state
+ * injection is involved.
+ */
+function runTerminalLogin(profile, env, { steps = [], timeoutMs = 60_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(omp, ["--profile", profile, "--offline", "login", "mistral-vibe"], {
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    let sent = 0;
+    let timer;
+    const pump = () => {
+      while (sent < steps.length && stdout.includes(steps[sent].when)) {
+        child.stdin.write(`${steps[sent].answer}\n`);
+        sent += 1;
+      }
+    };
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+      pump();
+    });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`login timed out after ${timeoutMs} ms after ${sent}/${steps.length} answers\n${stdout}\n${stderr}`));
+    }, timeoutMs);
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("exit", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, stdout, stderr });
+    });
+    if (steps.length === 0) child.stdin.end();
+  });
 }
 
 async function modelsOf(scenario) {
@@ -382,6 +470,61 @@ try {
   const staticSent = lastChatRequest(before);
   assertTurnBody(staticSent);
   console.log("PASS static turn provider headers against local stub");
+
+  // A decline is a real terminal choice: no request and no stored credential.
+  const decline = await preparePluginProfile("login-decline", packedDir);
+  decline.env = { ...decline.env, MISTRAL_VIBE_BASE: baseUrl };
+  stub.setMode("live");
+  let loginStart = stub.requests.length;
+  const declined = await runTerminalLogin(decline.profile, decline.env, {
+    steps: [{ when: 'Type "yes" to accept the risk', answer: "no" }],
+  });
+  assert.equal(declined.code, 1);
+  assert.match(declined.stdout, /Billing:.*API allowance; PAYG can charge prepaid credits/);
+  assert.match(declined.stdout, /Risk:.*limited, locked, suspended, or banned/);
+  assert.match(declined.stdout, /Type "yes" to accept the risk and continue/);
+  assert.match(`${declined.stdout}\n${declined.stderr}`, /risk not accepted/i);
+  assert.equal(stub.requests.length, loginStart, "declining consent must not touch the network");
+  assert.deepEqual(await authProviders(decline.profile, decline.env), []);
+  console.log("PASS login decline: zero network, no credential");
+
+  // EOF at the consent prompt is cancellation, not an implicit accept.
+  const eof = await preparePluginProfile("login-eof", packedDir);
+  eof.env = { ...eof.env, MISTRAL_VIBE_BASE: baseUrl };
+  stub.setMode("live");
+  loginStart = stub.requests.length;
+  const cancelled = await runTerminalLogin(eof.profile, eof.env);
+  assert.equal(cancelled.code, 1);
+  assert.match(`${cancelled.stdout}\n${cancelled.stderr}`, /Login cancelled|stdin closed/i);
+  assert.equal(stub.requests.length, loginStart, "EOF must not touch the network");
+  assert.deepEqual(await authProviders(eof.profile, eof.env), []);
+  console.log("PASS login EOF: cancellation, zero network, no credential");
+
+  // Explicit yes continues into the existing native API-key flow and stores
+  // the credential the host uses for discovery and turns.
+  const accept = await preparePluginProfile("login-accept", packedDir);
+  accept.env = { ...accept.env, MISTRAL_VIBE_BASE: baseUrl };
+  stub.setMode("live");
+  loginStart = stub.requests.length;
+  const accepted = await runTerminalLogin(accept.profile, accept.env, {
+    steps: [
+      { when: 'Type "yes" to accept the risk', answer: "yes" },
+      { when: "Press Enter for 1", answer: "2" },
+      { when: "Paste API key", answer: "smoke-login-key" },
+    ],
+  });
+  assert.equal(accepted.code, 0, `${accepted.stdout}\n${accepted.stderr}`);
+  assert.match(accepted.stdout, /Logged in to Mistral Vibe/);
+  const loginRequests = stub.requests.slice(loginStart);
+  const keyCheck = loginRequests.find((request) => String(request.url).endsWith("/models"));
+  assert.equal(keyCheck?.headers.authorization, "Bearer smoke-login-key");
+  const budgetCheck = loginRequests.find((request) => String(request.url).includes("/billing/budget"));
+  assert.equal(budgetCheck?.headers.authorization, "Bearer smoke-login-key");
+  assert.equal(loginRequests.some((request) => String(request.url).includes("/chat/completions")), false);
+  assert.deepEqual(await authProviders(accept.profile, accept.env), ["mistral-vibe"]);
+  const acceptedModels = await modelsOf(accept);
+  assert.ok(acceptedModels.some((model) => model.id === "mistral-large-4-0"));
+  console.log("PASS login accept: consent -> API key -> native credential and models");
 } finally {
   await new Promise((resolve) => {
     if (!stub) return resolve();
