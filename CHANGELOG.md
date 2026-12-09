@@ -8,6 +8,14 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-09
+
+### Changed
+
+- README explains when to choose the separate Mistral Vibe provider over OMP's
+  built-in Mistral, and distinguishes measured billing behavior from vendor
+  policy, PAYG exposure, and account risks. Runtime behavior is unchanged.
+
 ## [0.3.4] - 2026-12-09
 
 ### Changed

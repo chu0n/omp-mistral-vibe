@@ -17,6 +17,40 @@
 
 ---
 
+## Why this plugin?
+
+**Use Mistral Vibe's coding workflow inside OMP, without running the Vibe CLI
+or a separate agent process.** This plugin adds **Mistral Vibe**
+(`mistral-vibe`) alongside OMP's built-in **Mistral** (`mistral`) provider.
+It does not replace or modify the built-in provider.
+
+You do **not** need this plugin merely to call Mistral models from OMP. Use the
+built-in provider if its models, sign-in, and request behavior meet your needs.
+This plugin is for users who specifically want:
+
+- The Vibe account's live coding-model catalogue, with reviewed prices and
+  model-specific reasoning levels.
+- An explicit Vibe CLI-compatible request contract: client metadata, user agent,
+  session affinity, and credential-scoped tenant headers.
+- Vibe budget visibility and dedicated diagnostics inside OMP, with browser,
+  API-key, and experimental device-code sign-in.
+
+The difference is the **provider integration and request contract**, not a
+different inference service or a guaranteed billing discount. Built-in sign-in
+features can change between OMP versions; a browser login or Vibe-issued key
+alone does not prove which allowance pays for a request.
+
+> [!WARNING]
+> **Unofficial integration; use at your own risk.** Mistral's published policy
+> assigns third-party coding tools and harnesses to the **API allowance**.
+> A dated test of this plugin measured Vibe-seat attribution, but neither the
+> plugin nor its login can guarantee that routing now or in the future.
+> API allowance or prepaid PAYG credits may be consumed, and Mistral may limit,
+> lock, suspend, or ban an account. Every explicit login asks you to accept
+> these risks. Choosing this provider instead of OMP's built-in Mistral is an
+> explicit choice of integration—not a vendor-approved promise of seat billing.
+> See [billing evidence and policy](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/evidence.md#r1-billing-attribution).
+
 ## Install
 
 ```sh
@@ -77,15 +111,19 @@ OMP hiding an unauthenticated OAuth provider, not an install failure.
 
 ## Two allowances, one request
 
-A Vibe account holds a Vibe seat (included plan usage) and an API allowance (API
-credit). The same credential can authenticate either; the request shape decides
-which one pays. A non-empty `metadata.call_source` of `vibe_code`, the Vibe user
-agent, a stable affinity, and the tenant headers are load-bearing: dropping the
-client shape moves the turn to the API allowance, which answers `402` once spent.
-Mistral's published policy still assigns third-party harness usage to the API
-allowance, while the 2026-12-04 control measured seat attribution. Both are
-recorded; treat seat billing as measured behavior, not a guarantee. The provider
-prints both meters so a change is visible on the next turn.
+Mistral plans can expose separate **Vibe usage** and **API usage** allowances.
+When the applicable included allowance is exhausted, enabled PAYG can draw from
+prepaid credits; otherwise requests may be refused. The vendor decides the
+billing bucket—not the provider's display name or the presence of a Vibe budget.
+
+In the dated 2026-12-04 control, changing `metadata.call_source` changed observed
+attribution. This plugin preserves that field and the wider Vibe client shape.
+That observation is not a universal routing rule: Mistral's
+[current policy](https://docs.mistral.ai/admin/billing-usage/subscriptions)
+assigns third-party harness usage to the API allowance. Do not assume that
+OMP's built-in provider always bills API usage or that this plugin always bills
+Vibe usage. The displayed account meters help monitor usage, but cannot
+attribute a single turn or guarantee future charges.
 
 The request-shape technique has public prior art (`vibe2api`, `mistral-gateway`,
 `mistral2api`, `miserable-proxy`, `smol-omp-vibe-acp`). This repository's part is
