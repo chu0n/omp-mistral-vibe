@@ -63,6 +63,8 @@ export interface PlanModelConfig {
     maxTokensField?: "max_tokens";
     mistralReasoningContentParts?: boolean;
     reasoningEffortMap?: Record<string, string>;
+    /** Use the row's published output cap instead of the host's 64k default. */
+    clampOutputToModelMax?: boolean;
   };
 }
 
@@ -257,6 +259,9 @@ export function modelConfig(
       ...(reasoning.includes("none") ? { reasoningDisableMode: "none-effort" as const } : {}),
       // Mistral streams thinking as typed content parts, not reasoning_content.
       mistralReasoningContentParts: true,
+      // Preserve reviewed output policy instead of imposing the host's generic
+      // 64k ceiling on an explicit request, including published 128k caps.
+      clampOutputToModelMax: true,
       // The CLI sets this whenever tools ride along; the API ignores it otherwise.
       extraBody: { metadata: extraBody, parallel_tool_calls: true },
     },

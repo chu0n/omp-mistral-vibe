@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createSigner } from '../../tests/fixtures/oidc.mjs';
 
 const MAIN = fileURLToPath(new URL('../main.mjs', import.meta.url));
 const PROMPT = 'Type "yes" to continue:';
@@ -55,13 +56,10 @@ function runLogin(t, args, input) {
   });
 }
 
-function token() {
-  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ sub: 'user@example.test', exp: Math.floor(Date.now() / 1000) + 3_600 })}.signature`;
-}
 
-async function startStub(t) {
+async function startStub(t, budgetStatus = 200) {
   const hits = [];
+  let signer;
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -89,7 +87,15 @@ async function startStub(t) {
       json({ api_key: 'vibe-key-browser' });
       return;
     }
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      json({ object: 'list', data: [] });
+      return;
+    }
     if (req.method === 'GET' && req.url.startsWith('/v1/billing/budget')) {
+      if (budgetStatus !== 200) {
+        json({ detail: 'usage visibility unavailable' }, budgetStatus);
+        return;
+      }
       json({
         vibe_budget: { usage_percentage: 5, initial_budget: 10, currency: 'USD', payg_enabled: true },
         api_budget: { usage_percentage: 0 },
@@ -101,7 +107,20 @@ async function startStub(t) {
       return;
     }
     if (req.method === 'GET' && req.url === '/.well-known/openid-configuration') {
-      json({ device_authorization_endpoint: `${base}/device`, token_endpoint: `${base}/token` });
+      json({
+        issuer: base,
+        authorization_endpoint: `${base}/authorize`,
+        device_authorization_endpoint: `${base}/device`,
+        token_endpoint: `${base}/token`,
+        jwks_uri: `${base}/jwks`,
+        id_token_signing_alg_values_supported: ['RS256'],
+        code_challenge_methods_supported: ['S256'],
+        token_endpoint_auth_methods_supported: ['none'],
+      });
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/jwks') {
+      json(signer.jwks);
       return;
     }
     if (req.method === 'POST' && req.url === '/device') {
@@ -115,7 +134,17 @@ async function startStub(t) {
       return;
     }
     if (req.method === 'POST' && req.url === '/token') {
-      json({ id_token: token(), refresh_token: 'refresh-1', expires_in: 3_600 });
+      json({
+        id_token: signer.sign({
+          iss: base,
+          aud: 'client-id',
+          sub: 'user@example.test',
+          iat: Math.floor(Date.now() / 1000),
+          exp: Math.floor(Date.now() / 1000) + 900,
+        }),
+        refresh_token: 'refresh-1',
+        expires_in: 3_600,
+      });
       return;
     }
     json({ detail: 'unknown stub route' }, 404);
@@ -129,6 +158,7 @@ async function startStub(t) {
     server.close(() => resolve());
   }));
   const base = `http://127.0.0.1:${server.address().port}`;
+  signer = createSigner(base, 'client-id');
   return { base, hits };
 }
 
@@ -197,6 +227,21 @@ test('a typed yes continues browser sign-in, and PAYG names the billed allowance
   assert.equal(stored.apiKey, 'vibe-key-browser');
   assert.ok(stub.hits.some((hit) => hit.url === '/api/vibe/sign-in'));
 });
+
+for (const method of ['browser', 'device']) {
+  test(`${method} login warns when authenticated access has a hidden budget`, async (t) => {
+    const stub = await startStub(t, 403);
+    const dataDir = workspace(t);
+    const args = method === 'device' ? deviceArgs(stub, dataDir) : browserArgs(stub, dataDir);
+    const result = await runLogin(t, args, 'yes\n');
+    assert.equal(result.code, 0, result.stderr + result.stdout);
+    assert.match(result.stderr, /budget meter unavailable/);
+    assert.match(result.stderr, /does not confirm a Vibe seat or billing allowance/);
+    const stored = JSON.parse(readFileSync(join(dataDir, 'credentials.json'), 'utf8'));
+    assert.equal(stored.kind, method === 'device' ? 'oidc' : 'api_key');
+    assert.ok(stub.hits.some((hit) => hit.url.startsWith('/v1/models')));
+  });
+}
 
 test('a typed yes continues the device path', async (t) => {
   const stub = await startStub(t);

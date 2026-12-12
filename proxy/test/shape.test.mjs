@@ -147,7 +147,7 @@ test('the effort clamp follows each model ladder and rounds down', () => {
   assert.equal(clampEffort(large, 'minimal'), 'low');
   assert.equal(clampEffort(large, 'medium'), 'medium');
   assert.equal(clampEffort(large, 'xhigh'), 'high');
-  assert.equal(clampEffort(large, 'off'), undefined);
+  assert.equal(clampEffort(large, 'off'), 'low');
 
   assert.equal(clampEffort(medium, 'minimal'), 'high');
   assert.equal(clampEffort(medium, 'low'), 'high');
@@ -156,7 +156,7 @@ test('the effort clamp follows each model ladder and rounds down', () => {
   assert.equal(clampEffort(glm, 'minimal'), 'low');
   assert.equal(clampEffort(glm, 'medium'), 'low');
   assert.equal(clampEffort(glm, 'xhigh'), 'high');
-  assert.equal(clampEffort(glm, 'off'), undefined);
+  assert.equal(clampEffort(glm, 'off'), 'low');
 
   assert.equal(clampEffort(deepseek, 'xhigh'), 'xhigh');
   assert.equal(clampEffort(deepseek, 'off'), 'none');
@@ -215,7 +215,6 @@ test('parameters that cannot be honoured are rejected instead of silently droppe
 
 test('Chat sampling controls the proxy cannot honour are rejected, null stays accepted', () => {
   const controls = {
-    top_p: 0.5,
     top_k: 5,
     stop: ['END'],
     presence_penalty: 0.1,
@@ -232,6 +231,31 @@ test('Chat sampling controls the proxy cannot honour are rejected, null stays ac
   }
   for (const key of Object.keys(controls)) {
     assert.doesNotThrow(() => shape({ [key]: null }), `${key}: null is unset`);
+  }
+});
+
+test('top_p is validated, preserved, and forced to 1 for greedy sampling', () => {
+  assert.equal(shape({ top_p: 0.9 }).body.top_p, 0.9);
+  assert.equal(shape({ top_p: 0 }).body.top_p, 0);
+  assert.equal(shape({ top_p: 1 }).body.top_p, 1);
+  assert.equal(Object.hasOwn(shape({}).body, 'top_p'), false);
+  assert.equal(Object.hasOwn(shape({ top_p: null }).body, 'top_p'), false);
+
+  for (const top_p of [undefined, null, 0, 0.9, 1]) {
+    assert.equal(shape({ temperature: 0, top_p }).body.top_p, 1, `temperature 0 with top_p=${String(top_p)}`);
+  }
+
+  for (const top_p of [-0.1, 1.1, Number.NaN, Number.POSITIVE_INFINITY, '0.5', true]) {
+    assert.throws(
+      () => shape({ top_p }),
+      (error) => error instanceof ShapeError && error.param === 'top_p',
+      `top_p=${String(top_p)} must be rejected`,
+    );
+    assert.throws(
+      () => shape({ temperature: 0, top_p }),
+      (error) => error instanceof ShapeError && error.param === 'top_p',
+      `invalid top_p must be rejected even at temperature 0`,
+    );
   }
 });
 

@@ -1,6 +1,8 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { createAssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/register-builtins";
 import type { ResolvedApiKey, UsageReport } from "@oh-my-pi/pi-ai";
+import { MAX_TOKENS_FLAG, createPlanStream } from "./lib/native.js";
 import { usageCredentialKey } from "./lib/usage.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -116,7 +118,20 @@ export async function migrateLegacyKey(ctx: CommandContext): Promise<void> {
 
 /** One model provider and one login entry, no child process. */
 export default function (pi: ExtensionAPI): void {
-  pi.registerProvider(PLAN_PROVIDER_ID, createPlanProvider(streamOpenAICompletions));
+  pi.registerFlag(MAX_TOKENS_FLAG, {
+    description: "Explicit output token cap for Mistral Vibe requests",
+    type: "string",
+  });
+  pi.registerProvider(
+    PLAN_PROVIDER_ID,
+    createPlanProvider(
+      createPlanStream(
+        streamOpenAICompletions,
+        createAssistantMessageEventStream,
+        () => pi.getFlag(MAX_TOKENS_FLAG),
+      ),
+    ),
+  );
 
   let displayCredentialId: number | undefined;
   let displayRevision = 0;

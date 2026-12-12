@@ -9,7 +9,9 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
+import { accessSync, constants as fsConstants } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { OidcError, assertOidcDestination, discover, isOAuthErrorCode, prefetchJwks, validateIdToken } from '../extensions/lib/oidc.mjs';
 import { assertOutsideRepository, credentialPath, lockPath, readJson, removeFile, tenantPath, withLock, writeJsonAtomic } from './store.mjs';
 
 const REFRESH_SKEW_MS = 120_000;
@@ -113,38 +115,33 @@ export function settingsFor(config) {
   };
 }
 
-function decodeClaims(token) {
-  if (typeof token !== 'string') return undefined;
-  const part = token.split('.')[1];
-  if (!part) return undefined;
+/** The shared validator's fixed codes map to the proxy's own closed surface. */
+function authFromOidc(error, fallback) {
+  if (!(error instanceof OidcError)) return error;
+  if (error.code === 'CALLBACK_ABORTED') return new AuthError('device_login_cancelled', 'Sign-in was cancelled.');
+  return new AuthError(fallback.code, fallback.message, fallback.options);
+}
+
+/** Refuse an OIDC bearer for a configured upstream outside its audience origin. */
+function assertUpstream(upstream, audience) {
   try {
-    return JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+    assertOidcDestination(upstream, audience);
   } catch {
-    return undefined;
+    throw new AuthError('credential_destination', 'The configured upstream is not this OIDC audience origin; the bearer was not sent.', { status: 401 });
   }
-}
-
-export function expiryOf(token) {
-  const claims = decodeClaims(token);
-  return typeof claims?.exp === 'number' ? claims.exp : undefined;
-}
-
-export function subjectOf(token) {
-  const claims = decodeClaims(token);
-  return typeof claims?.sub === 'string' ? claims.sub : undefined;
 }
 
 export async function oidcEndpoints(issuer, fetchImpl = fetch, signal) {
-  const response = await fetchImpl(`${issuer}/.well-known/openid-configuration`, {
-    headers: { accept: 'application/json' },
-    signal: bounded(signal),
-  });
-  if (!response.ok) throw new AuthError('oidc_discovery_failed', `OIDC discovery answered HTTP ${response.status}.`, { status: 502, retryable: true });
-  const payload = await readBoundedJson(response);
-  if (typeof payload?.device_authorization_endpoint !== 'string' || typeof payload?.token_endpoint !== 'string') {
-    throw new AuthError('oidc_discovery_incomplete', 'OIDC discovery does not advertise a device grant.', { status: 502 });
+  try {
+    const meta = await discover(issuer, { fetch: fetchImpl, signal });
+    if (!meta.deviceEndpoint) {
+      throw new AuthError('oidc_discovery_incomplete', 'OIDC discovery does not advertise a device grant.', { status: 502 });
+    }
+    return { deviceEndpoint: meta.deviceEndpoint, tokenEndpoint: meta.tokenEndpoint, jwksUri: meta.jwksUri };
+  } catch (error) {
+    if (error instanceof AuthError) throw error;
+    throw new AuthError('oidc_discovery_failed', 'OIDC discovery failed.', { status: 502, retryable: true });
   }
-  return { deviceEndpoint: payload.device_authorization_endpoint, tokenEndpoint: payload.token_endpoint };
 }
 
 async function postForm(fetchImpl, url, fields, signal) {
@@ -152,6 +149,7 @@ async function postForm(fetchImpl, url, fields, signal) {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
     body: new URLSearchParams(fields).toString(),
+    redirect: 'error',
     signal: bounded(signal),
   });
   const payload = (await readBoundedJson(response)) ?? {};
@@ -181,21 +179,38 @@ async function postFormRetry(fetchImpl, url, fields, signal) {
   return last;
 }
 
-function readTokenResponse(payload, settings, now) {
+async function readTokenResponse(payload, binding, now, jwksUri, fetchImpl, signal) {
   const idToken = payload?.id_token;
   if (typeof idToken !== 'string') return undefined;
-  const subject = subjectOf(idToken);
-  if (!subject) return undefined;
-  const expiresIn = Number(payload.expires_in);
-  const expiresAt = expiryOf(idToken) ?? Math.floor(now() / 1000) + (Number.isFinite(expiresIn) ? expiresIn : 3_600);
+  let claims;
+  try {
+    ({ claims } = await validateIdToken({
+      idToken,
+      issuer: binding.issuer,
+      clientId: binding.clientId,
+      jwksUri,
+      fetch: fetchImpl,
+      signal,
+      accessToken: typeof payload.access_token === 'string' ? payload.access_token : undefined,
+      nonceRequired: false,
+      now,
+    }));
+  } catch (error) {
+    throw authFromOidc(error, {
+      code: 'device_token_invalid',
+      message: 'The sign-in token could not be verified.',
+      options: { status: 401 },
+    });
+  }
   return {
-    issuer: settings.issuer,
-    clientId: settings.clientId,
-    audience: settings.audience,
-    subject,
+    issuer: binding.issuer,
+    clientId: binding.clientId,
+    audience: binding.audience,
+    subject: claims.sub,
     idToken,
     refreshToken: typeof payload.refresh_token === 'string' ? payload.refresh_token : undefined,
-    expiresAt: expiresAt * 1000,
+    expiresAt: claims.exp * 1000,
+    nonce: typeof binding.nonce === 'string' ? binding.nonce : undefined,
   };
 }
 
@@ -250,10 +265,10 @@ export async function startDeviceLogin({ fetchImpl = fetch, settings, onDeviceCo
       continue;
     }
     if (poll.error) {
-      const detail = typeof poll.error_description === 'string' ? `${poll.error}: ${poll.error_description}` : String(poll.error);
-      throw new AuthError('device_login_failed', detail);
+      const code = isOAuthErrorCode(poll.error) ? poll.error : 'authorization_error';
+      throw new AuthError('device_login_failed', `The authorization server rejected device sign-in (${code}).`);
     }
-    const tokens = readTokenResponse(poll, settings, now);
+    const tokens = await readTokenResponse(poll, settings, now, meta.jwksUri, fetchImpl, signal);
     if (!tokens) throw new AuthError('device_login_incomplete', 'The token response carried no id token.');
     return tokens;
   }
@@ -443,22 +458,48 @@ export async function browserSignIn({
  * detection, so an ambiguous result is reported as unresolved and needs a new
  * login. Discovery and device polling keep their own retries.
  */
-export async function refreshCredential(current, { fetchImpl = fetch, settings, now = Date.now, signal } = {}) {
+export async function refreshCredential(current, { fetchImpl = fetch, now = Date.now, signal, beforePost } = {}) {
   if (!current?.refreshToken) throw new AuthError('credential_expired', 'The stored credential has no refresh token. Run `mistral-vibe-proxy login` again.');
-  const meta = await oidcEndpoints(settings.issuer, fetchImpl, signal);
+  if (
+    typeof current.issuer !== 'string' ||
+    current.issuer === '' ||
+    typeof current.clientId !== 'string' ||
+    current.clientId === '' ||
+    typeof current.audience !== 'string' ||
+    current.audience === '' ||
+    typeof current.subject !== 'string' ||
+    current.subject === ''
+  ) {
+    throw new AuthError('credential_unbound', 'The stored credential predates issuer binding. Run `mistral-vibe-proxy login` again; the refresh token was not used.', { status: 401 });
+  }
+  const binding = { issuer: current.issuer, clientId: current.clientId, audience: current.audience, nonce: current.nonce };
+  let meta;
+  try {
+    meta = await discover(binding.issuer, { fetch: fetchImpl, signal });
+    // Prefetch before the single-use POST: an unreachable JWKS must not spend it.
+    await prefetchJwks({ jwksUri: meta.jwksUri, fetch: fetchImpl, signal });
+  } catch (error) {
+    if (signal?.aborted) throw new AuthError('refresh_cancelled', 'Sign-in was cancelled.');
+    throw new AuthError('refresh_unresolved', 'OIDC discovery or the JWKS could not be read; the refresh token was not used.', { status: 502, retryable: true });
+  }
+  if (signal?.aborted) throw new AuthError('refresh_cancelled', 'Sign-in was cancelled.');
+  beforePost?.();
+
   const body = new URLSearchParams({
     grant_type: 'refresh_token',
-    client_id: settings.clientId,
+    client_id: binding.clientId,
     refresh_token: current.refreshToken,
   }).toString();
 
   let response;
   try {
+    // Once sent, finish the bounded rotation even if the caller cancels.
     response = await fetchImpl(meta.tokenEndpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
       body,
-      signal: bounded(signal),
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
     });
   } catch {
     throw new AuthError('refresh_unresolved', 'The token endpoint did not answer; the refresh grant may have been consumed. Run `mistral-vibe-proxy login` again.', { status: 401 });
@@ -468,15 +509,43 @@ export async function refreshCredential(current, { fetchImpl = fetch, settings, 
   if (response.status >= 500 || response.status === 429) {
     throw new AuthError('refresh_unresolved', `The token endpoint answered HTTP ${response.status}; the refresh grant may have been consumed. Run \`mistral-vibe-proxy login\` again.`, { status: 401 });
   }
+  if (payload?.error === 'invalid_grant') {
+    throw new AuthError('refresh_rejected', 'The refresh token was rejected. Run `mistral-vibe-proxy login` again.', { status: 401 });
+  }
   if (!response.ok) throw new AuthError('refresh_rejected', `The token endpoint rejected the refresh (HTTP ${response.status}).`, { status: 401 });
+  if (typeof payload?.id_token !== 'string' || payload.id_token === '') {
+    throw new AuthError('refresh_incomplete', 'The refresh response carried no id token.', { status: 401 });
+  }
 
-  const tokens = readTokenResponse(payload, settings, now);
-  if (!tokens) throw new AuthError('refresh_incomplete', 'The refresh response carried no id token.', { status: 401 });
+  let claims;
+  try {
+    ({ claims } = await validateIdToken({
+      idToken: payload.id_token,
+      issuer: binding.issuer,
+      clientId: binding.clientId,
+      nonce: binding.nonce,
+      nonceRequired: false,
+      accessToken: typeof payload.access_token === 'string' ? payload.access_token : undefined,
+      jwksUri: meta.jwksUri,
+      fetch: fetchImpl,
+      signal: AbortSignal.timeout(20_000),
+      expectedSubject: current.subject,
+      now,
+    }));
+  } catch {
+    throw new AuthError('refresh_incomplete', 'The refresh response carried an ID token that failed validation.', { status: 401 });
+  }
   return {
     ...current,
-    idToken: tokens.idToken,
-    refreshToken: tokens.refreshToken ?? current.refreshToken,
-    expiresAt: tokens.expiresAt,
+    issuer: binding.issuer,
+    clientId: binding.clientId,
+    audience: binding.audience,
+    subject: claims.sub,
+    idToken: payload.id_token,
+    refreshToken: typeof payload.refresh_token === 'string' && payload.refresh_token !== ''
+      ? payload.refresh_token
+      : current.refreshToken,
+    expiresAt: claims.exp * 1000,
     refreshGeneration: (Number(current.refreshGeneration) || 0) + 1,
     updatedAt: new Date(now()).toISOString(),
   };
@@ -590,29 +659,148 @@ export class CredentialManager {
     }
   }
 
+  #assertBound(record) {
+    if (
+      typeof record.issuer !== 'string' ||
+      typeof record.clientId !== 'string' ||
+      typeof record.audience !== 'string'
+    ) {
+      this.#needsLogin = true;
+      throw new AuthError('credential_unbound', 'The stored credential predates issuer binding. Run `mistral-vibe-proxy login` again.', { status: 401 });
+    }
+  }
+
+  #quarantineReason(record) {
+    if (typeof record.refreshQuarantineReason === 'string') return record.refreshQuarantineReason;
+    return record.refreshPending === true ? 'refresh_pending' : undefined;
+  }
+
+  #isQuarantined(record) {
+    // A pending flag that is present but not exactly false is malformed and
+    // must fail closed rather than let a torn record replay the grant.
+    if (record.refreshPending !== undefined && record.refreshPending !== false) return true;
+    return record.refreshQuarantined === true;
+  }
+
+  #assertStoreWritable() {
+    try {
+      accessSync(this.#config.dataDir, fsConstants.W_OK);
+    } catch {
+      throw new AuthError(
+        'credential_expired',
+        'The proxy credential store is not writable, so a refresh attempt cannot be recorded; the refresh token was not used. Make the data directory writable, then log in again.',
+        { status: 401 },
+      );
+    }
+  }
+
+  #markRefreshPending(record) {
+    try {
+      writeJsonAtomic(this.paths.credentials, {
+        ...record,
+        refreshPending: true,
+        refreshPendingAt: new Date(this.#now()).toISOString(),
+      });
+    } catch {
+      this.#needsLogin = true;
+      throw new AuthError(
+        'credential_expired',
+        'The refresh attempt could not be recorded safely; the refresh token was not used. Make the data directory writable, then run `mistral-vibe-proxy login` again.',
+        { status: 401 },
+      );
+    }
+  }
+
+  #quarantine(record, reason) {
+    try {
+      this.#write({
+        ...record,
+        refreshPending: true,
+        refreshQuarantined: true,
+        refreshQuarantineReason: reason,
+        quarantinedAt: new Date(this.#now()).toISOString(),
+      });
+    } catch {
+      // The durable pending marker was written before the POST; it already
+      // blocks replay if this best-effort reason update fails.
+    }
+  }
+
+  #quarantineError(record) {
+    const reason = this.#quarantineReason(record);
+    const detail = reason === 'refresh_rejected'
+      ? 'the refresh token was rejected'
+      : reason === 'refresh_incomplete'
+        ? 'the refresh response was incomplete'
+        : reason === 'refresh_pending'
+          ? 'the refresh attempt was interrupted'
+          : 'the refresh outcome was ambiguous';
+    return new AuthError(
+      'credential_expired',
+      `The credential could not be refreshed safely (${detail}) and was not retried. Run \`mistral-vibe-proxy login\` again.`,
+      { status: 401 },
+    );
+  }
+
+  async #resolveCurrent() {
+    return withLock(this.paths.lock, async () => {
+      const current = this.#read();
+      if (!current) {
+        this.#needsLogin = true;
+        throw new AuthError('credential_missing', 'No credential found. Run `mistral-vibe-proxy login` (or set --api-key).', { status: 401 });
+      }
+      if (current.kind === 'api_key') {
+        this.#needsLogin = false;
+        return { kind: 'key', bearer: current.apiKey, tenant: undefined };
+      }
+      this.#assertBound(current);
+      assertUpstream(this.#config.upstream, current.audience);
+      if (!Number.isFinite(current.expiresAt)) {
+        // Refreshing a record with no expiry would spend the single-use grant on
+        // every request; make the damaged store a clear re-login instead.
+        this.#needsLogin = true;
+        throw new AuthError('credential_invalid', 'The stored credential has no expiry. Run `mistral-vibe-proxy login` again.', { status: 401 });
+      }
+      if (this.#isQuarantined(current)) {
+        this.#needsLogin = true;
+        throw this.#quarantineError(current);
+      }
+      if (current.expiresAt - this.#now() <= REFRESH_SKEW_MS) return { refresh: true };
+      let tenant = current.tenant;
+      if (!tenant) {
+        tenant = await discoverTenant(current.idToken, {
+          fetchImpl: this.#fetch,
+          baseUrl: this.#config.upstream,
+          workspaceId: this.#config.workspaceId,
+          organizationId: this.#config.organizationId,
+        });
+        this.#write({ ...current, tenant });
+      }
+      this.#needsLogin = false;
+      return { kind: 'oidc', bearer: current.idToken, tenant };
+    });
+  }
+
   /** A bearer and, for OIDC, the tenant headers the API requires. */
   async ensure() {
     if (this.#config.apiKey) return { kind: 'key', bearer: this.#config.apiKey, tenant: undefined };
-
     const record = this.#read();
-    if (!record) {
-      this.#needsLogin = true;
-      throw new AuthError('credential_missing', 'No credential found. Run `mistral-vibe-proxy login` (or set --api-key).', { status: 401 });
+    if (
+      record?.kind === 'oidc' &&
+      typeof record.issuer === 'string' &&
+      typeof record.clientId === 'string' &&
+      typeof record.audience === 'string' &&
+      Number.isFinite(record.expiresAt) &&
+      record.expiresAt - this.#now() > REFRESH_SKEW_MS &&
+      record.tenant &&
+      !this.#isQuarantined(record)
+    ) {
+      assertUpstream(this.#config.upstream, record.audience);
+      this.#needsLogin = false;
+      return { kind: 'oidc', bearer: record.idToken, tenant: record.tenant };
     }
-    if (record.kind === 'api_key') {
-      return { kind: 'key', bearer: record.apiKey, tenant: undefined };
-    }
-    if (!Number.isFinite(record.expiresAt)) {
-      // Refreshing a record with no expiry would spend the single-use grant on
-      // every request; make the damaged store a clear re-login instead.
-      this.#needsLogin = true;
-      throw new AuthError('credential_invalid', 'The stored credential has no expiry. Run `mistral-vibe-proxy login` again.', { status: 401 });
-    }
-    if (record.expiresAt - this.#now() > REFRESH_SKEW_MS) {
-      const tenant = record.tenant ?? (await this.#discoverTenant(record));
-      return { kind: 'oidc', bearer: record.idToken, tenant };
-    }
-
+    const current = await this.#resolveCurrent();
+    if (!current.refresh) return current;
     if (!this.#refreshing) {
       this.#refreshing = this.#refresh().finally(() => {
         this.#refreshing = undefined;
@@ -621,58 +809,70 @@ export class CredentialManager {
     return this.#refreshing;
   }
 
-  async #discoverTenant(record) {
-    return withLock(this.paths.lock, async () => {
-      const current = this.#read();
-      if (current?.tenant) return current.tenant;
-      if (current?.kind === 'api_key') {
-        // A browser login replaced the record while this request waited.
-        throw new AuthError('credential_changed', 'The credential changed while waiting; retry the request.', { status: 503, retryable: true });
-      }
-      if (!current) {
-        this.#needsLogin = true;
-        throw new AuthError('credential_missing', 'No credential found. Run `mistral-vibe-proxy login` (or set --api-key).', { status: 401 });
-      }
-      const tenant = await discoverTenant(current.idToken, {
-        fetchImpl: this.#fetch,
-        baseUrl: this.#config.upstream,
-        workspaceId: this.#config.workspaceId,
-        organizationId: this.#config.organizationId,
-      });
-      this.#write({ ...current, tenant });
-      return tenant;
-    });
-  }
-
   async #refresh() {
-    const settings = settingsFor(this.#config);
-
     return withLock(this.paths.lock, async () => {
       // Another process may have refreshed or logged out while this one waited.
       const current = this.#read();
       if (current?.kind === 'api_key') {
+        this.#needsLogin = false;
         return { kind: 'key', bearer: current.apiKey, tenant: undefined };
       }
       if (!current) {
         this.#needsLogin = true;
         throw new AuthError('credential_missing', 'No credential found. Run `mistral-vibe-proxy login` (or set --api-key).', { status: 401 });
       }
+      this.#assertBound(current);
+      assertUpstream(this.#config.upstream, current.audience);
+      if (!Number.isFinite(current.expiresAt)) {
+        this.#needsLogin = true;
+        throw new AuthError('credential_invalid', 'The stored credential has no expiry. Run `mistral-vibe-proxy login` again.', { status: 401 });
+      }
+      if (this.#isQuarantined(current)) {
+        this.#needsLogin = true;
+        throw this.#quarantineError(current);
+      }
       if (current.expiresAt - this.#now() > REFRESH_SKEW_MS) {
-        return { kind: 'oidc', bearer: current.idToken, tenant: current.tenant };
+        let tenant = current.tenant;
+        if (!tenant) {
+          tenant = await discoverTenant(current.idToken, {
+            fetchImpl: this.#fetch,
+            baseUrl: this.#config.upstream,
+            workspaceId: this.#config.workspaceId,
+            organizationId: this.#config.organizationId,
+          });
+          this.#write({ ...current, tenant });
+        }
+        this.#needsLogin = false;
+        return { kind: 'oidc', bearer: current.idToken, tenant };
       }
       if (!current.refreshToken) {
         this.#needsLogin = true;
         throw new AuthError('credential_expired', 'The credential has expired. Run `mistral-vibe-proxy login` again.', { status: 401 });
       }
+      this.#assertStoreWritable();
 
       let next;
       try {
-        next = await refreshCredential(current, { fetchImpl: this.#fetch, settings, now: this.#now });
+        next = await refreshCredential(current, {
+          fetchImpl: this.#fetch,
+          now: this.#now,
+          beforePost: () => this.#markRefreshPending(current),
+        });
       } catch (error) {
-        // A discovery failure retries; a spent or ambiguous grant needs a login.
+        // A discovery failure retries before the POST; anything else may have
+        // spent the single-use grant, so quarantine it before returning.
         if (error instanceof AuthError && error.retryable) throw error;
         this.#needsLogin = true;
-        if (error instanceof AuthError && error.code === 'refresh_unresolved') throw error;
+        if (
+          error instanceof AuthError &&
+          ['refresh_unresolved', 'refresh_incomplete', 'refresh_rejected'].includes(error.code)
+        ) {
+          this.#quarantine(current, error.code);
+        }
+        if (
+          error instanceof AuthError &&
+          ['refresh_unresolved', 'refresh_incomplete', 'refresh_rejected', 'credential_unbound', 'refresh_cancelled', 'credential_expired'].includes(error.code)
+        ) throw error;
         throw new AuthError('credential_expired', 'The credential could not be refreshed. Run `mistral-vibe-proxy login` again.', { status: 401 });
       }
 
@@ -680,7 +880,13 @@ export class CredentialManager {
       const stored = { ...next, kind: 'oidc', version: 1, ...(tenant ? { tenant } : {}) };
       // The refresh token is single-use: persist the rotation before any
       // tenant lookup that could fail.
-      this.#write(stored);
+      try {
+        this.#write(stored);
+      } catch {
+        this.#needsLogin = true;
+        this.#quarantine(current, 'refresh_unresolved');
+        throw new AuthError('credential_expired', 'The rotated credential could not be stored safely and was not retried. Run `mistral-vibe-proxy login` again.', { status: 401 });
+      }
       const resolved = tenant ?? (await discoverTenant(next.idToken, {
         fetchImpl: this.#fetch,
         baseUrl: this.#config.upstream,
@@ -695,10 +901,11 @@ export class CredentialManager {
     });
   }
 
-  /** Store the console's long-lived Vibe key after confirming its seat meter. */
+  /** Store the console's long-lived Vibe key after the catalogue authenticates it. */
   async loginBrowser({ signal } = {}) {
     const apiKey = await browserSignIn({ fetchImpl: this.#fetch, onAuth: this.#onAuth, signal, consoleOrigin: this.#config.console });
-    const quota = await this.#quotaFor(apiKey, undefined);
+    await this.#catalogueFor(apiKey, undefined);
+    const quota = await this.#meterFor(apiKey, undefined);
     const stored = {
       kind: 'api_key',
       version: 1,
@@ -717,6 +924,7 @@ export class CredentialManager {
   /** The undocumented OIDC fallback; kept for hosts where the browser cannot run. */
   async loginDeviceCode({ signal } = {}) {
     const settings = settingsFor(this.#config);
+    assertUpstream(this.#config.upstream, settings.audience);
     const tokens = await startDeviceLogin({
       fetchImpl: this.#fetch,
       settings,
@@ -733,8 +941,9 @@ export class CredentialManager {
       workspaceId: this.#config.workspaceId,
       organizationId: this.#config.organizationId,
     });
-    // Confirm the seat before storing anything: a keyless budget is not a login.
-    const quota = await this.#quotaFor(tokens.idToken, tenant);
+    // The authenticated catalogue is the server-side proof; the budget is a meter.
+    await this.#catalogueFor(tokens.idToken, tenant);
+    const quota = await this.#meterFor(tokens.idToken, tenant);
     const stored = {
       kind: 'oidc',
       version: 1,
@@ -745,6 +954,7 @@ export class CredentialManager {
       idToken: tokens.idToken,
       refreshToken: tokens.refreshToken,
       expiresAt: tokens.expiresAt,
+      nonce: tokens.nonce,
       refreshGeneration: 0,
       tenant,
       updatedAt: new Date(this.#now()).toISOString(),
@@ -774,9 +984,10 @@ export class CredentialManager {
     }
     if (!record) return { kind: 'none', needsLogin: true };
     if (record.kind === 'api_key') return { kind: 'key', needsLogin: this.#needsLogin };
+    const quarantined = this.#isQuarantined(record);
     return {
       kind: 'oidc',
-      needsLogin: this.#needsLogin,
+      needsLogin: this.#needsLogin || quarantined,
       subject: typeof record.subject === 'string' ? record.subject.slice(0, 8) : undefined,
       expiresInSeconds: Math.max(0, Math.round((record.expiresAt - this.#now()) / 1000)),
       tenantPrefix: tenantPrefix(record.tenant),
@@ -789,6 +1000,41 @@ export class CredentialManager {
     return this.#quotaFor(credential.bearer, credential.tenant);
   }
 
+  /** A 200 catalogue proves the credential; nothing else is accepted. */
+  async #catalogueFor(bearer, tenant) {
+    const headers = { accept: 'application/json', authorization: `Bearer ${bearer}` };
+    if (tenant) {
+      headers['x-external-organization-id'] = tenant.organizationId;
+      headers['x-external-workspace-id'] = tenant.workspaceId;
+    }
+    let response;
+    try {
+      response = await this.#fetch(`${this.#config.upstream}/models`, { headers, signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS) });
+    } catch {
+      throw new AuthError('catalogue_unavailable', 'The model catalogue could not be reached.', { status: 503, retryable: true });
+    }
+    await response.body?.cancel().catch(() => {});
+    if (!response.ok) {
+      throw new AuthError('catalogue_rejected', `The model catalogue rejected the credential (HTTP ${response.status}).`, { status: 401 });
+    }
+  }
+
+  /**
+   * A hidden or unreadable budget leaves the meter unknown; it is not proof the
+   * account has no seat. A 401 is still an auth failure.
+   */
+  async #meterFor(bearer, tenant) {
+    try {
+      return await this.#quotaFor(bearer, tenant);
+    } catch (error) {
+      if (error instanceof AuthError && error.code === 'quota_rejected') throw error;
+      this.#logger?.warn?.('credential.meter_unknown', { code: error instanceof AuthError ? error.code : 'meter_error' });
+      // No numbers: the caller can print an unknown meter without dereferencing
+      // a missing quota, and nothing here claims a seat or an allowance.
+      return { vibe_budget: {} };
+    }
+  }
+
   async #quotaFor(bearer, tenant) {
     const headers = { accept: 'application/json', authorization: `Bearer ${bearer}` };
     if (tenant) {
@@ -797,17 +1043,20 @@ export class CredentialManager {
     }
     let response;
     try {
-      const timeout = this.#config.timeoutMs > 0 ? Math.min(this.#config.timeoutMs, QUOTA_TIMEOUT_MS) : 0;
-      const signal = timeout > 0 ? AbortSignal.timeout(timeout) : undefined;
+      const timeout = this.#config.timeoutMs > 0 ? Math.min(this.#config.timeoutMs, QUOTA_TIMEOUT_MS) : QUOTA_TIMEOUT_MS;
+      const signal = AbortSignal.timeout(timeout);
       response = await this.#fetch(`${this.#config.upstream}/billing/budget`, { headers, signal });
     } catch {
       throw new AuthError('quota_unavailable', 'The budget endpoint could not be reached.', { status: 503, retryable: true });
     }
     if (!response.ok) {
-      const rejected = response.status === 401 || response.status === 403;
-      throw rejected
-        ? new AuthError('quota_rejected', `The budget endpoint rejected the credential (HTTP ${response.status}).`, { status: 401 })
-        : new AuthError('quota_unavailable', `The budget endpoint answered HTTP ${response.status}.`, { status: 503, retryable: response.status >= 500 || response.status === 429 });
+      if (response.status === 401) {
+        throw new AuthError('quota_rejected', 'The budget endpoint rejected the credential (HTTP 401).', { status: 401 });
+      }
+      if (response.status === 403 || response.status === 404) {
+        throw new AuthError('quota_hidden', `The budget endpoint does not expose a meter (HTTP ${response.status}).`, { status: response.status });
+      }
+      throw new AuthError('quota_unavailable', `The budget endpoint answered HTTP ${response.status}.`, { status: 503, retryable: response.status >= 500 || response.status === 429 });
     }
     const payload = await readBoundedJson(response);
     const seat = payload?.vibe_budget;

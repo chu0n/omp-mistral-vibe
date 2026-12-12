@@ -16,6 +16,9 @@ type Row = { id?: number; credential?: Credential };
 mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
   streamOpenAICompletions: () => { throw new Error("No inference allowed in offline tests"); },
 }));
+mock.module("@oh-my-pi/pi-ai", () => ({
+  createAssistantMessageEventStream: () => { throw new Error("No inference allowed in offline tests"); },
+}));
 const { migrateLegacyKey } = await import("../extensions/index.js");
 
 function context(store: {

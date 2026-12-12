@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDeviceLogin } from "../extensions/lib/device-auth.js";
+import { DEFAULT_BINDING } from "../extensions/lib/oidc.mjs";
+import { createSigner } from "./fixtures/oidc.mjs";
 import {
   loginPlan,
   PLAN_PROVIDER_ID,
@@ -18,12 +20,22 @@ import { usageCredentialKey } from "../extensions/lib/usage.js";
 mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
   streamOpenAICompletions: () => { throw new Error("No inference allowed in offline tests"); },
 }));
+mock.module("@oh-my-pi/pi-ai", () => ({
+  createAssistantMessageEventStream: () => { throw new Error("No inference allowed in offline tests"); },
+}));
 
 const envKeys = ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR", "PI_PROFILE", "OMP_PROFILE",
   "MISTRAL_VIBE_TENANT", "MISTRAL_VIBE_QUOTA", "MISTRAL_VIBE_BASE", "MISTRAL_VIBE_HTTP_TIMEOUT_MS",
-  "VIBE_CLI_OIDC_ISSUER"];
+  "VIBE_CLI_OIDC_ISSUER", "VIBE_CLI_OIDC_AUDIENCE"];
+interface TestSigner {
+  issuer: string;
+  clientId: string;
+  jwks: unknown;
+  sign(claims: Record<string, unknown>, header?: Record<string, unknown>): string;
+}
 let root: string;
 let saved: Array<string | undefined>;
+let signer: TestSigner;
 
 beforeEach(() => {
   saved = envKeys.map((key) => process.env[key]);
@@ -33,7 +45,9 @@ beforeEach(() => {
   process.env.USERPROFILE = root;
   process.env.PI_CODING_AGENT_DIR = join(root, "profile");
   process.env.MISTRAL_VIBE_BASE = "https://synthetic-api.test/v1";
-  process.env.VIBE_CLI_OIDC_ISSUER = `https://issuer-${root.split(/[\\/]/).pop()}.test`;
+  process.env.VIBE_CLI_OIDC_AUDIENCE = "https://synthetic-api.test";
+  process.env.VIBE_CLI_OIDC_ISSUER = `https://issuer-${root.split(/[\\/]/).pop()?.toLowerCase()}.test`;
+  signer = createSigner(process.env.VIBE_CLI_OIDC_ISSUER, DEFAULT_BINDING.clientId);
 });
 
 afterEach(() => {
@@ -46,7 +60,16 @@ afterEach(() => {
 
 const json = (body: unknown, status = 200, headers?: HeadersInit) =>
   new Response(JSON.stringify(body), { status, headers });
-const token = (subject: string) => `header.${Buffer.from(JSON.stringify({ sub: subject })).toString("base64url")}.signature`;
+const token = (subject: string) => {
+  const issuedAt = Math.floor(Date.now() / 1_000);
+  return signer.sign({
+    iss: signer.issuer,
+    aud: signer.clientId,
+    sub: subject,
+    iat: issuedAt,
+    exp: issuedAt + 3_600,
+  });
+};
 const tenant = { organizationId: "synthetic-org", workspaceId: "synthetic-workspace" };
 
 function deviceTransport(overrides: {
@@ -60,15 +83,22 @@ function deviceTransport(overrides: {
     const url = String(input);
     if (url.endsWith("/.well-known/openid-configuration")) {
       return json({
-        device_authorization_endpoint: "https://synthetic-issuer.test/device",
-        token_endpoint: "https://synthetic-issuer.test/token",
+        issuer: signer.issuer,
+        authorization_endpoint: `${signer.issuer}/authorize`,
+        device_authorization_endpoint: `${signer.issuer}/device`,
+        token_endpoint: `${signer.issuer}/token`,
+        jwks_uri: `${signer.issuer}/jwks`,
+        id_token_signing_alg_values_supported: ["RS256"],
+        code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: ["none"],
       });
     }
+    if (url.endsWith("/jwks")) return json(signer.jwks);
     if (url.endsWith("/device")) {
       return json({
         device_code: "synthetic-device",
         user_code: "TEST",
-        verification_uri: "https://synthetic-issuer.test/approve",
+        verification_uri: `${signer.issuer}/approve`,
         ...overrides.device,
       });
     }
@@ -76,6 +106,7 @@ function deviceTransport(overrides: {
       polls += 1;
       return overrides.onToken(polls, init);
     }
+    if (url.endsWith("/models")) return json({ data: [] });
     if (url.includes("/users/me/workspaces")) {
       return json({ workspaces: [{ id: tenant.workspaceId, organization_id: tenant.organizationId }] });
     }
@@ -401,25 +432,18 @@ function apiKeyTransport(budget: unknown): typeof fetch {
   }) as typeof fetch;
 }
 
-test("a malformed budget fails the API-key gate with the schema detail", async () => {
-  const error = await loginPlan({
-    onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "synthetic-key"),
-  }, "api_key", apiKeyTransport(null)).catch((caught) => caught);
-  expect(error.message).toBe(
-    "Vibe plan key sign-in could not confirm the Vibe budget (budget response was not an object). The credential was not stored; retry /login mistral-vibe, and run /mistral-vibe doctor if it persists. This gate checks budget visibility, not key type or future routing.",
-  );
-  expect(readQuota("synthetic-key")).toBeUndefined();
-});
-
-test("a valid no-seat budget fails the API-key gate with the absent message", async () => {
-  const error = await loginPlan({
-    onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "synthetic-key"),
-  }, "api_key", apiKeyTransport({})).catch((caught) => caught);
-  expect(error.message).toBe(
-    "This key has no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat. This gate checks budget visibility, not key type or future routing.",
-  );
-  expect(readQuota("synthetic-key")).toBeUndefined();
-});
+for (const budget of [null, {}]) {
+  test(`API-key login stores the key when the budget is ${budget === null ? "unreadable" : "absent"}`, async () => {
+    const warnings: string[] = [];
+    const credentials = await loginPlan({
+      onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "synthetic-key"),
+      onProgress: (message) => warnings.push(message),
+    }, "api_key", apiKeyTransport(budget));
+    expect(credentials).toMatchObject({ mode: "api_key", access: "synthetic-key" });
+    expect(warnings.some((line) => line.includes("seat meter is unknown"))).toBe(true);
+    expect(readQuota("synthetic-key")).toBeUndefined();
+  });
+}
 
 test("budget reads distinguish an unreadable service from an absent entitlement", async () => {
   let budgetCalls = 0;
@@ -439,19 +463,24 @@ test("budget reads distinguish an unreadable service from an absent entitlement"
   expect(absent.outcome).toBe("unentitled");
 });
 
-test("a device sign-in with an unreadable budget names the cause and stores nothing", async () => {
+test("a device sign-in with an unreadable budget stores the grant and warns", async () => {
+  const access = token("unconfirmed");
+  const warnings: string[] = [];
   const transport = deviceTransport({
     device: { expires_in: 60, interval: 0 },
-    onToken: () => json({ id_token: token("unconfirmed"), refresh_token: "synthetic-refresh" }),
+    onToken: () => json({ id_token: access, refresh_token: "synthetic-refresh" }),
     onBudget: () => new Response("down", { status: 503, headers: { "retry-after": "0" } }),
   });
-  await expect(loginPlan({
+  const credentials = await loginPlan({
     onPrompt: async () => "yes",
+    onProgress: (message) => warnings.push(message),
     onDeviceCode: () => {},
     onAuth: () => {},
-  }, "device_code", transport.send)).rejects.toThrow("could not confirm the Vibe budget");
+  }, "device_code", transport.send);
+  expect(credentials).toMatchObject({ access, subject: "unconfirmed" });
   expect(transport.counts().budgetCalls).toBe(3);
-  expect(tenantForAccess(token("unconfirmed"))).toBeUndefined();
+  expect(tenantForAccess(access)).toEqual(tenant);
+  expect(warnings.some((line) => line.includes("seat meter is unknown"))).toBe(true);
 });
 
 test("a 429 budget read honors Retry-After and then succeeds", async () => {
@@ -476,10 +505,17 @@ test("an ambiguous refresh reply names the spent-token risk without replaying", 
     if (url.endsWith("/billing/subscription")) return json({ plan_name: "EDU" });
     if (url.endsWith("/.well-known/openid-configuration")) {
       return json({
-        device_authorization_endpoint: "https://synthetic-issuer.test/device",
-        token_endpoint: "https://synthetic-issuer.test/token",
+        issuer: signer.issuer,
+        authorization_endpoint: `${signer.issuer}/authorize`,
+        device_authorization_endpoint: `${signer.issuer}/device`,
+        token_endpoint: `${signer.issuer}/token`,
+        jwks_uri: `${signer.issuer}/jwks`,
+        id_token_signing_alg_values_supported: ["RS256"],
+        code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: ["none"],
       });
     }
+    if (url.endsWith("/jwks")) return json(signer.jwks);
     if (url.endsWith("/token")) {
       tokenCalls += 1;
       return new Response("{", { status: 200 });
@@ -491,12 +527,23 @@ test("an ambiguous refresh reply names the spent-token risk without replaying", 
     refresh: "synthetic-refresh",
     expires: 1,
     tenant,
+    issuer: signer.issuer,
+    clientId: signer.clientId,
+    audience: "https://synthetic-api.test",
+    subject: "old-subject",
   };
   const error = await refreshPlan(before, undefined, send).catch((caught) => caught);
   expect(error).toBeInstanceOf(Error);
-  expect(error.message).toContain("could not be read");
+  expect(error.message).toContain("missing a usable id_token");
   expect(error.message).toContain("may already have been spent");
   expect(error.message).toContain("/login mistral-vibe");
+  expect(tokenCalls).toBe(1);
+  expect(readdirSync(join(root, "profile")).filter((name) => name.startsWith("mistral-vibe-refresh-quarantine."))).toHaveLength(1);
+
+  const retried = await refreshPlan(before, undefined, send).catch((caught) => caught);
+  expect(retried).toBeInstanceOf(Error);
+  expect(retried.message).toContain("previous rotation outcome was unconfirmed");
+  expect(retried.message).toContain("/login mistral-vibe");
   expect(tokenCalls).toBe(1);
 });
 
@@ -509,6 +556,8 @@ test("native status gives credential and report one composed display deadline", 
   plugin({
     registerProvider: () => {},
     registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
+    registerFlag: () => {},
+    getFlag: () => undefined,
     on: () => {},
   } as never);
   const ctx = {
@@ -555,6 +604,8 @@ test("a meter read with a passed reset date says the reading is stale", async ()
   plugin({
     registerProvider: () => {},
     registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
+    registerFlag: () => {},
+    getFlag: () => undefined,
     on: () => {},
   } as never);
   const report = {

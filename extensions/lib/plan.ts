@@ -1,23 +1,26 @@
 /**
  * The Vibe seat as a plain OpenAI-compatible provider.
  *
- * The documented sign-in is the browser flow: the console mints an API key tied
- * to the plan's Vibe quota, so there is no OIDC token to refresh. The older OIDC
- * device grant remains a third, unsupported option: `api.mistral.ai` accepts
- * Vibe's id token once the request names the account's organization and
- * workspace (`x-external-*`). Either credential bills the seat only when the
- * request is also shaped like the Vibe client — the `user-agent`, `x-affinity`,
- * and `metadata` that `provider.ts` adds.
+ * The default sign-in is browser OIDC with PKCE: the id token is the API bearer
+ * and the refresh grant is bound to the stored issuer/client/audience/nonce.
+ * The legacy console browser flow mints a long-lived API key, the device grant
+ * remains an explicit headless option, and a pasted API key is the second menu
+ * row. `api.mistral.ai` accepts Vibe's id token once the request names the
+ * account's organization and workspace (`x-external-*`). Every credential bills
+ * the seat only when the request is also shaped like the Vibe client — the
+ * `user-agent`, `x-affinity`, and `metadata` that `provider.ts` adds.
  */
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { startBrowserOidcLogin } from "./browser-oidc.js";
 import { browserSignIn, resolveConsoleOrigin } from "./browser-signin.js";
-import { expiryOf, oidcEndpoints, oidcSettings, startDeviceLogin } from "./device-auth.js";
+import { oidcSettings, startDeviceLogin } from "./device-auth.js";
 import { boundedSignal, readBoundedJson } from "./http.js";
+import { OidcError, assertOidcDestination, planRefresh, refreshWithBinding } from "./oidc.mjs";
 
 export const PLAN_PROVIDER_ID = "mistral-vibe";
 export const PLAN_BASE_URL = "https://api.mistral.ai/v1";
@@ -61,6 +64,14 @@ export interface PlanCredentials {
   mode?: "api_key";
   tenant?: PlanTenant;
   subject?: string;
+  /** The exact issuer the grant was issued by; refresh never uses ambient env. */
+  issuer?: string;
+  /** The public client the grant belongs to. */
+  clientId?: string;
+  /** The API audience requested at login. */
+  audience?: string;
+  /** Login nonce; a refreshed ID token may omit it but must repeat it when present. */
+  nonce?: string;
   [key: string]: unknown;
 }
 
@@ -114,8 +125,10 @@ function riskPrompt(): string {
 /** The sign-in labels: the official wizard wording, plus our experimental fallback. */
 export const LOGIN_TEXT = {
   methodTitle: "Choose your sign in method",
-  browser: "Launch browser",
-  browserDetail: "official console sign-in",
+  browserOidc: "Sign in with browser",
+  browserOidcDetail: "Mistral account approval (OIDC + PKCE)",
+  browser: "Launch browser (legacy console key)",
+  browserDetail: "official console sign-in; mints a long-lived API key",
   targetTitle: "Choose the client to sign in to",
   targetMistral: "Mistral AI (recommended) — Sign in to Mistral AI Studio.",
   targetOther: "Other — a self-hosted or custom console.",
@@ -180,6 +193,114 @@ function cacheFile(env: string | undefined, name: string, access: string, tenant
     .update(JSON.stringify([scope(), access, tenant?.organizationId, tenant?.workspaceId]))
     .digest("hex");
   return `${env?.trim() || join(profileDir(), name)}.${identity}.json`;
+}
+
+/**
+ * A POST that may have spent a rotating grant is recorded before it is sent.
+ * One file per bound account stores only the attempted grant digest; a rotated
+ * or fresh grant differs, so success does not accumulate a file per rotation.
+ */
+function refreshAccountId(credentials: PlanCredentials, tenant: PlanTenant | undefined): string {
+  return createHash("sha256")
+    .update(JSON.stringify([
+      profileDir(),
+      credentials.issuer,
+      credentials.clientId,
+      credentials.audience,
+      credentials.subject,
+      tenant?.organizationId ?? null,
+      tenant?.workspaceId ?? null,
+    ]))
+    .digest("hex");
+}
+
+function refreshGrantId(credentials: PlanCredentials, tenant: PlanTenant | undefined): string {
+  return createHash("sha256")
+    .update(JSON.stringify([refreshAccountId(credentials, tenant), credentials.refresh]))
+    .digest("hex");
+}
+
+function refreshQuarantinePath(credentials: PlanCredentials, tenant: PlanTenant | undefined): string {
+  return join(profileDir(), `mistral-vibe-refresh-quarantine.${refreshAccountId(credentials, tenant)}.json`);
+}
+
+function refreshStateUnreadable(): Error {
+  return new Error(
+    "Vibe plan refresh state is unreadable; no token was sent. Make the profile readable and writable, then run /login mistral-vibe again.",
+  );
+}
+
+function refreshQuarantined(credentials: PlanCredentials, tenant: PlanTenant | undefined): boolean {
+  let raw: string;
+  try {
+    raw = readFileSync(refreshQuarantinePath(credentials, tenant), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw refreshStateUnreadable();
+  }
+  try {
+    const attempt = JSON.parse(raw) as { version?: unknown; grant?: unknown; reason?: unknown };
+    if (
+      attempt?.version !== 1 ||
+      typeof attempt.grant !== "string" ||
+      !/^[0-9a-f]{64}$/.test(attempt.grant) ||
+      typeof attempt.reason !== "string"
+    ) {
+      throw refreshStateUnreadable();
+    }
+    return attempt.grant === refreshGrantId(credentials, tenant);
+  } catch {
+    throw refreshStateUnreadable();
+  }
+}
+
+/** Refuse to spend the grant unless a write-ahead attempt can be persisted. */
+function assertRefreshQuarantineWritable(): void {
+  try {
+    // Check the nearest existing ancestor without creating the profile: a
+    // cancelled refresh must leave no filesystem side effect.
+    let probe = profileDir();
+    while (!existsSync(probe)) {
+      const parent = dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    accessSync(probe, fsConstants.W_OK);
+  } catch {
+    throw new Error(
+      "Vibe plan refresh needs a writable profile to record the attempt before it is sent; the refresh token was not used. Make the profile writable, then run /login mistral-vibe again.",
+    );
+  }
+}
+
+/** The pre-POST write must succeed; otherwise the grant is never sent. */
+function writeRefreshQuarantine(credentials: PlanCredentials, tenant: PlanTenant | undefined, reason: string): void {
+  replaceCacheFile(refreshQuarantinePath(credentials, tenant), JSON.stringify({
+    version: 1,
+    grant: refreshGrantId(credentials, tenant),
+    reason,
+    quarantinedAt: new Date().toISOString(),
+  }));
+}
+
+/** After a POST, keep the existing pending marker even if this update fails. */
+function quarantineRefreshGrant(credentials: PlanCredentials, tenant: PlanTenant | undefined, reason: string): void {
+  try {
+    writeRefreshQuarantine(credentials, tenant, reason);
+  } catch {
+    // The pre-POST marker already blocks replay; a read-only update cannot
+    // improve it, and the original error remains the useful diagnostic.
+  }
+}
+
+function clearRefreshQuarantine(credentials: PlanCredentials, tenant: PlanTenant | undefined): void {
+  try {
+    unlinkSync(refreshQuarantinePath(credentials, tenant));
+  } catch (error) {
+    // A stale marker with another grant digest is inert; the next pre-POST
+    // write overwrites this one account file.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+  }
 }
 
 /** Rotation mints a new bearer and with it a new cache file; keep a handful. */
@@ -286,12 +407,18 @@ export function planHeaders(tenant?: PlanTenant) {
 }
 
 /** Sign in with one explicit method; OMP registers one login row per method. */
-export type LoginMethod = "browser" | "api_key" | "device_code";
+export type LoginMethod = "browser_oidc" | "browser" | "api_key" | "device_code";
+
+export interface PlanLoginOptions {
+  /** Test seam: a loopback redirect other than the registered Vibe one. */
+  oidcRedirect?: string;
+}
 
 export async function loginPlan(
   callbacks: PlanLoginCallbacks = {},
   method?: LoginMethod,
   doFetch?: typeof fetch,
+  options: PlanLoginOptions = {},
 ): Promise<PlanCredentials | string> {
   // Validate an explicit method first: a bad env value fails before the gate.
   const preset = method ?? envMethod();
@@ -302,7 +429,8 @@ export async function loginPlan(
   const send = doFetch ?? callbacks.fetch ?? fetch;
   if (chosen === "api_key") return loginWithApiKey(callbacks, send);
   if (chosen === "device_code") return loginWithDeviceCode(callbacks, send);
-  return loginWithBrowser(callbacks, send);
+  if (chosen === "browser") return loginWithBrowser(callbacks, send);
+  return loginWithBrowserOidc(callbacks, send, options);
 }
 
 /** Vibe's own order: browser, then a pasted key, then the unsupported fallback. */
@@ -310,20 +438,28 @@ function methodMenu(): string {
   return framed(
     [
       LOGIN_TEXT.methodTitle,
-      `1. ${LOGIN_TEXT.browser} (${LOGIN_TEXT.recommended.toLowerCase()}) — ${LOGIN_TEXT.browserDetail}`,
+      `1. ${LOGIN_TEXT.browserOidc} (${LOGIN_TEXT.recommended.toLowerCase()}) — ${LOGIN_TEXT.browserOidcDetail}`,
       `2. ${LOGIN_TEXT.apiKey} — ${LOGIN_TEXT.apiKeyDetail}`,
       `3. ${LOGIN_TEXT.deviceCode} — ${LOGIN_TEXT.deviceCodeDetail}`,
+      `4. ${LOGIN_TEXT.browser} — ${LOGIN_TEXT.browserDetail}`,
     ],
-    "Press Enter for 1, or type 2 or 3.",
+    "Press Enter for 1, or type 2, 3 or 4.",
   );
 }
 
 /** Headless hosts pick the method up front; an explicit answer still wins. */
 function envMethod(): LoginMethod | undefined {
   const value = process.env.MISTRAL_VIBE_METHOD?.trim().toLowerCase();
-  if (!value) return undefined;
-  if (value === "browser" || value === "api_key" || value === "device_code") return value;
-  throw new Error("MISTRAL_VIBE_METHOD must be browser, api_key, or device_code");
+  if (value) {
+    if (value === "browser_oidc" || value === "api_key" || value === "device_code") return value;
+    // `browser` keeps the legacy console-key behavior it had before OIDC.
+    if (value === "browser") return "browser";
+    throw new Error("MISTRAL_VIBE_METHOD must be browser_oidc, api_key, device_code, or browser");
+  }
+  if (process.env.VIBE_CLI_OIDC_FLOW?.trim().toLowerCase() === "device") return "device_code";
+  const enabled = process.env.VIBE_CLI_OIDC_ENABLED?.trim().toLowerCase();
+  if (enabled && ["0", "false", "no", "off"].includes(enabled)) return "browser";
+  return undefined;
 }
 
 /**
@@ -343,19 +479,24 @@ function promptRefused(error: unknown, signal?: AbortSignal): boolean {
  */
 async function chooseMethod(callbacks: PlanLoginCallbacks): Promise<LoginMethod> {
   const ask = callbacks.onPrompt;
-  if (!ask) return "browser";
+  if (!ask) return "browser_oidc";
   let answer: string;
   try {
     answer = await ask({ message: methodMenu(), placeholder: "1" });
   } catch (error) {
     if (!promptRefused(error, callbacks.signal)) throw error;
-    return "browser";
+    return "browser_oidc";
   }
   const choice = (answer ?? "").trim().toLowerCase();
-  if (choice === "" || choice === "1" || choice === "browser") return "browser";
+  if (choice === "" || choice === "1" || ["browser_oidc", "browser oidc", "oidc"].includes(choice)) {
+    return "browser_oidc";
+  }
   if (["2", "api", "api_key", "api key", "key"].includes(choice)) return "api_key";
   if (["3", "device", "device_code", "device code"].includes(choice)) return "device_code";
-  throw new Error("Sign-in method is not 1 (browser), 2 (API key) or 3 (device code)");
+  if (["4", "browser", "legacy", "console", "console_key", "console key"].includes(choice)) {
+    return "browser";
+  }
+  throw new Error("Sign-in method is not 1 (browser OIDC), 2 (API key), 3 (device code) or 4 (legacy console)");
 }
 
 /** Reject a pending consent prompt when its caller abort signal fires. */
@@ -464,17 +605,75 @@ async function signInTarget(
 }
 
 /**
- * The seat is a gate for every sign-in. An unreadable budget is not evidence
- * that the account is unentitled, but neither outcome stores a credential.
+ * The authenticated model catalogue is the server-side proof for a credential.
+ * A non-200 here is a real rejection; the budget is only a convenience meter.
  */
-function quotaGateError(noun: string, absent: string, read: QuotaRead): Error {
-  if (read.outcome !== "unavailable") return new Error(absent);
-  return new Error(
-    `Vibe plan ${noun} sign-in could not confirm the Vibe budget (${read.detail ?? "no response"}). The credential was not stored; retry /login mistral-vibe, and run /mistral-vibe doctor if it persists. This gate checks budget visibility, not key type or future routing.`,
-  );
+async function requireCatalogueAccess(
+  access: string,
+  tenant: PlanTenant | undefined,
+  doFetch: typeof fetch,
+  signal: AbortSignal | undefined,
+  noun: string,
+): Promise<void> {
+  signal?.throwIfAborted();
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${access}`,
+    accept: "application/json",
+  };
+  if (tenant) Object.assign(headers, planHeaders(tenant));
+  const response = await doFetch(`${planBaseUrl()}/models`, {
+    headers,
+    signal: boundedSignal(signal),
+  });
+  await response.body?.cancel().catch(() => {});
+  if (!response.ok) {
+    throw new Error(
+      `Vibe plan ${noun} sign-in was rejected by the authenticated model catalogue (HTTP ${response.status}). The credential was not stored.`,
+    );
+  }
 }
 
-/** The console flow: browser approval, then exchange for a long-lived Vibe key. */
+const METER_UNKNOWN_WARNING =
+  "warning: the Vibe budget is not visible (HTTP 403, 404, or an unreadable body); the seat meter is unknown. That is not proof this account has no Vibe seat, and it does not claim a key type or seat billing.";
+
+/** A 401 is an auth failure; a hidden budget is only an unknown meter. */
+function noteMeter(callbacks: PlanLoginCallbacks, read: QuotaRead, noun: string): void {
+  if (read.rejected) {
+    throw new Error(
+      `Vibe plan ${noun} sign-in was rejected while reading the budget (HTTP 401). The credential was not stored.`,
+    );
+  }
+  if (read.quota?.payg) {
+    callbacks.onProgress?.("warning: pay-as-you-go is enabled; prepaid credits can be charged on whichever allowance the vendor bills, and the Vibe seat meter is not a spending cap");
+    return;
+  }
+  if (!read.quota) callbacks.onProgress?.(METER_UNKNOWN_WARNING);
+}
+
+/** Browser OIDC: validated grant, authenticated tenant and catalogue. */
+async function loginWithBrowserOidc(
+  callbacks: PlanLoginCallbacks,
+  doFetch: typeof fetch,
+  options: PlanLoginOptions,
+): Promise<PlanCredentials> {
+  const settings = oidcSettings();
+  assertOidcDestination(planBaseUrl(), settings.audience);
+  const credentials = await startBrowserOidcLogin(callbacks, settings, doFetch, {
+    redirectUri: options.oidcRedirect,
+  });
+  const tenant = await discoverTenant(credentials.access, doFetch, callbacks.signal);
+  await requireCatalogueAccess(credentials.access, tenant, doFetch, callbacks.signal, "browser");
+  const read = await requestQuota(credentials.access, tenant, doFetch, callbacks.signal);
+  noteMeter(callbacks, read, "browser");
+  callbacks.signal?.throwIfAborted();
+  writeTenant(tenant, credentials.access);
+  rememberCredentialTenant(credentials.access, tenant);
+  const stored = { ...credentials, tenant };
+  clearRefreshQuarantine(stored, stored.tenant);
+  return stored;
+}
+
+/** The legacy console flow: browser approval, then a long-lived Vibe key. */
 async function loginWithBrowser(
   callbacks: PlanLoginCallbacks,
   doFetch: typeof fetch,
@@ -489,16 +688,9 @@ async function loginWithBrowser(
     onProgress: callbacks.onProgress,
     consoleOrigin: await signInTarget(callbacks, configured),
   });
+  await requireCatalogueAccess(key, undefined, doFetch, callbacks.signal, "browser");
   const read = await requestQuota(key, undefined, doFetch, callbacks.signal);
-  if (!read.quota) {
-    throw quotaGateError("browser",
-      "This browser sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat. This gate checks budget visibility, not key type or future routing.",
-      read);
-  }
-  const quota = read.quota;
-  if (quota.payg) {
-    callbacks.onProgress?.("warning: pay-as-you-go is enabled; prepaid credits can be charged on whichever allowance the vendor bills, and the Vibe seat meter is not a spending cap");
-  }
+  noteMeter(callbacks, read, "browser");
   callbacks.signal?.throwIfAborted();
   rememberCredentialTenant(key, undefined);
   return apiKeyCredentials(key);
@@ -532,27 +724,10 @@ async function loginWithApiKey(
   }
   callbacks.signal?.throwIfAborted();
   const key = answer.trim();
-  const response = await doFetch(`${planBaseUrl()}/models`, {
-    headers: { authorization: `Bearer ${key}`, accept: "application/json" },
-    signal: boundedSignal(callbacks.signal),
-  });
-  if (!response.ok) {
-    throw new Error(`Vibe API key rejected (HTTP ${response.status})`);
-  }
-  await response.body?.cancel();
-  // Another product-area key can authenticate too. Require the Vibe budget
-  // block before storing it: that confirms visibility, not key type or future
-  // routing. Keep any existing tenant if the key is rejected.
+  // The catalogue authenticates the key; the budget block only reports a meter.
+  await requireCatalogueAccess(key, undefined, doFetch, callbacks.signal, "key");
   const read = await requestQuota(key, undefined, doFetch, callbacks.signal);
-  if (!read.quota) {
-    throw quotaGateError("key",
-      "This key has no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat. This gate checks budget visibility, not key type or future routing.",
-      read);
-  }
-  const quota = read.quota;
-  if (quota.payg) {
-    callbacks.onProgress?.("warning: pay-as-you-go is enabled; prepaid credits can be charged on whichever allowance the vendor bills, and the Vibe seat meter is not a spending cap");
-  }
+  noteMeter(callbacks, read, "key");
   // A key works without tenant headers; drop any tenant from a prior account.
   callbacks.signal?.throwIfAborted();
   rememberCredentialTenant(key, undefined);
@@ -563,6 +738,8 @@ async function loginWithDeviceCode(
   callbacks: PlanLoginCallbacks,
   doFetch: typeof fetch,
 ): Promise<PlanCredentials> {
+  const settings = oidcSettings();
+  assertOidcDestination(planBaseUrl(), settings.audience);
   const result = await startDeviceLogin({
     fetch: doFetch,
     signal: callbacks.signal,
@@ -598,42 +775,24 @@ async function loginWithDeviceCode(
   const tokens = result.tokens;
   if (!tokens.refreshToken) throw new Error("Vibe plan sign-in returned no refresh token");
   const tenant = await discoverTenant(tokens.idToken, doFetch, callbacks.signal);
+  await requireCatalogueAccess(tokens.idToken, tenant, doFetch, callbacks.signal, "device");
   const read = await requestQuota(tokens.idToken, tenant, doFetch, callbacks.signal);
-  if (!read.quota) {
-    throw quotaGateError("device",
-      "This device sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat. This gate checks budget visibility, not key type or future routing.",
-      read);
-  }
-  const quota = read.quota;
-  if (quota.payg) {
-    callbacks.onProgress?.("warning: pay-as-you-go is enabled; prepaid credits can be charged on whichever allowance the vendor bills, and the Vibe seat meter is not a spending cap");
-  }
+  noteMeter(callbacks, read, "device");
   callbacks.signal?.throwIfAborted();
   writeTenant(tenant, tokens.idToken);
   rememberCredentialTenant(tokens.idToken, tenant);
-  return {
+  const stored = {
     access: tokens.idToken,
     refresh: tokens.refreshToken,
-    expires: millis(expiryOf(tokens.idToken) ?? tokens.expiresAt),
+    expires: millis(tokens.expiresAt),
     tenant,
     subject: tokens.subject,
+    issuer: tokens.issuer,
+    clientId: tokens.clientId,
+    audience: tokens.audience,
   };
-}
-
-/** A rotating refresh token must never be replayed after an ambiguous response. */
-async function tokenRequest(
-  send: typeof fetch,
-  url: string,
-  body: string,
-  signal?: AbortSignal,
-): Promise<Response> {
-  signal?.throwIfAborted();
-  return send(url, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body,
-    signal: boundedSignal(signal),
-  });
+  clearRefreshQuarantine(stored, stored.tenant);
+  return stored;
 }
 
 /** A definitive OAuth rejection, safe for the host to classify without response text. */
@@ -645,7 +804,32 @@ export class OAuthInvalidGrantError extends Error {
   }
 }
 
-/** Trade the refresh token for a fresh id token; the API key is that token. */
+/** Refuse an existing OIDC credential when the API base left its audience origin. */
+export function assertPlanCredentialDestination(credentials: PlanCredentials): void {
+  if (credentials.mode === "api_key") return;
+  if (
+    typeof credentials.issuer !== "string" ||
+    typeof credentials.clientId !== "string" ||
+    typeof credentials.audience !== "string"
+  ) {
+    throw refreshNeedsLogin();
+  }
+  assertOidcDestination(planBaseUrl(), credentials.audience);
+}
+
+function refreshNeedsLogin(): Error {
+  return new Error(
+    "Vibe plan refresh needs a fresh /login mistral-vibe: this stored credential has no issuer/client binding or subject. The refresh token was not used.",
+  );
+}
+
+function refreshAmbiguous(detail: string): Error {
+  return new Error(
+    `Vibe plan refresh was not completed (${detail}); the rotating refresh token may already have been spent, so it was not replayed. Check connectivity, then run /login mistral-vibe again.`,
+  );
+}
+
+/** Trade the stored grant for a fresh, validated id token; the API key is that token. */
 export async function refreshPlan(
   credentials: PlanCredentials,
   signal?: AbortSignal,
@@ -660,12 +844,25 @@ export async function refreshPlan(
   // OMP passes its refresh context ("auth-recovery") in the third-argument
   // slot; anything there that is not a function falls back to global fetch.
   const send: typeof fetch = typeof doFetch === "function" ? doFetch : fetch;
+  const plan = planRefresh(credentials);
+  if (
+    plan.mode !== "refresh" ||
+    typeof credentials.subject !== "string" ||
+    credentials.subject === "" ||
+    typeof credentials.refresh !== "string" ||
+    credentials.refresh === ""
+  ) {
+    throw refreshNeedsLogin();
+  }
+  assertOidcDestination(planBaseUrl(), credentials.audience);
   // Resolve the tenant before the token POST. A refresh token is single-use,
   // and OMP persists the rotated pair only after this function returns; a
   // discovery failure afterwards would lose the only usable refresh token.
   // Standard org/project ids survive host refresh even without a custom tenant,
   // and win over the extension's shadow field: the host can update the selected
-  // workspace while the shadow still names the previous one.
+  // workspace while the shadow still names the previous one. This normalized
+  // workspace is also part of the crash-marker scope, so one subject's rows
+  // cannot overwrite each other's pending grant.
   const hostTenant = typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
     ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
     : undefined;
@@ -674,66 +871,82 @@ export async function refreshPlan(
     credentials.tenant ??
     readTenant(credentials.access) ??
       (await tenantBeforeRefresh(credentials.access, send, signal));
+  if (refreshQuarantined(credentials, tenant)) {
+    throw refreshAmbiguous("the previous rotation outcome was unconfirmed");
+  }
+  assertRefreshQuarantineWritable();
   // Read convenience metadata before spending the single-use refresh token.
   await refreshQuota(credentials.access, tenant, send, signal);
-  const settings = oidcSettings();
-  const meta = await oidcEndpoints(settings.issuer, send, signal);
-  let response: Response;
+  let next;
   try {
-    response = await tokenRequest(
-      send,
-      meta.tokenEndpoint,
-      new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: settings.clientId,
-        refresh_token: credentials.refresh,
-      }).toString(),
+    next = await refreshWithBinding({
+      stored: {
+        issuer: credentials.issuer,
+        clientId: credentials.clientId,
+        audience: credentials.audience,
+        subject: credentials.subject,
+        nonce: credentials.nonce,
+        refreshToken: credentials.refresh,
+      },
+      fetch: send,
       signal,
-    );
-  } catch {
-    // A caller cancel keeps its own identity; anything else after the POST may
-    // have spent the single-use grant, so never expose or replay the raw error.
-    signal?.throwIfAborted();
-    throw new Error(
-      "Vibe plan refresh was not completed (the token endpoint did not answer); the rotating refresh token may already have been spent, so it was not replayed. Check connectivity, then run /login mistral-vibe again.",
-    );
+      beforePost: () => {
+        try {
+          writeRefreshQuarantine(credentials, tenant, "refresh_pending");
+        } catch {
+          throw new OidcError("REFRESH_STORAGE", "exchange");
+        }
+      },
+    });
+  } catch (error) {
+    if (error instanceof OidcError) {
+      // Any failure the shared module marked after POST may have spent the old
+      // rotating grant even though no rotation was returned.
+      const posted = (error as OidcError & { afterPost?: boolean }).afterPost === true;
+      if (
+        posted ||
+        error.code.startsWith("JWT_") ||
+        error.code === "REFRESH_UNKNOWN" ||
+        error.code === "REFRESH_SCHEMA"
+      ) {
+        quarantineRefreshGrant(credentials, tenant, error.code);
+      }
+      // A pre-POST cancellation keeps its host identity; after the POST starts
+      // the accepted outcome is the bounded rotation result, not the cancel.
+      if (error.code === "CALLBACK_ABORTED") signal?.throwIfAborted();
+      if (error.code === "REFRESH_INVALID_GRANT") throw new OAuthInvalidGrantError();
+      if (error.code === "MIGRATION_RELOGIN" || error.code === "JWT_SUBJECT") throw refreshNeedsLogin();
+      if (error.code === "REFRESH_UNKNOWN") throw refreshAmbiguous("the token endpoint did not answer");
+      if (error.code === "REFRESH_SCHEMA") throw refreshAmbiguous("the response was missing a usable id_token");
+      if (error.code === "REFRESH_STORAGE") {
+        throw new Error("Vibe plan refresh could not record the attempt safely; no token was sent. Make the profile writable, then run /login mistral-vibe again.");
+      }
+      throw new Error(`Vibe plan refresh failed (${error.code}); run /login mistral-vibe again.`);
+    }
+    throw error;
   }
-  let payload: Record<string, unknown> = {};
-  let bodyReadable = true;
   try {
-    payload = (await readBoundedJson(response)) as Record<string, unknown>;
+    writeTenant(tenant, next.idToken);
+    rememberCredentialTenant(next.idToken, tenant);
   } catch {
-    bodyReadable = false;
+    // The rotation happened; a local write failure means the new grant cannot
+    // be handed back. Quarantine the old grant so it is never re-POSTed.
+    quarantineRefreshGrant(credentials, tenant, "REFRESH_UNKNOWN");
+    throw refreshAmbiguous("the rotated credential could not be stored");
   }
-  signal?.throwIfAborted();
-  if ((response.ok || response.status === 400 || response.status === 401) && payload?.error === "invalid_grant") {
-    throw new OAuthInvalidGrantError();
-  }
-  if (!response.ok || typeof payload?.id_token !== "string") {
-    // A reply that is neither a token nor a definitive rejection may have
-    // spent the single-use grant. Say so; never replay it.
-    const reason = !response.ok
-      ? `HTTP ${response.status}`
-      : bodyReadable
-        ? "no id_token in the response"
-        : "the response body could not be read";
-    throw new Error(
-      `Vibe plan refresh was not completed (${reason}); the rotating refresh token may already have been spent, so it was not replayed. Check connectivity, then run /login mistral-vibe again.`,
-    );
-  }
-  const expires = millis(
-    expiryOf(payload.id_token) ??
-      Math.floor(Date.now() / 1_000) + (Number.isFinite(Number(payload.expires_in)) ? Number(payload.expires_in) : 3_600),
-  );
-  signal?.throwIfAborted();
-  writeTenant(tenant, payload.id_token);
-  rememberCredentialTenant(payload.id_token, tenant);
+  // The host persists a rotated result only after this hook returns.
+  if (next.refreshToken === credentials.refresh) clearRefreshQuarantine(credentials, tenant);
   return {
     ...credentials,
-    access: payload.id_token,
-    refresh: typeof payload.refresh_token === "string" ? payload.refresh_token : credentials.refresh,
-    expires,
+    access: next.idToken,
+    refresh: next.refreshToken,
+    expires: next.idTokenExpiresAt,
     tenant,
+    subject: next.subject,
+    issuer: next.issuer,
+    clientId: next.clientId,
+    audience: next.audience,
+    nonce: next.nonce,
   };
 }
 
@@ -747,6 +960,8 @@ export interface QuotaRead {
   outcome: "ok" | "unentitled" | "unavailable";
   quota?: PlanQuota;
   detail?: string;
+  /** The budget endpoint itself rejected the credential (HTTP 401). */
+  rejected?: true;
 }
 
 const BUDGET_ATTEMPTS = 3;
@@ -766,7 +981,7 @@ async function readBudget(
   headers: Record<string, string>,
   doFetch: typeof fetch,
   signal?: AbortSignal,
-): Promise<{ payload?: unknown; detail: string }> {
+): Promise<{ payload?: unknown; detail: string; rejected?: true }> {
   const readSignal = boundedSignal(signal);
   let detail = "no budget response";
   for (let attempt = 0; attempt < BUDGET_ATTEMPTS; attempt += 1) {
@@ -788,7 +1003,11 @@ async function readBudget(
         }
         continue;
       }
-      if (!response.ok) return { detail: `HTTP ${response.status}` };
+      if (!response.ok) {
+        return response.status === 401
+          ? { detail: "HTTP 401", rejected: true }
+          : { detail: `HTTP ${response.status}` };
+      }
       try {
         // Read the body inside the same deadline as the request.
         return { payload: await readBoundedJson(response) };
@@ -852,7 +1071,11 @@ export async function requestQuota(
   ]);
   const { payload, detail } = budgetRead;
   signal?.throwIfAborted();
-  if (payload === undefined) return { outcome: "unavailable", detail };
+  if (payload === undefined) {
+    return budgetRead.rejected
+      ? { outcome: "unavailable", detail, rejected: true }
+      : { outcome: "unavailable", detail };
+  }
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
     return { outcome: "unavailable", detail: "budget response was not an object" };
   }

@@ -1,7 +1,7 @@
 /**
  * Registers the Vibe seat as a normal OMP provider: OpenAI-style chat against
- * `api.mistral.ai`, authenticated by a minted Vibe API key (or the unsupported
- * OIDC id token from the device-grant fallback).
+ * `api.mistral.ai`, authenticated by a validated browser/device OIDC ID token
+ * or an explicitly selected API key.
  *
  * Membership comes from the host's `fetchDynamicModels` hook and the modifier's
  * credential-scoped roster: a successful `/model-catalog` response is the
@@ -10,16 +10,16 @@
  * roster is reachable.
  *
  * The client identity in `vibeMetadata()` mirrors what the Vibe CLI sends
- * (docs/protocol.md): the API bills the seat on it, so nothing here is
- * invented — every value is either captured from the CLI or derived from the
- * machine this runs on.
+ * (docs/protocol.md). These fields reproduce the client contract; the vendor
+ * still decides which allowance pays for a request.
  */
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { release } from "node:os";
 import {
   PLAN_BASE_URL,
   PLAN_PROVIDER_ID,
+  assertPlanCredentialDestination,
   loginPlan,
   planBaseUrl,
   rememberCredentialTenant,
@@ -28,7 +28,6 @@ import {
   type PlanLoginCallbacks,
 } from "./plan.js";
 import type { ProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
-import { createPlanStream } from "./native.js";
 import { planUsageProvider } from "./usage.js";
 import {
   REVIEWED_CATALOG,
@@ -63,9 +62,11 @@ export function cancelPlanDiscovery(): void {
 }
 
 /** The Vibe build the requests claim to be; overridable to track the CLI. */
-const VIBE_VERSION = process.env.MISTRAL_VIBE_VERSION?.trim() || "3.2.1";
+const VIBE_VERSION = process.env.MISTRAL_VIBE_VERSION?.trim() || "3.2.2";
 /** Stable client affinity; selected-credential tenant headers belong to the stream. */
 const SESSION_ID = randomUUID();
+/** Static fallback identity; every shaped request replaces it with the turn's. */
+const STATIC_MESSAGE_ID = `user-turn-${randomUUID().replaceAll("-", "")}`;
 /** Provider-wide identity for every live and static row. */
 const PLAN_REQUEST_HEADERS: Record<string, string> = {
   "user-agent": `mistral-client-python/Mistral-Vibe/${VIBE_VERSION}`,
@@ -157,13 +158,13 @@ export function projectPlanModels<T extends ModelRow>(models: T[]): T[] {
     if (zero) {
       projected.push({
         ...model,
-        ...(reviewed ? {} : { contextWindow: null, maxTokens: null }),
+        ...(reviewed ? {} : { maxTokens: null }),
         pricingStatus: FREE_MODEL_IDS.has(model.id) ? "free" : "unknown",
       });
     } else if (!reviewed) {
-      // An unreviewed paid row has no reviewed window or cap. A null keeps the
-      // host's planning honest instead of inheriting the registration default.
-      projected.push({ ...model, contextWindow: null, maxTokens: null });
+      // An unreviewed row keeps its validated live window; no reviewed cap or
+      // price exists, so a null cap keeps the host's planning honest.
+      projected.push({ ...model, maxTokens: null });
     } else {
       projected.push(model);
     }
@@ -212,6 +213,8 @@ export function projectLiveModels<T extends ModelRow>(models: T[], credentials: 
     "resolveHeaders",
     "imageCountBudget",
     "snapcompactShape",
+    "accountAccess",
+    "requestModelId",
   ] as const;
   const rows = configs.map((config) => {
     const row: Record<string, unknown> = {
@@ -323,17 +326,17 @@ export function vibeMetadata(): Record<string, string> {
     call_type: "main_call",
     call_source: "vibe_code",
     host_kind: "local",
-    message_id: `user-turn-${createHash("sha256").update(`${SESSION_ID}:1`).digest("hex").slice(0, 32)}-1`,
+    message_id: STATIC_MESSAGE_ID,
   };
 }
 
-export function createPlanProvider(nativeStream?: Parameters<typeof createPlanStream>[0]): PlanProviderConfig {
+export function createPlanProvider(stream?: NonNullable<ProviderHooks["stream"]>): PlanProviderConfig {
   const live = liveModelsEnabled();
   return {
     name: "Mistral Vibe",
     api: "openai-completions",
     baseUrl: planBaseUrl(),
-    ...(nativeStream ? { stream: createPlanStream(nativeStream) } : {}),
+    ...(stream ? { stream } : {}),
     usage: planUsageProvider,
     headers: { ...PLAN_REQUEST_HEADERS },
     // A bootstrap row makes the supported `modifyModels` hook register; the
@@ -374,6 +377,7 @@ export function createPlanProvider(nativeStream?: Parameters<typeof createPlanSt
       // Standard org/project ids win over the custom shadow, so a host-updated
       // workspace cannot disagree with the stream's request headers.
       getApiKey: (credentials) => {
+        assertPlanCredentialDestination(credentials);
         const tenant = credentials.mode === "api_key"
           ? undefined
           : typeof credentials.orgId === "string" && typeof credentials.projectId === "string"

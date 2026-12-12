@@ -160,6 +160,34 @@ test('openai chat: streamed text carries finish reason and usage', async (t) => 
   assert.equal(sent.body.metadata.call_source, 'vibe_code');
 });
 
+test('openai chat: top_p is forwarded and an invalid value is refused', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => {
+    writeFrames(res, [
+      sse(chunk({ choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: null }] })),
+      sse(FINISH_STOP),
+      'data: [DONE]\n\n',
+    ]);
+  });
+  const client = openai(await startProxy(t, upstream.url));
+
+  const completion = await client.chat.completions.create({
+    model: MODEL,
+    messages: [{ role: 'user', content: 'hi' }],
+    top_p: 0.9,
+  });
+  assert.equal(completion.choices[0].message.content, 'ok');
+  assert.equal(upstream.requests.at(-1).body.top_p, 0.9);
+
+  await assert.rejects(
+    () => client.chat.completions.create({ model: MODEL, messages: [{ role: 'user', content: 'hi' }], top_p: 2 }),
+    (error) => {
+      assert.equal(error.status, 400);
+      return true;
+    },
+  );
+  assert.equal(upstream.requests.filter((request) => request.method === 'POST').length, 1);
+});
+
 test('openai chat: fragmented interleaved tool calls assemble through the SDK', async (t) => {
   const upstream = await startUpstream(t, (_request, res) => {
     writeFrames(res, [
@@ -328,6 +356,35 @@ test('openai chat: upstream rate limit surfaces as a retryable SDK error', async
       return true;
     },
   );
+});
+
+test('anthropic: top_p is forwarded and an invalid value is refused', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => {
+    writeFrames(res, [
+      sse(chunk({ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: null }] })),
+      sse(FINISH_STOP),
+      'data: [DONE]\n\n',
+    ]);
+  });
+  const client = anthropic(await startProxy(t, upstream.url));
+
+  const message = await client.messages.create({
+    model: MODEL,
+    max_tokens: 8,
+    messages: [{ role: 'user', content: 'hi' }],
+    top_p: 0.8,
+  });
+  assert.equal(message.content[0].text, 'ok');
+  assert.equal(upstream.requests.at(-1).body.top_p, 0.8);
+
+  await assert.rejects(
+    () => client.messages.create({ model: MODEL, max_tokens: 8, messages: [{ role: 'user', content: 'hi' }], top_p: 2 }),
+    (error) => {
+      assert.equal(error.status, 400);
+      return true;
+    },
+  );
+  assert.equal(upstream.requests.filter((request) => request.method === 'POST').length, 1);
 });
 
 test('anthropic: fragmented tool_use and usage arrive through the SDK stream', async (t) => {

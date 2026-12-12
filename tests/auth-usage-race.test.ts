@@ -10,6 +10,9 @@ import { usageCredentialKey } from "../extensions/lib/usage.js";
 mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
   streamOpenAICompletions: () => { throw new Error("No inference allowed in offline tests"); },
 }));
+mock.module("@oh-my-pi/pi-ai", () => ({
+  createAssistantMessageEventStream: () => { throw new Error("No inference allowed in offline tests"); },
+}));
 
 const envKeys = ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR", "MISTRAL_VIBE_BASE",
   "MISTRAL_VIBE_QUOTA", "MISTRAL_VIBE_TENANT", "MISTRAL_VIBE_UI", "MISTRAL_VIBE_BAR",
@@ -43,6 +46,8 @@ async function loadPlugin(handlers: Handlers): Promise<void> {
   plugin({
     registerProvider: () => {},
     registerCommand: () => {},
+    registerFlag: () => {},
+    getFlag: () => undefined,
     on: (event: string, handler: Handlers[string]) => { handlers[event] = handler; },
   } as never);
 }
@@ -152,6 +157,8 @@ test("doctor probes the session's selected credential", async () => {
     plugin({
       registerProvider: () => {},
       on: () => {},
+      registerFlag: () => {},
+      getFlag: () => undefined,
       registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
     } as never);
     await command!("doctor", {

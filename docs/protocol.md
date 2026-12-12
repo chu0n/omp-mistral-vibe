@@ -8,8 +8,10 @@ block and turn identity, session identity, the prompt cache, and the stream that
 comes back.
 
 Provenance is stated where it matters. The key set, the metadata block, and the
-stream shapes were captured from Vibe CLI 3.2.1 against `https://api.mistral.ai/v1`.
-Details marked as host behavior belong to OMP and are listed in [omp.md](omp.md).
+stream shapes were originally captured from Vibe CLI 3.2.1 against `https://api.mistral.ai/v1`.
+The current adapter follows the audited 3.2.2 source, including `top_p: 1` at
+zero temperature. Details marked as host behavior belong to OMP and are listed
+in [omp.md](omp.md).
 Which allowance a request reaches is measured in
 [evidence.md](evidence.md#r1-billing-attribution); prices and ladders in
 [models.md](models.md).
@@ -37,10 +39,10 @@ answers, and with it the strictness of the request schema.
 
 Two independent requirements ride on the same request.
 
-Authentication: a Vibe API key minted by browser sign-in or pasted by the user is
-the bearer and needs no tenant headers. The experimental OIDC fallback uses the id
-token instead, accepted only when the request also names the tenant; without the
-tenant headers that token is rejected with `401 Invalid API Key`.
+Authentication: browser/device OIDC uses the validated ID token as bearer, not
+the OAuth access token. The request also names its credential-bound tenant.
+A console-minted or pasted API key is an explicit alternative and needs no tenant
+headers. Missing OIDC tenant headers can produce `401 Invalid API Key`.
 
 Billing: the Vibe client shape is the measured seat marker; without it the same
 token, tenant, and endpoint bill the API allowance. Mistral's published policy
@@ -49,7 +51,7 @@ treat the seat result as measured behavior, not a guarantee.
 
 | Header | Purpose | Value |
 |---|---|---|
-| `authorization` | Authentication | `Bearer <Vibe API key>`, or `Bearer <OIDC id token>` for the fallback |
+| `authorization` | Authentication | `Bearer <OIDC id token>`, or the explicitly selected API key |
 | `x-external-organization-id` | Authentication (OIDC only) | The organization id |
 | `x-external-workspace-id` | Authentication (OIDC only) | The workspace id |
 | `user-agent` | Measured seat marker | `mistral-client-python/Mistral-Vibe/<version>` |
@@ -75,18 +77,18 @@ This is measured behavior, not a routing guarantee.
 
 ### Credential sources
 
-Three credentials reach the same bearer position.
+Browser OIDC and device code store a signature-validated ID token and rotating
+refresh token in OMP. Login verifies issuer, client audience, nonce and time
+claims; refresh also preserves the subject and stored issuer/client binding.
+The browser flow uses fresh PKCE and `http://127.0.0.1:8766/callback`.
 
-Browser sign-in uses the console PKCE flow and stores the minted Vibe API key. The
-key is long-lived and needs no refresh. Manual API-key sign-in accepts the same
-kind of key and validates it before storing. Both are refused when the budget
-endpoint returns no positive `vibe_budget`, because the seat cannot be confirmed.
-The gate checks budget visibility, not key type or future routing.
+Legacy console sign-in and manual key entry store a long-lived API key instead.
+They remain explicit choices, never an automatic downgrade after OIDC failure.
 
-The experimental device grant stores the OIDC id token and its refresh token. The
-API accepts that token directly when the request names the tenant; it lives about
-fifteen minutes and is rotated before it expires. The refresh POST is
-single-attempt; see [Porting checklist](#porting-checklist) and
+Authenticated coding access and, for OIDC, the tenant are checked before storage.
+Budget visibility is optional: a permission-denied or unavailable meter remains
+unknown and never proves billing attribution. An authentication rejection still
+fails sign-in. The rotating refresh POST is single-attempt; see
 [diagnostics.md](diagnostics.md#timeouts-and-retry-rules).
 
 ## Body allowlist
@@ -94,7 +96,7 @@ single-attempt; see [Porting checklist](#porting-checklist) and
 The client sends exactly these keys:
 
 ```text
-model, messages, temperature: 1, stream, metadata, tools,
+model, messages, temperature, top_p, stream, metadata, tools,
 parallel_tool_calls, reasoning_effort
 ```
 
@@ -102,7 +104,8 @@ parallel_tool_calls, reasoning_effort
 |---|---|---|
 | `model` | Wire id, for example `mistral-large-4-0` | The `mistral-vibe/` prefix stays on the host side |
 | `messages` | The transcript | `system`, `user`, `assistant`, `tool` |
-| `temperature` | `1` | Fixed; the client sends it on every call |
+| `temperature` | Caller value, default `1` | Sent on every call |
+| `top_p` | `1` when temperature is `0`; otherwise explicit caller value | Vibe 3.2.2 greedy-sampling rule |
 | `stream` | `true` | SSE response |
 | `metadata` | The client block | See below |
 | `tools` | Tool definitions | Present when tools ride along |
@@ -110,8 +113,8 @@ parallel_tool_calls, reasoning_effort
 | `reasoning_effort` | Per model | The only reasoning field the API accepts |
 
 The client sends no implicit `max_tokens`, no `stream_options`, no
-`prompt_cache_key`, and no `store`. An explicit caller `maxTokens` is the only cap
-that survives.
+`prompt_cache_key`, and no `store`. Only an explicit caller `maxTokens` or
+`--mistral-vibe-max-tokens` supplies a requested output cap.
 
 ### What the host adds
 
@@ -150,6 +153,7 @@ resulting prepared payload last. It edits only fields it owns:
 metadata         = { ...body.metadata, ...turn_fields, session_id }
 body             = { ...body, metadata }   // native cache policy unchanged
 temperature      = 1 when the host left it unset
+top_p            = 1 when temperature == 0
 delete body.thinking
 delete every messages[].reasoning_content
 reasoning_effort = clamp to the active row's ladder; omit when undefined
@@ -170,32 +174,32 @@ removal.
 ## Metadata and turn identity
 
 The metadata block is the billing signal. Most of it is identical for the whole
-process; three members vary per call. Captured shape, with the session and the
+process; three members vary per call. Current shape, with the session and the
 message id redacted:
 
 ```json
 {
   "agent_entrypoint": "cli",
-  "agent_version": "3.2.1",
+  "agent_version": "3.2.2",
   "client_name": "vibe_client",
-  "client_version": "3.2.1",
+  "client_version": "3.2.2",
   "os": "windows",
   "arch": "amd64",
   "os_version": "10.0.26300",
-  "version": "3.2.1",
+  "version": "3.2.2",
   "terminal_emulator": "windows_terminal",
   "session_id": "<session id>",
   "call_type": "main_call",
   "call_source": "vibe_code",
   "host_kind": "local",
-  "message_id": "user-turn-<32 hex>-1"
+  "message_id": "user-turn-<32 hex>"
 }
 ```
 
 | Key | Value | Producer |
 |---|---|---|
 | `agent_entrypoint` | `cli` | Constant |
-| `agent_version` | Version to claim, default `3.2.1` | `MISTRAL_VIBE_VERSION` |
+| `agent_version` | Version to claim, default `3.2.2` | `MISTRAL_VIBE_VERSION` |
 | `client_name` | `vibe_client` | Constant, billing marker and the shaper's guard |
 | `client_version` | Same as `agent_version` | Derived |
 | `os` | `windows` for `win32`, else the platform name | Derived from the process |
@@ -207,7 +211,7 @@ message id redacted:
 | `call_type` | `main_call` or `secondary_call` | Per request |
 | `call_source` | `vibe_code` | Constant, billing marker |
 | `host_kind` | `local` | Constant |
-| `message_id` | `user-turn-<32 hex>-<n>` | Per request |
+| `message_id` | `user-turn-<32 hex>` | Original native user message, or a fresh no-user request |
 
 `terminal_emulator` resolves in a fixed order from the environment using the same
 names the client uses: Windows Terminal, JetBrains, kitty, WezTerm, Ghostty,
@@ -234,34 +238,19 @@ after any vendor notice; the procedure is in
 
 ### Turn identity
 
-The first model call of a user turn is `main_call`; tool round trips and compaction
-are `secondary_call`. Both values derive from the request about to be sent, with
-no stored turn state:
+The native stream hashes the session id plus the latest original user message's
+timestamp and content blocks. Text and image blocks have tagged boundaries;
+the plugin does not serialize or copy the whole transcript.
 
-```text
-turns      = max(1, count of messages with role "user")
-message_id = "user-turn-" + sha256(session_id + ":" + turns)[0..32] + "-" + turns
-call_type  = last message role is "user" ? "main_call" : "secondary_call"
-```
+- Tool round trips and transport retries retain the same logical user-turn id.
+- Different text or images at the same timestamp get different ids.
+- Edited messages and synthetic compaction requests get their own content identity.
+- Replaying identical public input repeats its identity intentionally.
+- A request with no user message gets one fresh id for that stream.
 
-| Transcript shape | `message_id` | `call_type` |
-|---|---|---|
-| Ends with a `user` message, N user messages | New id for N | `main_call` |
-| Ends with `assistant` or `tool`, same N | Unchanged | `secondary_call` |
-| A new `user` message arrives, N + 1 | New id | `main_call` |
-| A system message only | Index 1 | `secondary_call` |
-
-The value is deterministic for a given session and user-message count, so a retried
-request repeats its id. The index is the transcript's own count, so a transcript
-that loses user messages can reuse an earlier index; compaction rewrites history.
-The classifier must read the outgoing array itself; a trimmed or re-summarised
-list yields the wrong count.
-
-Why the transcript and not an event: the host fires its turn-start event once per
-model call, so a two-call tool round trip opens two turns and reports `main_call`
-twice. Counting user messages reproduces the client's sequence instead. Compaction
-needs no special case; it runs outside the agent loop, carries no marker, and is
-classified like any other secondary call.
+`call_type` is separate: an outgoing array ending in `user` is `main_call`;
+an array ending in `assistant` or `tool` is `secondary_call`. The plugin does
+not infer a private host call purpose from a turn-start event.
 
 ### Machine fields and privacy
 
@@ -479,19 +468,19 @@ and the response is not shown.
   "reasoning_effort": "high",
   "metadata": {
     "agent_entrypoint": "cli",
-    "agent_version": "3.2.1",
+    "agent_version": "3.2.2",
     "client_name": "vibe_client",
-    "client_version": "3.2.1",
+    "client_version": "3.2.2",
     "os": "windows",
     "arch": "amd64",
     "os_version": "10.0.26300",
-    "version": "3.2.1",
+    "version": "3.2.2",
     "terminal_emulator": "windows_terminal",
     "session_id": "<host session id>",
     "call_type": "main_call",
     "call_source": "vibe_code",
     "host_kind": "local",
-    "message_id": "user-turn-<32 hex>-1"
+    "message_id": "user-turn-<32 hex>"
   }
 }
 ```

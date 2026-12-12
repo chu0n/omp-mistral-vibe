@@ -100,7 +100,7 @@ environment. POSIX `0600` is advisory on Windows.
 | `bun test` | The extension suite and every proxy test file | Nothing; offline |
 | `npm run test:proxy` | The proxy on the runtime it ships on | Node `20.10` or newer; offline |
 | `npm ci --prefix fixtures/sdk && (cd fixtures/sdk && node --test smoke.mjs)` | Pinned official OpenAI and Anthropic clients against stub-backed proxy streams | Node 22; network for the pinned SDK install only |
-| `OMP_BIN=omp node scripts/omp-plugin-smoke.mjs` | Packed plugin install, doctor, static/live rows, empty/failed/rejected discovery, shaped turn | Pinned OMP host `19.4.9`; loopback stub only |
+| `OMP_BIN=omp node scripts/omp-plugin-smoke.mjs` | Packed plugin, discovery, native identity/output limits, stream errors and terminal login | Pinned OMP host `19.5.0`; loopback stub only |
 | `node --test scripts/release.test.mjs` | Release decisions, provenance parsing, bounded registry/attestation waits | Nothing; offline |
 | `omp plugin doctor` | The linked package parses; manifest, version, health | Nothing; offline |
 | `omp models mistral-vibe` | The credential's live roster with reviewed context, cap, and ladder | A stored credential |
@@ -219,28 +219,25 @@ none. Chat HTTP/SSE behavior stays delegated once to the public native adapter.
 Relevant code: `extensions/lib/plan.ts`, `browser-signin.ts`, `device-auth.ts`,
 `provider.ts`, `index.ts`, and the proxy's `auth.mjs`, `store.mjs`, `main.mjs`.
 
-All three methods must pass the account-risk gate before any browser, device code,
-or network action. Browser sign-in requires a `vibe_budget` after minting. Manual
-sign-in first validates against `GET /models`, then requires the same budget. A key
-that authenticates without a Vibe budget is refused and not stored; both key paths
-return a string, which OMP stores as an `api_key` credential with no refresh token.
-The device grant discovers the tenant before storing its OAuth credential.
+Every explicit login passes the account-risk gate before browser/device/network
+or credential actions. Browser/device OIDC verifies signed identity and tenant
+binding; key methods validate coding access. A budget permission failure leaves
+the meter unknown rather than rejecting an authenticated member. Keys remain
+long-lived `mode: "api_key"` credentials in OMP's OAuth-shaped slot.
 
-The refresh ordering is deliberate. The extension resolves the tenant and
-convenience quota before spending the refresh token, because OMP persists the
-rotated pair only after the handler returns and the token is single-use. The proxy
-persists the rotated pair before its tenant lookup, for the same reason from the
-opposite direction. Do not reverse either order. Do not add an asynchronous
-validation after rotation.
+Refresh ordering protects a single-use grant: resolve required tenant state and
+prefetch discovery/signing keys before the POST. Validate the returned ID token
+and subject before storage; never replace cryptographic validation with decoded
+claims. Keep optional quota/catalogue reads out of the post-rotation path.
+A bounded unknown-key refetch is validation, not permission to replay the grant.
 
-**Retry rules are per phase.** The extension's rotating refresh POST runs once: no
-replay after `429`, `5xx`, cancellation, or an ambiguous network failure, because
-the server may already have consumed the grant. Discovery, device polling, and the
-sign-in exchange keep bounded transient retries; they are not the rotating POST.
-Never retry a `4xx` other than `429`. The proxy follows the same invariant: one
-rotating POST, an unresolved result that asks for a new login, and separate
-discovery/device-poll/exchange retries. Do not copy the discovery rule onto the
-rotating grant.
+**Retry rules are per phase.** Authorization-code exchange and rotating refresh
+each run once, including after ambiguous `429`, `5xx`, timeout or network loss.
+Discovery and safe reads have bounded retries. Device polling keeps the protocol's
+`authorization_pending`/`slow_down` pacing; those responses are not generic login
+rejections. Do not copy a safe-GET retry policy onto a one-use grant. Once a
+rotating POST starts, finish its bounded validation so caller cancellation alone
+does not discard the replacement needed by the host.
 
 Do not print, log, or return a credential value. The TUI prompt uses `secret:
 true`; the terminal login path is host-controlled and may echo standard input, so

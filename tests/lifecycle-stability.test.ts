@@ -38,10 +38,16 @@ import {
   type PlanTenant,
 } from "../extensions/lib/plan.js";
 import { usageCredentialKey } from "../extensions/lib/usage.js";
+import { createSigner } from "./fixtures/oidc.mjs";
 
 // The plugin imports the host transport; an accidental inference dispatch must fail.
 mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
   streamOpenAICompletions: () => {
+    throw new Error("No inference allowed in offline tests");
+  },
+}));
+mock.module("@oh-my-pi/pi-ai", () => ({
+  createAssistantMessageEventStream: () => {
     throw new Error("No inference allowed in offline tests");
   },
 }));
@@ -457,22 +463,38 @@ test("an interleaved account switch returns each account's own rows", async () =
 
 test("rotating identities keep every cache family bounded and leave no temp files", async () => {
   const tenant: PlanTenant = { organizationId: "org-rotation", workspaceId: "ws-rotation" };
+  const signer = createSigner("https://placeholder.test", "829da7e7-628f-4795-829a-8cca609c76d4");
+  const issued: string[] = [];
   let tokenSequence = 0;
   const loop = await loopback((url, res) => {
     if (url.endsWith("/billing/budget")) return json(res, budget(5));
     if (url.endsWith("/billing/subscription")) return json(res, { plan_name: "EDU" });
     if (url.endsWith("/.well-known/openid-configuration")) {
       return json(res, {
+        issuer: loop.origin,
+        authorization_endpoint: `${loop.origin}/authorize`,
         device_authorization_endpoint: `${loop.origin}/device`,
         token_endpoint: `${loop.origin}/token`,
+        jwks_uri: `${loop.origin}/jwks`,
+        id_token_signing_alg_values_supported: ["RS256"],
+        code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: ["none"],
       });
     }
+    if (url.endsWith("/jwks")) return json(res, signer.jwks);
     if (url.endsWith("/token")) {
       tokenSequence += 1;
-      return json(res, {
-        id_token: token(`rotated-${tokenSequence}`),
-        refresh_token: "next-refresh",
+      const now = Math.floor(Date.now() / 1_000);
+      const idToken = signer.sign({
+        iss: loop.origin,
+        aud: signer.clientId,
+        sub: "rotated",
+        iat: now,
+        exp: now + 900,
+        marker: tokenSequence,
       });
+      issued.push(idToken);
+      return json(res, { id_token: idToken, refresh_token: "next-refresh" });
     }
     if (url.includes("/model-catalog")) return json(res, JSON.parse(catalogueBody(["rotation-model"])));
     json(res, {}, 404);
@@ -488,11 +510,14 @@ test("rotating identities keep every cache family bounded and leave no temp file
       refresh: `refresh-${index}`,
       expires: 1,
       tenant,
+      issuer: loop.origin,
+      clientId: signer.clientId,
+      audience: "https://api.mistral.ai",
+      subject: "rotated",
     };
     const rotated = await refreshPlan(credentials);
     expect(rotated.refresh).toBe("next-refresh");
-    // Each cycle mints a distinct identity even within one millisecond.
-    expect(rotated.access).toBe(token(`rotated-${index + 1}`));
+    expect(rotated.access).toBe(issued[index]);
     await fetchLiveCatalogue(`catalog-${index}`);
   }
   const wallMs = Date.now() - started;
@@ -510,15 +535,23 @@ test("rotating identities keep every cache family bounded and leave no temp file
 test("a reset on the rotating POST is attempted once and never replayed", async () => {
   let tokenCalls = 0;
   const tenant: PlanTenant = { organizationId: "org-reset", workspaceId: "ws-reset" };
+  const signer = createSigner("https://placeholder.test", "829da7e7-628f-4795-829a-8cca609c76d4");
   const loop = await loopback((url, res) => {
     if (url.endsWith("/billing/budget")) return json(res, budget(5));
     if (url.endsWith("/billing/subscription")) return json(res, { plan_name: "EDU" });
     if (url.endsWith("/.well-known/openid-configuration")) {
       return json(res, {
+        issuer: loop.origin,
+        authorization_endpoint: `${loop.origin}/authorize`,
         device_authorization_endpoint: `${loop.origin}/device`,
         token_endpoint: `${loop.origin}/token`,
+        jwks_uri: `${loop.origin}/jwks`,
+        id_token_signing_alg_values_supported: ["RS256"],
+        code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: ["none"],
       });
     }
+    if (url.endsWith("/jwks")) return json(res, signer.jwks);
     if (url.endsWith("/token")) {
       tokenCalls += 1;
       res.socket?.destroy();
@@ -534,6 +567,10 @@ test("a reset on the rotating POST is attempted once and never replayed", async 
     refresh: "single-use",
     expires: 1,
     tenant,
+    issuer: loop.origin,
+    clientId: signer.clientId,
+    audience: "https://api.mistral.ai",
+    subject: "rotated",
   }).then(
     () => { throw new Error("a reset refresh must not resolve"); },
     (caught) => caught as Error,
@@ -552,7 +589,7 @@ test("a reset on the rotating POST is attempted once and never replayed", async 
   expect(loop.requests.filter((line) => line.endsWith("/token"))).toHaveLength(1);
   // The pre-refresh meter read is real; no rotated identity was stored.
   expect(readQuota("old-access", tenant)?.usedPercent).toBe(5);
-  expect(readQuota(token("never-issued"), tenant)).toBeUndefined();
+  expect(readQuota("never-issued", tenant)).toBeUndefined();
   await expectSocketsReleased(loop);
 });
 
@@ -567,6 +604,8 @@ test("session shutdown during a pending meter read paints nothing", async () => 
   plugin({
     registerProvider: () => {},
     registerCommand: () => {},
+    registerFlag: () => {},
+    getFlag: () => undefined,
     on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => {
       handlers[event] = handler;
     },
@@ -607,7 +646,3 @@ test("session shutdown during a pending meter read paints nothing", async () => 
   expect(status).toBeUndefined();
   expect(notifications).toBe(0);
 });
-
-function token(subject: string): string {
-  return `header.${Buffer.from(JSON.stringify({ sub: subject })).toString("base64url")}.signature`;
-}

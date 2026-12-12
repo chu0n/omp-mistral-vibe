@@ -92,14 +92,24 @@ test('Responses rejects an unknown input content part instead of dropping it', (
   );
 });
 
-test('Responses reports top_p as null because the proxy drops it', () => {
+test('Responses carries top_p into Chat and echoes it', () => {
+  const chat = responsesToChat({ model: 'mistral-large-4-0', input: 'hi', top_p: 0.1 });
+  assert.equal(chat.top_p, 0.1);
+  assert.equal(responsesToChat({ model: 'mistral-large-4-0', input: 'hi' }).top_p, undefined);
+
   const response = completionToResponse(completion, {
     id: 'resp_1',
     model: 'mistral-large-4-0',
     createdAt: 1_700_000_000,
     request: { input: 'hi', top_p: 0.1 },
   });
-  assert.equal(response.top_p, null);
+  assert.equal(response.top_p, 0.1);
+  assert.equal(completionToResponse(completion, {
+    id: 'resp_2',
+    model: 'mistral-large-4-0',
+    createdAt: 1_700_000_000,
+    request: { input: 'hi', temperature: 0, top_p: 0.1 },
+  }).top_p, 1);
 });
 
 test('a Chat completion becomes a Responses object with output_text and usage', () => {
@@ -572,20 +582,20 @@ test('Anthropic rejects a non-positive max_tokens instead of using the 32k defau
   );
 });
 
-test('Anthropic rejects stop_sequences and top_k instead of dropping them silently', () => {
+test('Anthropic rejects stop_sequences and top_k, and carries top_p', () => {
   const base = { model: 'mistral-large-4-0', max_tokens: 32, messages: [{ role: 'user', content: 'hi' }] };
   assert.throws(() => anthropicToChat({ ...base, stop_sequences: ['END'] }), /stop_sequences is not supported/);
   assert.throws(() => anthropicToChat({ ...base, top_k: 5 }), /top_k is not supported/);
-  assert.throws(() => anthropicToChat({ ...base, top_p: 0.5 }), /top_p is not supported/);
+  assert.equal(anthropicToChat({ ...base, top_p: 0.5 }).top_p, 0.5);
   // Absent and null stay accepted: clients send null for "unset".
   assert.doesNotThrow(() => anthropicToChat({ ...base, stop_sequences: null, top_k: null, top_p: null }));
+  assert.equal(anthropicToChat({ ...base, top_p: null }).top_p, undefined);
 });
 
 test('legacy completions reject parameters that would otherwise vanish', () => {
   const base = { model: 'mistral-large-4-0', prompt: 'hi' };
   for (const [key, value] of [
     ['stop', ['END']],
-    ['top_p', 0.5],
     ['presence_penalty', 0.1],
     ['frequency_penalty', 0.1],
     ['seed', 7],
@@ -598,6 +608,7 @@ test('legacy completions reject parameters that would otherwise vanish', () => {
     );
   }
   assert.doesNotThrow(() => completionRequestToChat({ ...base, stop: null, seed: null }));
+  assert.equal(completionRequestToChat({ ...base, top_p: 0.5 }).top_p, 0.5);
 });
 
 // Keep the parser helper used above honest about named SSE frames.

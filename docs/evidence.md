@@ -946,6 +946,74 @@ no local measurement guarantees future seat attribution. No paid inference,
 real-credential experiment, hosted CI, publication or signature-verification
 publish was performed in this acceptance run.
 
+## R34 OMP 19.5.0 and Vibe 3.2.2, 2026-12-12
+
+The upstream audit used complete local tag trees, not GitHub's capped compare
+response: OMP `v19.4.9` to `v19.5.0` and Vibe `3.2.1` to `v3.2.2`.
+
+| Observation | Method | Class |
+|---|---|---|
+| Vibe forces `top_p: 1` at zero temperature and defaults to browser OIDC | Pinned Vibe `56f94359c8eceeb1480aed507d18c181400fbfb8` source | Verified in vendor source |
+| Native `off` already maps always-on reasoning to its lowest effort | Stock OMP 19.5.0 loopback turns; checked against 19.4.9 source | Measured; supersedes the earlier current-doc claim that omission necessarily invokes the server default |
+| Missing usage and a zero-byte successful final need explicit handling | Stock-host loopback stream matrix and public event-stream forwarding | Measured locally, not a vendor uptime measurement |
+| Browser code/PKCE and a rotating refresh work with the public Vibe client and registered `127.0.0.1:8766/callback` | Fresh independent in-memory grant, real issuer/JWKS, signature/issuer/audience/nonce/subject checks; refresh token changed | Measured against the vendor; no existing Vibe grant was read or reused |
+
+The browser probe discarded its tokens and did not test OMP persistence or paid
+inference. It validates the registration now; it does not identify the cause of
+the earlier Vibe setup failure. An unattended attempt timed out at the callback;
+that timeout was not a vendor rejection. Account-level meters still cannot prove
+per-request attribution or future billing policy.
+
+Primary source revisions:
+[OMP 19.5.0](https://github.com/can1357/oh-my-pi/tree/a5f826f1852f60006122faf97da8a784dee50396) and
+[Vibe 3.2.2](https://github.com/mistralai/mistral-vibe/tree/56f94359c8eceeb1480aed507d18c181400fbfb8).
+
+## R35 Stock-host production and billing check, 2026-12-13
+
+Target: stock OMP `19.5.0`, Vibe `3.2.2` contract, and the unreleased source
+changes on package version `0.3.5`. No OMP build or patch was used.
+
+A new isolated native profile completed browser OIDC through the installed
+plugin. Separate host processes then read its credential and scoped API metadata.
+Only independent grants created for this test were used; no Vibe CLI grant was
+read or copied. The host opens the authorization URL itself, once.
+
+The native `omp models refresh` command fetched HTTP 200 from
+`/model-catalog?surface=vibe-code`. The account's validated roster contained six
+ids; it did not advertise GLM 5.4. Source aliases alone were not used to invent
+membership or prices. For capture, the explicit API base was configured before
+sign-in: tenant metadata is scoped to the endpoint, not copied between origins.
+
+The production capture instrument forwarded three real Large 4 requests: one
+plain turn, then a read-tool call and its follow-up. The file contained only a
+synthetic marker. All three requests carried temperature `0`, `top_p: 1`, an
+explicit `max_tokens: 256`, and the expected Vibe identity and matching affinity.
+The tool pair kept the same hashed session and user-turn identity. The model
+returned the marker with formatting; the actual read succeeded.
+
+Projected total cost was **USD 0.00484344**. Fresh account meters before and after
+showed a Vibe-seat value increase matching that amount within USD `1e-9`; the API
+guard did not move and PAYG stayed off. This is an observed control, not a vendor
+billing contract, per-request invoice, or guarantee of future routing.
+
+Production refresh was also exercised through the stock host: only the owned
+test credential's expiry metadata was forced past due using the native import
+command. Inference was explicitly **mocked**, while discovery, JWKS and refresh
+used the real issuer. The host saved a different refresh token, a fresh ID token
+and future expiry, with issuer/client/audience binding preserved. No plaintext
+credential export file was created.
+
+The final refresh check also verified its write-ahead marker remained after a
+successful rotating hook returned. Restoring only the old expired row in that
+owned test profile then starting another stock host failed locally with the
+quarantine diagnostic and made zero inference requests. This covers the window
+before the host can save a returned replacement; it is not a natural-expiry or
+multi-hour uptime measurement.
+
+Actual capture logs passed checks for the known token and identity values, JWTs
+and raw bearer strings. The retained proof contains only counts, hashes, booleans,
+public model ids and meter deltas; no raw OAuth exchange or transcript was logged.
+
 ## Provenance and prior art
 
 The technique is not original to this repository. Public projects —

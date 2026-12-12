@@ -14,6 +14,7 @@ const envKeys = [
   "MISTRAL_VIBE_QUOTA",
   "MISTRAL_VIBE_BASE",
   "MISTRAL_VIBE_HTTP_TIMEOUT_MS",
+  "VIBE_CLI_OIDC_AUDIENCE",
 ];
 
 let root: string;
@@ -27,6 +28,7 @@ beforeEach(() => {
   process.env.USERPROFILE = root;
   process.env.PI_CODING_AGENT_DIR = join(root, "profile");
   process.env.MISTRAL_VIBE_BASE = "https://synthetic-api.test/v1";
+  process.env.VIBE_CLI_OIDC_AUDIENCE = "https://synthetic-api.test";
 });
 
 afterEach(() => {
@@ -79,13 +81,14 @@ test("a non-PAYG or unknown PAYG sign-in emits no credit warning", async () => {
   expect(unknown.messages).toEqual([]);
 });
 
-test("the budget gate says it checks visibility, not key type or future routing", async () => {
-  const error = await loginPlan({
+test("a hidden budget warns that the meter is unknown instead of rejecting the key", async () => {
+  const messages: string[] = [];
+  const credentials = await loginPlan({
     onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "synthetic-key"),
-  }, "api_key", transport({})).catch((caught) => caught as Error);
-  expect(error.message).toContain("This key has no confirmed Vibe budget.");
-  expect(error.message).toContain("checks budget visibility, not key type or future routing");
-  expect(error.message).not.toContain("Studio key");
+    onProgress: (message) => messages.push(message),
+  }, "api_key", transport({}));
+  expect(credentials).toMatchObject({ mode: "api_key", access: "synthetic-key" });
+  expect(messages.some((message) => message.includes("seat meter is unknown"))).toBe(true);
 });
 
 function browserTransport(budget: unknown): typeof fetch {
@@ -105,21 +108,22 @@ function browserTransport(budget: unknown): typeof fetch {
     if (url === "https://console.mistral.ai/api/vibe/sign-in/synthetic-process/exchange") {
       return json({ api_key: "synthetic-key" });
     }
+    if (url.endsWith("/models")) return json({ data: [] });
     if (url.endsWith("/billing/budget")) return json(budget);
     if (url.endsWith("/billing/subscription")) return json({ plan_name: "EDU" });
     throw new Error(`unexpected synthetic request: ${url}`);
   }) as typeof fetch;
 }
 
-test("the browser gate message matches the user-guide example", async () => {
-  const error = await loginPlan({
+test("a browser key with a hidden budget stores and warns", async () => {
+  const messages: string[] = [];
+  const credentials = await loginPlan({
     onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "1"),
     onAuth: () => {},
-    onProgress: () => {},
-  }, "browser", browserTransport({})).catch((caught) => caught as Error);
-  expect(error.message).toBe(
-    "This browser sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat. This gate checks budget visibility, not key type or future routing.",
-  );
+    onProgress: (message) => messages.push(message),
+  }, "browser", browserTransport({}));
+  expect(credentials).toMatchObject({ mode: "api_key", access: "synthetic-key" });
+  expect(messages.some((message) => message.includes("seat meter is unknown"))).toBe(true);
 });
 
 const methods = ["browser", "api_key", "device_code"] as const;
@@ -209,7 +213,7 @@ for (const method of methods) {
       expect(error.message).toBe("network must not be used");
       expect(state.calls.length).toBeGreaterThan(0);
     } else {
-      expect(error.message).toBe("Vibe plan sign-in failed: network must not be used");
+      expect(error.message).toBe("Vibe plan sign-in failed: OIDC discovery did not answer");
       expect(state.calls.length).toBeGreaterThan(0);
     }
   });

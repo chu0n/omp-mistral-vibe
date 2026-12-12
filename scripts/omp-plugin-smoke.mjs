@@ -133,7 +133,7 @@ const LIVE_CATALOGUE = {
 };
 
 function startStub() {
-  const state = { mode: "live", requests: [] };
+  const state = { mode: "live", requests: [], toolCalls: 0 };
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -198,6 +198,37 @@ function startStub() {
       model: "mistral-large-4-0",
     };
     res.writeHead(200, { "content-type": "text/event-stream" });
+    if (state.mode === "empty") {
+      // Zero bytes then EOF: the reproduced stock false-success.
+      res.end();
+      return;
+    }
+    if (state.mode === "truncated") {
+      // Establish a real SSE response, then end inside a frame without a finish marker.
+      res.write(sse({ ...base, choices: [{ index: 0, delta: { content: "partial" }, finish_reason: null }] }));
+      res.end('data: {"choices":[{"index":0,"delta":{"content":"unfinished');
+      return;
+    }
+    if (state.mode === "no-usage") {
+      res.write(sse({ ...base, choices: [{ index: 0, delta: { content: [{ type: "text", text: "no-usage-ok" }] }, finish_reason: null }] }));
+      res.write(sse({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }));
+      res.end("data: [DONE]\n\n");
+      return;
+    }
+    if (state.mode === "tool" && state.toolCalls++ === 0) {
+      res.write(sse({
+        ...base,
+        choices: [{
+          index: 0,
+          delta: { tool_calls: [{ index: 0, id: "call_smoke_1", type: "function", function: {
+            name: "read", arguments: JSON.stringify({ path: toolTarget }),
+          } }] },
+          finish_reason: "tool_calls",
+        }],
+      }));
+      res.end("data: [DONE]\n\n");
+      return;
+    }
     res.write(sse({
       ...base,
       choices: [{
@@ -223,6 +254,7 @@ function startStub() {
       requests: state.requests,
       setMode(mode) {
         state.mode = mode;
+        state.toolCalls = 0;
       },
     }));
   });
@@ -231,6 +263,10 @@ function startStub() {
 const tempRoot = mkdtempSync(join(tmpdir(), "omp-plugin-smoke-"));
 const profiles = [];
 let stub;
+const toolTarget = join(tempRoot, "tool-target.txt");
+writeFileSync(toolTarget, "tool-marker-ok");
+const greedyConfig = join(tempRoot, "greedy.yml");
+writeFileSync(greedyConfig, "temperature: 0\n");
 
 async function prepareProfile(tag, packedDir, credentialFile) {
   const profile = `plugin-smoke-${tag}-${randomBytes(3).toString("hex")}`;
@@ -379,7 +415,7 @@ try {
   assert.equal(byId("mistral-large-4-0")?.pricingStatus, "fixed");
   assert.deepEqual(byId("mistral-large-4-0")?.cost, { input: 0.7, output: 2.1, cacheRead: 0.07, cacheWrite: 0 });
   assert.equal(byId("vendor-new-model")?.pricingStatus, "unknown");
-  assert.equal(byId("vendor-new-model")?.contextWindow, null);
+  assert.equal(byId("vendor-new-model")?.contextWindow, 123_456);
   assert.equal(byId("vendor-new-model")?.maxTokens, null);
   console.log("PASS default-live discovery and pricing projection");
 
@@ -424,17 +460,18 @@ try {
     assert.equal(sent.body.model, "mistral-large-4-0");
     assert.equal(sent.body.stream, true);
     assert.equal(sent.body.temperature, 1);
+    assert.equal("top_p" in sent.body, false);
     assert.equal(sent.body.metadata.client_name, "vibe_client");
     assert.equal(sent.body.metadata.call_source, "vibe_code");
     assert.match(sent.body.metadata.session_id, /^[A-Za-z0-9._:-]+$/);
-    assert.match(sent.body.metadata.message_id, /^user-turn-[0-9a-f]{32}-1$/);
+    assert.match(sent.body.metadata.message_id, /^user-turn-[0-9a-f]{32}$/);
     assert.equal(sent.body.messages.at(-1).role, "user");
     assert.equal("store" in sent.body, false);
     assert.equal("prompt_cache_key" in sent.body, false);
     assert.equal("thinking" in sent.body, false);
     assert.equal(sent.headers.authorization, "Bearer smoke-access");
     assert.equal(sent.headers["x-affinity"], sent.body.metadata.session_id);
-    assert.equal(sent.headers["user-agent"], "mistral-client-python/Mistral-Vibe/3.2.1");
+    assert.equal(sent.headers["user-agent"], "mistral-client-python/Mistral-Vibe/3.2.2");
   }
 
   function lastChatRequest(since) {
@@ -470,6 +507,148 @@ try {
   const staticSent = lastChatRequest(before);
   assertTurnBody(staticSent);
   console.log("PASS static turn provider headers against local stub");
+
+  // The public extension flag is the opt-in explicit cap: unlike the default
+  // row cap it reaches the wire, and it is never implicit.
+  stub.setMode("live");
+  before = stub.requests.length;
+  const cappedTurn = await ompRun(live.profile, [
+    "--no-session", "--offline", "-p", "smoke",
+    "--model", "mistral-vibe/mistral-large-4-0",
+    "--mistral-vibe-max-tokens", "4096",
+  ], live.env);
+  assert.match(cappedTurn.stdout, /smoke-ok/);
+  const capped = lastChatRequest(before);
+  assert.equal(capped.body.max_tokens, 4096);
+  console.log("PASS explicit CLI cap reaches the wire");
+
+  // A reviewed row publishes 128k output; the host's 64k default must not cap
+  // it. Static membership keeps the reviewed row resolvable after the empty
+  // catalogue gate retires the live roster.
+  stub.setMode("live");
+  before = stub.requests.length;
+  await ompRun(live.profile, [
+    "--no-session", "--offline", "-p", "smoke",
+    "--model", "mistral-vibe/deepseek-v4-1-flash-1017",
+    "--mistral-vibe-max-tokens", "128000",
+  ], { ...live.env, MISTRAL_VIBE_LIVE_MODELS: "0" });
+  assert.equal(lastChatRequest(before).body.max_tokens, 128000);
+  console.log("PASS published 128k cap reaches the wire");
+
+  // Greedy sampling reaches the wire at full nucleus.
+  stub.setMode("live");
+  before = stub.requests.length;
+  await ompRun(live.profile, [
+    "--no-session", "--offline", "-p", "smoke",
+    "--model", "mistral-vibe/mistral-large-4-0",
+    "--config", greedyConfig,
+  ], live.env);
+  const greedy = lastChatRequest(before);
+  assert.equal(greedy.body.temperature, 0);
+  assert.equal(greedy.body.top_p, 1);
+  console.log("PASS greedy temperature 0 forces top_p 1");
+
+  // Always-reasoning rows resolve "off" to their lowest level host-side.
+  stub.setMode("live");
+  before = stub.requests.length;
+  const offTurn = await ompRun(live.profile, [
+    "--no-session", "--offline", "-p", "smoke",
+    "--model", "mistral-vibe/mistral-large-4-0", "--thinking", "off",
+  ], live.env);
+  assert.match(offTurn.stdout, /smoke-ok/);
+  const offSent = lastChatRequest(before);
+  assert.equal(offSent.body.reasoning_effort, "low");
+  assert.equal("thinking" in offSent.body, false);
+  console.log("PASS always-reasoning off resolves to the lowest effort");
+
+  // A none-capable row still disables reasoning with "none".
+  stub.setMode("live");
+  before = stub.requests.length;
+  const noneTurn = await ompRun(live.profile, [
+    "--no-session", "--offline", "-p", "smoke",
+    "--model", "mistral-vibe/mistral-medium-latest", "--thinking", "off",
+  ], { ...live.env, MISTRAL_VIBE_LIVE_MODELS: "0" });
+  assert.match(noneTurn.stdout, /smoke-ok/);
+  assert.equal(lastChatRequest(before).body.reasoning_effort, "none");
+  console.log("PASS none-capable off keeps none");
+
+  // A tool round trip keeps one turn identity and flips call_type.
+  stub.setMode("tool");
+  before = stub.requests.length;
+  const toolTurn = await ompRun(live.profile, [
+    "--no-session", "--offline", "-p", "read the marker",
+    "--model", "mistral-vibe/mistral-large-4-0",
+    "--tools", "read", "--approval-mode", "yolo", "--cwd", tempRoot,
+  ], live.env);
+  assert.match(toolTurn.stdout, /smoke-ok/);
+  const chat = stub.requests.slice(before)
+    .filter((request) => request.method === "POST" && String(request.url).includes("/chat/completions"));
+  assert.equal(chat.length, 2, "one tool call must produce exactly two model requests");
+  assert.equal(chat[0].body.metadata.call_type, "main_call");
+  assert.equal(chat[1].body.metadata.call_type, "secondary_call");
+  assert.equal(chat[1].body.metadata.message_id, chat[0].body.metadata.message_id);
+  assert.ok(chat[1].body.messages.some((message) =>
+    message.role === "tool" && JSON.stringify(message).includes("tool-marker-ok")));
+  console.log("PASS tool round trip keeps identity and flips call_type");
+
+  function jsonEvents(stdout) {
+    return stdout.split(/\r?\n/).filter(Boolean).flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return [];
+      }
+    });
+  }
+  function assistantEnds(stdout) {
+    return jsonEvents(stdout)
+      .filter((event) => event?.type === "message_end" && event.message?.role === "assistant")
+      .map((event) => event.message);
+  }
+
+  // A missing usage frame is reported as unknown, not zero.
+  stub.setMode("no-usage");
+  const missingUsage = await ompRun(live.profile, [
+    "--no-session", "--offline", "-p", "smoke", "--mode", "json",
+    "--model", "mistral-vibe/mistral-large-4-0",
+  ], live.env);
+  const missingEnd = assistantEnds(missingUsage.stdout).at(-1);
+  assert.equal(missingEnd?.stopReason, "stop");
+  assert.equal(missingEnd?.usage?.tokensMissing, true);
+  assert.match(JSON.stringify(missingEnd?.content), /no-usage-ok/);
+  console.log("PASS missing usage is reported as unknown");
+
+  // A zero-byte successful EOF is rejected instead of committing an empty turn.
+  stub.setMode("empty");
+  const emptyTurn = await ompRun(live.profile, [
+    "--no-session", "--offline", "-p", "smoke", "--mode", "json",
+    "--model", "mistral-vibe/mistral-large-4-0",
+  ], live.env).catch((error) => error);
+  assert.equal(emptyTurn.code, 1, "an incomplete stream must fail the CLI turn");
+  const emptyEnd = assistantEnds(emptyTurn.stdout).at(-1);
+  assert.equal(emptyEnd?.stopReason, "error");
+  assert.match(String(emptyEnd?.errorMessage), /finish_reason or \[DONE\]/);
+  console.log("PASS zero-byte EOF is an incomplete-stream error");
+
+  // Truncated framing keeps failing as a stream error, never a success. The
+  // empty gate above retired the live roster, so name the reviewed row
+  // explicitly instead of resolving it from discovery.
+  stub.setMode("truncated");
+  const truncated = await ompRun(live.profile, [
+    "--no-session", "--offline", "-p", "smoke", "--mode", "json",
+    "--model", "mistral-vibe/mistral-large-4-0",
+  ], { ...live.env, MISTRAL_VIBE_LIVE_MODELS: "0" }).catch((error) => error);
+  assert.equal(truncated.code, 1, "a truncated stream must fail the CLI turn");
+  const truncatedEnds = assistantEnds(truncated.stdout);
+  assert.ok(truncatedEnds.length > 0, "the truncated turn must commit an error message");
+  for (const end of truncatedEnds) assert.equal(end.stopReason, "error");
+  assert.match(
+    String(truncatedEnds.at(-1)?.errorMessage),
+    /stream closed before a finish_reason was received/,
+  );
+  console.log("PASS truncated framing stays an error");
+
+  stub.setMode("live");
 
   // A decline is a real terminal choice: no request and no stored credential.
   const decline = await preparePluginProfile("login-decline", packedDir);

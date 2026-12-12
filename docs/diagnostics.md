@@ -97,22 +97,21 @@ controlled comparison below and keep `inconclusive` as a valid result.
 | Message | Cause | Action |
 |---|---|---|
 | `Vibe API key rejected (HTTP 401)` | The pasted key is invalid, revoked, or not a Vibe key | Generate a new key from Code › Vibe CLI; the plugin validates with `GET /models` before storing anything |
-| `This key has no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat. This gate checks budget visibility, not key type or future routing.` | The key authenticates, but the budget endpoint returned no seat meter | The gate confirms only that the credential can read a positive Vibe budget now. It does not prove key type or future routing |
-| `Vibe plan key sign-in could not confirm the Vibe budget (<detail>)...` | The budget read failed; this says nothing about entitlement | Retry `/login`; run `/mistral-vibe doctor` if it persists. The gate checks visibility, not key type or future routing |
+| Budget meter unavailable after sign-in | The credential authenticated, but usage is hidden by permissions or temporarily unavailable | The meter stays unknown; do not infer billing or re-login solely to make a meter appear |
+| Browser approval followed by an OIDC error | Callback, code exchange, signature/claim validation, tenant lookup or storage did not finish | Read the sanitized stage/code; approval alone is not successful credential storage |
+| OIDC callback port `8766` is busy | Another local listener already owns the registered redirect port | Stop only your own stale login or choose device code; do not kill an unrelated listener or reuse an old authorization URL |
 | `Vibe workspace discovery failed (HTTP <code>)` | `GET /users/me/workspaces` failed during sign-in | `5xx` is upstream, `401` is the fresh id token; retry, then treat as an outage |
 | `Vibe account has no workspace to bill` | The account lists no workspace for this client | Choose or create a workspace, then sign in again |
 | `Vibe plan sign-in returned no refresh token` | The grant did not include `offline_access` | Check the scope override; the default scope includes it |
 | `Vibe plan sign-in timeout: device approval did not finish in time` | The code expired before approval | Run `/login` again |
 | `Vibe plan sign-in failed: <detail>` | The issuer returned an OAuth error | Read the detail; a denied approval is final, a `5xx` is worth one retry |
 | `Mistral Vibe sign-in cancelled: risk not accepted` | The account-risk gate was left blank or answered `no` | Nothing was sent; answer `yes` to continue |
-| `Sign-in method is not 1 (browser), 2 (API key) or 3 (device code)` | The method prompt got an answer that names no method | Nothing was sent; answer `1`, `2`, `3`, or the method name |
+| Sign-in method not recognized | The prompt answer names no available method | Select the displayed browser OIDC, API-key, device-code or legacy console-key method |
 
-All three methods store into the same `mistral-vibe` credential and send the same
-shaped request. An API-key credential is the recommended end state because it
-removes an entire failure class: no refresh token, so it cannot be rotated, lost
-in flight, or trip the five-minute block. Use browser sign-in to mint one, or
-paste an existing Vibe key; keep the device grant for hosts where the browser flow
-cannot run.
+All methods use the `mistral-vibe` provider and the same request contract.
+Browser OIDC follows Vibe 3.2.2's default; device code is the explicit headless
+alternative. API keys remain an explicit long-lived option without rotation.
+A failed OIDC attempt does not silently switch to a key or a different account.
 
 A key is not automatically a seat credential. The vendor decides the allowance;
 the request shape is the measured marker, not a controllable guarantee. Mistral's
@@ -192,6 +191,11 @@ order is deliberate and the failure is reported without spending the token:
 Vibe tenant is not cached (<detail>). Run /login mistral-vibe again; the refresh token was not used.
 ```
 
+An uncertain refresh also quarantines that grant locally. A temporary OMP block
+expiring does not make the grant safe to retry. Do not delete quarantine state or
+copy the old grant to another profile to bypass it; use a fresh sign-in.
+A read-only profile or credential directory must be made writable before refresh.
+
 A refresh that throws makes OMP block the provider for five minutes, with scope
 `oauth-refresh-failure`. While the block is active, OMP answers
 `No API key found for mistral-vibe` without calling Mistral. The block is the
@@ -226,10 +230,10 @@ block is written. A successful sign-in replaces the credential and clears the
 block early, which is the only action that fixes the cause rather than the symptom.
 Clear a block to test whether the block was the whole problem, not as a repair.
 
-A block can only come from the device-grant credential. Browser and key paths have
-no refresh step.
+Browser OIDC and device OIDC both rotate refresh tokens. Explicit API-key and
+legacy console-key sign-ins have no token refresh step.
 
-A device-grant refresh is not host-independent. It needs the OIDC issuer for
+An OIDC refresh is not host-independent. It needs the OIDC issuer for
 discovery and the token POST, and the API base for workspace discovery when neither
 the credential nor the cache has a tenant. Do not point `MISTRAL_VIBE_BASE` at a
 temporary capture proxy, a stopped local server, or an untrusted host during a
@@ -314,7 +318,7 @@ Through the standalone proxy the same failure arrives as a `400` with code
 | Thinking text is missing, including under a print-thoughts run | `compat.mistralReasoningContentParts` is absent or false | Set it on every model; it is the only switch that parses typed thinking parts |
 | Thinking appears for part of the answer only | A host that expects a string in `delta.content` drops the mixed list that closes reasoning and starts the text | Accept both a list and a string; the stream moves through three phases |
 | The thinking picker offers a rejected level | Model effort mapping or the prepared-payload clamp is wrong | Check the reviewed ladder and actual request effort; do not replace utility effort with session picker state |
-| `off` still produces reasoning | The model has no `none` level, so `off` omits `reasoning_effort` and the server default applies | Expected for the models whose ladder starts at `low` |
+| `off` still produces reasoning | The model has no `none` level; native OMP and the proxy use its lowest positive effort | Expected for always-reasoning models; use a `none`-capable model to disable reasoning |
 | A model disappears from `omp models` | A successful live roster omitted it, the plugin is not linked, or no credential exists | Check `/mistral-vibe status`; re-link or sign in if the roster source is not live |
 | `/mistral-vibe status` says `live, empty` | The seat returned a successful empty roster for this credential | Expected; it is not a network failure and does not fall back |
 | `/mistral-vibe status` says `reviewed fallback` or `cached live roster` | Discovery failed and the last usable roster is in use | Read the status detail; fix connectivity or the credential |

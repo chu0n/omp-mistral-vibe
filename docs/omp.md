@@ -2,10 +2,10 @@
 
 The plugin registers Mistral Vibe as an ordinary Oh My Pi (OMP) provider. This
 page records the host surface it depends on, what that surface accepts, and how to
-re-check it on a new host release. The current checkout (`0.3.0`) was tested on
-OMP `19.4.9`, including native request limits, cancellation, retry, catalogue,
-TUI, and live seat-billing controls. Earlier `19.4.8` and older observations
-remain historical; see
+re-check it on a new host release. The current integration targets stock
+OMP `19.5.0`; its provider, stream, model and auth mechanisms were checked with
+loopback consumer probes. The earlier `19.4.9` and `19.4.8` runtime and billing
+controls remain historical; see
 [evidence.md](evidence.md#r10-omp-1949-compatibility-recheck).
 
 OMP's runtime behavior is the contract. The published type definitions are not:
@@ -23,14 +23,15 @@ it is marked as measured.
 | `extensions/lib/provider.ts` | The provider record: reviewed/default membership, optional live discovery, metadata block, header function, per-model compat flags, login entry, and `oauth.modifyModels`. |
 | `extensions/lib/catalog.ts` | Reviewed membership and policy; optional live fetch, boundary validation, enrichment, unknown rows, identity-scoped roster cache, and failure handling. |
 | `extensions/lib/request.ts` | The per-call rewrite: turn classifier, `reasoning_content` strip, `thinking` removal, strict privacy, and the per-row effort clamp. |
-| `extensions/lib/native.ts` | Composes payload callbacks, applies the selected credential's tenant, passes the active row's ladder, shapes last, and delegates once to the host's guarded OpenAI adapter. |
+| `extensions/lib/native.ts` | Composes payload callbacks, applies selected-credential tenant and user-turn identity, shapes last, and forwards the public native stream with honest missing-usage and empty-EOF handling. |
 | `extensions/lib/usage.ts` | Reads selected-credential quota through the host and returns scoped native usage reports without treating informational counters as enforcement. |
-| `extensions/lib/plan.ts` | Risk gate and method menu, three sign-in flows, refresh, tenant discovery and cache, quota cache, and the bounded request deadline wiring. |
+| `extensions/lib/plan.ts` | Risk gate and explicit method menu, OIDC/key sign-in, bound refresh, tenant discovery and cache, quota cache, and request deadlines. |
 | `extensions/lib/browser-signin.ts` | Console PKCE: URL validation, polling, retry/backoff, API-key exchange. |
-| `extensions/lib/device-auth.ts` | OIDC discovery and the experimental device grant. |
+| `extensions/lib/browser-oidc.ts`, `oidc.mjs` | Loopback browser PKCE, shared strict discovery/JWT validation, audience destination policy and bound rotating refresh. |
+| `extensions/lib/device-auth.ts` | OIDC device grant with interval, cancellation and issuer-lifetime bounds. |
 | `extensions/lib/http.ts`, `branding.ts` | One deadline per outbound extension call; the wordmark above command output. |
 | Local state | Tenant metadata, quota metadata, live-roster cache, and display preferences. All are identity-suffixed, written `0600`, and hold no token. |
-| Proxy | A separate Node server with its own credential, roster, and tests. No shared import. |
+| Proxy | Optional separate Node server with its own credential and roster store; shares OIDC validation rather than duplicating it. It is not part of native turns. |
 
 Dependencies point one way. `index.ts` calls the modules; `request.ts` and
 `provider.ts` call `catalog.ts` for the reviewed fallback and projection;
@@ -68,12 +69,12 @@ pi.registerProvider("mistral-vibe", {
 | `models` | Live default registers a bootstrap row and discovery replaces membership; `MISTRAL_VIBE_LIVE_MODELS=0` uses reviewed rows |
 | `fetchDynamicModels` | Registered by default. Receives the resolved key; stock hosts pass no abort signal and do not cancel discovery on a session switch or shutdown. The extension aborts its own in-flight fetch on those events. A newer host may pass `{ apiKey, baseUrl, signal }`; it is combined with the lifecycle signal |
 | `oauth.login` / `refreshToken` / `getApiKey` | The login handler, the refresh before expiry, and the request bearer from a stored credential |
-| `oauth.modifyModels` | Restores per-row `pricingStatus`, and null unreviewed caps/context, after the host rebuilds its allowlisted rows. Browser/pasted keys are stored as OAuth-shaped credentials with `mode: "api_key"` so this supported hook runs |
+| `oauth.modifyModels` | Restores per-row pricing state, vendor context and unknown output caps after host projection. Console-minted/pasted keys use OAuth shape with `mode: "api_key"` so this supported hook runs |
 | `stream` | Provider-scoped wrapper around prepared model/API-mapped options; delegates once to the public adapter |
 | `usage` | Selected-credential native usage reports consumed by OMP and the thin footer |
 
 `dynamicModelsCacheScope` appears in some host type definitions and is inert:
-stock `19.4.9` has no consumer. The extension does not register it; its own roster
+stock `19.5.0` still has no consumer. The extension does not register it; its own roster
 cache is scoped regardless, so nothing depends on that hook.
 
 Handler signatures are looser in practice than the types suggest. The host calls
@@ -115,7 +116,7 @@ only for a static `models` list, so a dynamic-only provider cannot use it.
 
 The default uses live membership. `oauth.modifyModels` replaces the host's
 provider-keyed cached rows with the current credential's scoped roster and
-restores per-row pricing and null unreviewed limits after the host allowlist
+restores per-row pricing, supplied vendor context and unknown output limits after the host allowlist
 rebuild. It registers a bootstrap row so the modifier is installed, then discovery
 replaces the row set. `MISTRAL_VIBE_LIVE_MODELS=0` selects the deterministic
 reviewed table, which avoids discovery, host cache, and the cancellation signal.
@@ -267,7 +268,7 @@ then adds only the selected credential's tenant. Plain keys have no tenant.
 `oauth.getApiKey` registers that exact binding; OAuth login/refresh objects also
 carry standard account/org/project identity, and both the request bearer and
 refresh prefer the host's normalized `orgId`/`projectId` over the custom shadow
-tenant. Browser/manual key strings remain plain strings.
+tenant. Console-minted and manual keys use `mode: "api_key"`; their request bearers have no OIDC tenant.
 Doctor resolves only the selected key's explicit tenant. No ambient memo or unbound
 metadata file can supply another account's headers.
 
@@ -275,12 +276,14 @@ metadata file can supply another account's headers.
 
 | Component | Version | Kind | Consequence |
 |---|---|---|---|
-| OMP | 19.4.9 | Tested host | Guarded native stream, catalogue A–E, TUI, request limits, and live seat billing. Remaining stock limits are listed above |
+| OMP | 19.5.0 | Current integration target | Public native stream/provider/auth probes; remaining stock seams are listed above |
+| OMP | 19.4.9 | Historical tested host | Guarded stream, catalogue, TUI, request limits and dated live billing controls |
 | OMP | 19.4.8 | Historical tested host | Joined host/TUI controls, browser login, six live catalogue turns. Superseded by 19.4.9 for current support |
 | OMP | 19.4.1–19.4.5 | Supported surface | Same extension surface; `19.4.5` is the negative control for the `model_length` stop |
 | OMP | 18.14.0 or newer | Minimum for typed thinking parts | The compat key exists from this release; older hosts lose reasoning text |
 | OMP type definitions | 1.7.0 | Reference only | Separate version scheme; describes keys the host never reads |
-| Vibe CLI | 3.2.1 | Wire reference only | The request shape and billing block mirror this build |
+| Vibe CLI | 3.2.2 | Current wire/auth reference | Source-audited greedy sampling and OIDC; independent real browser login and rotating refresh validated |
+| Vibe CLI | 3.2.1 | Historical wire reference | Original request and billing captures |
 | Mistral API | `https://api.mistral.ai/v1` | Vendor contract | Field strictness and the allowance split are the vendor's |
 
 Earlier versions are not maintained. The extension's own version is in
@@ -392,13 +395,16 @@ outcome comes before adjusting the provider.
 | Gap | Effect | Workaround |
 |---|---|---|
 | Legacy API-key label | A multi-account store can skip the session-start migration | Re-login once; a single row is migrated automatically |
-| Live discovery cache (about two hours) | In live mode (the default), plain `omp models` can show a previous credential's roster | `session_start` and the modifier replace it with the scoped roster; set `MISTRAL_VIBE_LIVE_MODELS=0` for the reviewed table |
+| Live discovery cache (about two hours) | Plain `omp models` can retain cached membership after a login or vendor update | Run the native `omp models refresh`; session startup also refreshes online. The credential-scoped modifier prevents another account's cached membership from becoming authoritative |
 | Read-only roster cache | A rejection or failed replacement retires that scope in memory. Past 64 retirements that cannot remove their file, the process refuses every cached roster (and cannot fall back to disk after a permissions fix) until it restarts | Fix the file permissions and restart the host; the trust loss is process-lifetime by design |
 | Unusable or contended coordination store | If the SQLite store cannot be opened, or another writer holds it past the 500 ms budget, the attempt has no durable order and skips roster writes; live replies still return and a rejection retires the scope in memory only. Lock attempts are non-blocking slices with timer retries, so the host event loop, footer deadline, and cancellation keep running | Keep the cache directory writable. Leftover `.lock` files from older versions are inert and need no cleanup |
 | Mixed plugin versions | The durable generation orders attempts only between processes that use it; a pre-SQLite process still writing the same profile is not coordinated | Run one plugin version per profile |
 | Discarded evidence floor | Bounded cleanup can discard the per-scope row an old in-flight attempt would need; attempts at or below the discarded floor are refused conservatively, so that reply answers live but is not cached | Start a new discovery; its generation is above the floor and is cached normally |
-| No host cancellation signal at the 15 s deadline | Stock `19.4.9` and upstream main create a discovery-timeout signal but do not pass it to `fetchDynamicModels`, so the plugin finishes at 12 s to cancel the socket itself. A delayed credential lookup cannot start a refresh after the session ends | Set `MISTRAL_VIBE_LIVE_MODELS=0` to avoid discovery, or raise `MISTRAL_VIBE_HTTP_TIMEOUT_MS` above real latency |
+| No host cancellation signal at the 15 s deadline | Stock `19.5.0` creates a discovery-timeout signal but does not pass it to `fetchDynamicModels`, so the plugin finishes at 12 s to cancel the socket itself. A delayed credential lookup cannot start a refresh after the session ends | Set `MISTRAL_VIBE_LIVE_MODELS=0` to avoid discovery, or raise `MISTRAL_VIBE_HTTP_TIMEOUT_MS` above real latency |
 | Discovery survives session switch/shutdown in stock host | OMP does not cancel runtime discovery on `session_switch`/`session_shutdown`; the plugin aborts its own in-flight catalogue fetch on both. This is plugin-local lifecycle cancellation, not host-request cancellation; a stale attempt writes no roster or status | None required; a host that forwards `context.signal` can replace the plugin-local signal |
+| Session-pinned account versus model projection | The host gives `modifyModels` its default OAuth account, not the session's pin. Picker membership can differ from the account used for the actual request; request and usage tenants still follow the selected bearer | Use one account per profile when account-specific membership differs; a session-aware projection needs a host API |
+| Lost rotating response | Local write-ahead state prevents recorded grants from being replayed, but cannot recover a replacement the issuer committed and never delivered | Sign in afresh; keep safety state and the credential store writable |
+| Vendor billing and cache policy | Client metadata cannot contractually guarantee an allowance or an undocumented prompt-cache lifetime | Treat measured attribution as dated evidence, retain risk consent, and use native cost/compaction settings without inventing a vendor TTL |
 | Reviewed enrichment drift | A price, name, or output policy can lag the vendor page | Re-read the seat catalogue and vendor pages before a release; membership needs no release |
 | Monthly footer | Native whitelist excludes `mistral-vibe` | Keep the thin footer consuming native reports |
 | PAYG/informational limits | Host lacks informational-only limit semantics | Enforce only explicit non-PAYG seat; keep other counters in metadata/notes |
