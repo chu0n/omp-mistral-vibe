@@ -29,6 +29,9 @@ type RegisteredProvider = {
 mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
   streamOpenAICompletions: () => { throw new Error("Cancellation tests must not invoke inference"); },
 }));
+mock.module("@oh-my-pi/pi-ai", () => ({
+  createAssistantMessageEventStream: () => { throw new Error("Cancellation tests must not invoke inference"); },
+}));
 
 type Stub = {
   server: Server;
@@ -132,6 +135,8 @@ async function loadProviderConfig(): Promise<{
       hooks[name] = handler;
     },
     registerCommand: () => {},
+    registerFlag: () => {},
+    getFlag: () => undefined,
     getThinkingLevel: () => "high",
   } as never);
   return {

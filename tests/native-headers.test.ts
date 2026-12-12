@@ -2,9 +2,9 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import type { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/register-builtins";
 import { createPlanStream } from "../extensions/lib/native.js";
+import { testStream } from "./native-stream-fixture.js";
 import {
   BOOTSTRAP_MODEL_ID,
   PLAN_PROVIDER_ID,
@@ -76,9 +76,9 @@ test("the native dispatch stamps live-row identity and request affinity", () => 
   let sent: Record<string, string> | undefined;
   const native = ((_model, _context, options) => {
     sent = options?.headers;
-    return {} as AssistantMessageEventStream;
+    return testStream();
   }) as typeof streamOpenAICompletions;
-  createPlanStream(native)(row, { messages: [] } as never, {
+  createPlanStream(native, testStream)(row, { messages: [] } as never, {
     apiKey: credentials.access,
     sessionId: "host-session",
   } as never);

@@ -1,15 +1,15 @@
 /**
  * Vibe plan (OIDC) sign-in through the device grant.
  *
- * The browser grant Vibe 3.2.1 implements is rejected by the authorization
- * server (`invalid_client` after sign-in), but the same public client works on
- * the device endpoint: the user approves a short code and this exchanges it for
- * OIDC tokens. The caller keeps the tokens, so nothing here needs Vibe
- * installed.
+ * The browser OIDC flow is the default; this device grant stays as an explicit
+ * headless alternative. The user approves a short code and the same public
+ * client exchanges it for OIDC tokens. The caller keeps the validated tokens,
+ * so nothing here needs Vibe installed.
  */
 
 import { setTimeout as delay } from "node:timers/promises";
 import { boundedSignal, httpTimeoutMs, readBoundedJson } from "./http.js";
+import { OidcError, discover, validateIdToken } from "./oidc.mjs";
 
 const DEFAULT_ISSUER = "https://auth.mistral.ai";
 const DEFAULT_CLIENT_ID = "829da7e7-628f-4795-829a-8cca609c76d4";
@@ -52,11 +52,6 @@ export interface DeviceLoginResult {
   tokens?: DeviceTokens;
 }
 
-interface OidcMetadata {
-  deviceEndpoint: string;
-  tokenEndpoint: string;
-}
-
 /** Read the OIDC settings Vibe itself would use, so tokens stay interchangeable. */
 export function oidcSettings(env: NodeJS.ProcessEnv = process.env): {
   issuer: string;
@@ -70,58 +65,6 @@ export function oidcSettings(env: NodeJS.ProcessEnv = process.env): {
     audience: env.VIBE_CLI_OIDC_AUDIENCE?.trim() || DEFAULT_AUDIENCE,
     scope: env.VIBE_CLI_OIDC_SCOPE?.trim() || DEFAULT_SCOPE,
   };
-}
-
-/** The endpoints the device grant and the refresh use; discovery changes rarely. */
-const metadataCache = new Map<string, { at: number; value: OidcMetadata }>();
-const METADATA_TTL_MS = 60 * 60 * 1_000;
-
-export async function oidcEndpoints(
-  issuer: string,
-  doFetch: typeof fetch = fetch,
-  signal?: AbortSignal,
-): Promise<OidcMetadata> {
-  signal?.throwIfAborted();
-  const cached = metadataCache.get(issuer);
-  if (cached && Date.now() - cached.at < METADATA_TTL_MS) return cached.value;
-
-  let response: Response | undefined;
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      response = await doFetch(`${issuer}/.well-known/openid-configuration`, {
-        signal: boundedSignal(signal),
-      });
-      if (response.status < 500 && response.status !== 429) break;
-      lastError = new Error(`HTTP ${response.status}`);
-      await response.body?.cancel();
-    } catch (error) {
-      signal?.throwIfAborted();
-      lastError = error;
-    }
-    if (attempt < 2) await delay(400 * 2 ** attempt, undefined, { signal });
-  }
-  if (!response) {
-    throw lastError instanceof Error ? lastError : new Error("OIDC discovery unreachable");
-  }
-  if (!response.ok) throw new Error(`OIDC discovery failed (HTTP ${response.status})`);
-  const payload = (await readBoundedJson(response)) as {
-    device_authorization_endpoint?: unknown;
-    token_endpoint?: unknown;
-  };
-  signal?.throwIfAborted();
-  if (
-    typeof payload.device_authorization_endpoint !== "string" ||
-    typeof payload.token_endpoint !== "string"
-  ) {
-    throw new Error("OIDC discovery does not advertise a device grant");
-  }
-  const value = {
-    deviceEndpoint: payload.device_authorization_endpoint,
-    tokenEndpoint: payload.token_endpoint,
-  };
-  metadataCache.set(issuer, { at: Date.now(), value });
-  return value;
 }
 
 /** Sign in with the device grant and persist the resulting tokens. */
@@ -148,7 +91,10 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
   const doFetch = options.fetch ?? fetch;
   const settings = oidcSettings();
   try {
-    const meta = await oidcEndpoints(settings.issuer, doFetch, options.signal);
+    const meta = await discover(settings.issuer, { fetch: doFetch, signal: options.signal });
+    if (!meta.deviceEndpoint) {
+      return { status: "failed", detail: "device authorization is not advertised" };
+    }
     const { payload: started } = await postFormRetry(doFetch, meta.deviceEndpoint, {
       client_id: settings.clientId,
       scope: settings.scope,
@@ -237,19 +183,19 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
       if (poll.error) {
         return { status: "failed", detail: "device authorization was rejected" };
       }
-      const tokens = readTokens(poll, settings);
+      const tokens = await readTokens(poll, settings, meta.jwksUri, doFetch, options.signal);
       if (!tokens) return { status: "failed", detail: "token response lacked an id_token" };
       options.signal?.throwIfAborted();
       return { status: "completed", subject: tokens.subject, tokens };
     }
     return { status: "timeout", detail: "device approval did not finish in time" };
   } catch (error) {
-    // Tell the user which step died; an aborted flow is not a failure of ours.
+    // Tell the user which step died without echoing a transport or server string.
     const detail = options.signal?.aborted
       ? "sign-in cancelled"
-      : error instanceof Error && error.message !== ""
+      : error instanceof OidcError
         ? error.message
-        : "device sign-in failed";
+        : "the authorization server could not be reached";
     return { status: "failed", detail };
   }
 }
@@ -266,6 +212,7 @@ async function postForm(
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(fields).toString(),
+    redirect: "error",
     signal: boundedSignal(
       signal,
       deadline === undefined
@@ -306,50 +253,33 @@ async function postFormRetry(
   return last;
 }
 
-function readTokens(
+async function readTokens(
   payload: Record<string, unknown>,
   settings: { issuer: string; clientId: string; audience: string },
-): DeviceTokens | undefined {
+  jwksUri: string,
+  doFetch: typeof fetch,
+  signal?: AbortSignal,
+): Promise<DeviceTokens | undefined> {
   const idToken = payload.id_token;
   if (typeof idToken !== "string") return undefined;
-  const subject = subjectOf(idToken);
-  if (!subject) return undefined;
+  const { claims } = await validateIdToken({
+    idToken,
+    issuer: settings.issuer,
+    clientId: settings.clientId,
+    jwksUri,
+    fetch: doFetch,
+    signal,
+    accessToken: typeof payload.access_token === "string" ? payload.access_token : undefined,
+    nonceRequired: false,
+  });
   const expiresIn = Number(payload.expires_in ?? 3_600);
   return {
     issuer: settings.issuer,
     clientId: settings.clientId,
     audience: settings.audience,
-    subject,
+    subject: claims.sub,
     refreshToken: typeof payload.refresh_token === "string" ? payload.refresh_token : undefined,
     idToken,
-    expiresAt: Math.floor(Date.now() / 1_000) + (Number.isFinite(expiresIn) ? expiresIn : 3_600),
+    expiresAt: claims.exp,
   };
-}
-
-/** The `exp` claim of an id_token, in epoch seconds. */
-export function expiryOf(idToken: string): number | undefined {
-  const part = idToken.split(".")[1];
-  if (!part) return undefined;
-  try {
-    const payload = JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as {
-      exp?: unknown;
-    };
-    return typeof payload.exp === "number" ? payload.exp : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The `sub` claim of an id_token, or undefined when it cannot be read. */
-export function subjectOf(idToken: string): string | undefined {
-  const part = idToken.split(".")[1];
-  if (!part) return undefined;
-  try {
-    const payload = JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as {
-      sub?: unknown;
-    };
-    return typeof payload.sub === "string" ? payload.sub : undefined;
-  } catch {
-    return undefined;
-  }
 }

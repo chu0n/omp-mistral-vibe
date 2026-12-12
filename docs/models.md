@@ -1,6 +1,6 @@
 # Models, prices, and reasoning
 
-The extension **defaults to the seat's live roster** as membership. Vibe `3.2.1`
+The extension **defaults to the seat's live roster** as membership. Vibe `3.2.2`
 answers `/model-catalog?surface=vibe-code` with the ids the signed-in credential
 may run; `MISTRAL_VIBE_LIVE_MODELS=0` switches to the deterministic reviewed table
 below. The reviewed rows carry what that schema does not — prices, output policy,
@@ -15,7 +15,7 @@ has exactly one zero-rate row, so the reviewed free row renders `free` even for 
 legacy API-key credential. By default, the provider registers a bootstrap row to
 enable OMP's supported `oauth.modifyModels` projection, then removes it; the
 projection restores per-row pricing and null limits after the host allowlist
-rebuild. Browser and pasted keys are stored in OAuth shape with `mode: "api_key"`
+rebuild. Console-minted and pasted keys are stored in OAuth shape with `mode: "api_key"`
 so that live modifier applies.
 
 Default live membership:
@@ -129,7 +129,7 @@ The static opt-out also sets a provider-wide `pricing-status: free` rule. Becaus
 only the reviewed free row has zero rates, it renders correctly without relying on
 the OAuth-only hook, including for a legacy API-key login. In live mode the
 provider registers a non-empty `models` bootstrap and the OAuth-gated modifier;
-browser and pasted Vibe keys are stored as OAuth credentials with
+console-minted and pasted Vibe keys are stored as OAuth credentials with
 `mode: "api_key"`. Every reviewed paid id still needs non-zero `input` and
 `output`.
 
@@ -150,6 +150,9 @@ a request-local model clone and uses `omitMaxOutputTokens` for every implicit
 request, so no planning cap reaches the wire. This matches Vibe 3.2.1: its default
 `output_token_cap()` returns `None` for Mistral even when the model has a known
 maximum. The registry model stays intact, so OMP's context planning still works.
+For an explicit CLI ceiling, use `--mistral-vibe-max-tokens 512`. A smaller
+explicit per-call ceiling wins. This limits requested output, not prompt costs.
+
 A published cap is preserved: rows with one opt into the host's model-max clamp,
 and the host's generic 64 000 ceiling does not shorten a published 128 000.
 
@@ -299,7 +302,7 @@ rule:
 
 ```text
 entry = the active row's live ladder, else the reviewed row for the id
-if level == "off": return "none" if the ladder accepts it, else omit the field
+if level == "off": return "none" if the ladder accepts it, else its lowest positive level
 if the ladder accepts level: return level
 take the highest accepted level at or below the request, ignoring "none";
 if none is at or below, take the lowest accepted positive level
@@ -330,17 +333,18 @@ on GLM and DeepSeek becomes `low` because the clamp rounds down.
 
 ### `off` and models that cannot disable reasoning
 
-Native `compat.reasoningDisableMode: "none-effort"` applies only to Medium and
-DeepSeek, which accept `none`. Other models retain omission for off.
+Native `compat.reasoningDisableMode: "none-effort"` applies to rows that accept
+`none`. For other OpenAI-format reasoning rows, OMP's native default already
+encodes `off` as the lowest supported effort before the payload hook. The proxy
+uses the same effective rule; the plugin does not add another native effort map.
 
 | Behaviour | Models |
 |---|---|
 | `off` sends `reasoning_effort: "none"` | Medium 3.5, DeepSeek V4.1 Flash |
-| `off` omits the field; the vendor default applies | Large 4, GLM 5.3, GLM 5.3 Flash, free GLM Flash |
+| `off` sends the lowest positive effort (`low`) | Large 4, GLM 5.3, GLM 5.3 Flash, free GLM Flash |
 
-For Large 4 the omitted field means `high`, so `off` cannot switch reasoning off
-there. A caller who needs a guaranteed non-reasoning turn must choose Medium 3.5
-or DeepSeek.
+`off` cannot disable reasoning on an always-reasoning model; it minimizes it.
+For a genuinely non-reasoning turn, choose a model whose ladder accepts `none`.
 
 The picker lists `thinking.efforts`, which excludes `none` because OMP sends
 `off` for that state. Every offered level is a vendor level and reaches the wire

@@ -27,12 +27,11 @@ export const planUsageProvider: UsageProvider = {
     const access = credential.type === "oauth" ? credential.accessToken : credential.apiKey;
     if (provider !== PLAN_PROVIDER_ID || !access || (baseUrl && baseUrl !== planBaseUrl())) return null;
     // Standard host ids win; a legacy row falls back to its own credential-bound
-    // tenant cache, never to another account's or an ambient one.
-    const tenant = credential.type === "oauth"
-      ? credential.orgId && credential.projectId
-        ? { organizationId: credential.orgId, workspaceId: credential.projectId }
-        : cachedTenantForAccess(access)
-      : undefined;
+    // tenant cache, never to another account's or an ambient one. A request-key
+    // probe re-types the OIDC bearer as api_key, so the memo serves both types.
+    const tenant = credential.type === "oauth" && credential.orgId && credential.projectId
+      ? { organizationId: credential.orgId, workspaceId: credential.projectId }
+      : cachedTenantForAccess(access);
     // An OAuth token without its selected workspace cannot safely read a seat meter.
     if (credential.type === "oauth" && !tenant) return null;
     const quota = await refreshQuota(access, tenant, ctx.fetch as typeof fetch, signal);
@@ -44,11 +43,8 @@ export const planUsageProvider: UsageProvider = {
     }
     const scope = {
       provider: PLAN_PROVIDER_ID,
-      ...(credential.type === "oauth" ? {
-        accountId: credential.accountId,
-        orgId: tenant?.organizationId,
-        projectId: tenant?.workspaceId,
-      } : {}),
+      ...(credential.type === "oauth" ? { accountId: credential.accountId } : {}),
+      ...(tenant ? { orgId: tenant.organizationId, projectId: tenant.workspaceId } : {}),
     };
     const reset = Date.parse(quota.resetAt);
     const report: UsageReport = {

@@ -3,16 +3,31 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/register-builtins";
-import type { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
+import type {
+  AssistantMessage,
+  AssistantMessageEvent,
+  AssistantMessageEventStream,
+} from "@oh-my-pi/pi-ai";
+import { testStream } from "./native-stream-fixture.js";
+import { DEFAULT_BINDING } from "../extensions/lib/oidc.mjs";
 import { createPlanStream } from "../extensions/lib/native.js";
-import { createPlanProvider, PLAN_PROVIDER_ID } from "../extensions/lib/provider.js";
-import { reviewedCatalogue } from "../extensions/lib/catalog.js";
+import {
+  BOOTSTRAP_MODEL_ID,
+  createPlanProvider,
+  PLAN_PROVIDER_ID,
+  projectLiveModels,
+  projectPlanModels,
+} from "../extensions/lib/provider.js";
+import { catalogueFromLive, reviewedCatalogue } from "../extensions/lib/catalog.js";
 import { readQuota, rememberCredentialTenant, tenantForAccess } from "../extensions/lib/plan.js";
-import { shapeRequestBody } from "../extensions/lib/request.js";
+import { shapeRequestBody, userTurnId } from "../extensions/lib/request.js";
 import { planUsageProvider, usageCredentialKey } from "../extensions/lib/usage.js";
 
 mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
   streamOpenAICompletions: () => { throw new Error("No inference allowed in offline tests"); },
+}));
+mock.module("@oh-my-pi/pi-ai", () => ({
+  createAssistantMessageEventStream: testStream,
 }));
 
 const originalEnv = { ...process.env };
@@ -70,15 +85,15 @@ test("only reviewed none-capable models opt into native none-effort disable mode
 
 test("native wrapper delegates once, composes onPayload, and keeps each selected OAuth tenant", async () => {
   const provider = createPlanProvider();
-  provider.oauth.getApiKey?.({ access: "oauth-a", refresh: "r-a", expires: 1, tenant: tenantA });
-  provider.oauth.getApiKey?.({ access: "oauth-b", refresh: "r-b", expires: 1, tenant: tenantB });
+  provider.oauth.getApiKey?.({ ...DEFAULT_BINDING, access: "oauth-a", refresh: "r-a", expires: 1, tenant: tenantA });
+  provider.oauth.getApiKey?.({ ...DEFAULT_BINDING, access: "oauth-b", refresh: "r-b", expires: 1, tenant: tenantB });
   const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
   // The fake adapter records a native dispatch without parsing or opening a stream.
   const native: typeof streamOpenAICompletions = (...args) => {
     captured.push(args);
-    return {} as AssistantMessageEventStream;
+    return testStream();
   };
-  const stream = createPlanStream(native);
+  const stream = createPlanStream(native, testStream);
   const model = {
     ...reviewedCatalogue().models[0]!, provider: PLAN_PROVIDER_ID, api: "openai-completions", baseUrl: "http://127.0.0.1/v1",
     headers: { ...provider.headers, "X-External-Organization-Id": "wrong", "x-external-workspace-id": "wrong" },
@@ -114,7 +129,7 @@ test("conflicting tenant fields bind native requests and usage to the standard w
   const access = "oauth-conflict";
   const stale = { organizationId: "old-org", workspaceId: "old-ws" };
   provider.oauth.getApiKey?.({
-    access, refresh: "r", expires: 1, tenant: stale,
+    ...DEFAULT_BINDING, access, refresh: "r", expires: 1, tenant: stale,
     orgId: tenantA.organizationId, projectId: tenantA.workspaceId,
   });
   expect(tenantForAccess(access)).toEqual(tenantA);
@@ -122,13 +137,16 @@ test("conflicting tenant fields bind native requests and usage to the standard w
   const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
   const native: typeof streamOpenAICompletions = (...args) => {
     captured.push(args);
-    return {} as AssistantMessageEventStream;
+    return testStream();
   };
   const model = {
     ...reviewedCatalogue().models[0]!, provider: PLAN_PROVIDER_ID, api: "openai-completions",
     baseUrl: "http://127.0.0.1/v1", headers: provider.headers,
   } as Parameters<typeof native>[0];
-  createPlanStream(native)(model, { messages: [] }, { apiKey: access, sessionId: "conflict-session" });
+  createPlanStream(native, testStream)(model, { messages: [] }, {
+    apiKey: access,
+    sessionId: "conflict-session",
+  });
   expect(captured[0]![2]?.headers?.["x-external-organization-id"]).toBe(tenantA.organizationId);
   expect(captured[0]![2]?.headers?.["x-external-workspace-id"]).toBe(tenantA.workspaceId);
 
@@ -221,7 +239,7 @@ test("footer reads native cache, invalidates only matching disabled credential, 
   let selected: string | undefined = "selected-key";
   let reportsRead = 0;
   const quota = { usedPercent: 25, budget: 100, currency: "USD", resetAt: "", payg: false, fetchedAt: 1 };
-  plugin({ registerProvider: () => {}, registerCommand: () => {}, on: (event: string, handler: typeof handlers[string]) => {
+  plugin({ registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined, registerCommand: () => {}, on: (event: string, handler: typeof handlers[string]) => {
     handlers[event] = handler;
   } } as never);
   const ctx = { hasUI: true, ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } }, modelRegistry: {
@@ -258,7 +276,7 @@ test("cached usage survives access rotation only for the selected credential and
     },
   };
   plugin({
-    registerProvider: () => {}, registerCommand: () => {},
+    registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined, registerCommand: () => {},
     on: (event: string, handler: typeof handlers[string]) => { handlers[event] = handler; },
   } as never);
   const ctx = {
@@ -309,7 +327,7 @@ test("empty native reports never bypass host refresh policy or revive scoped dis
   }) as typeof fetch;
   try {
     plugin({
-      registerProvider: () => {},
+      registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined,
       registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
       on: (event: string, handler: typeof hooks[string]) => { hooks[event] = handler; },
     } as never);
@@ -356,7 +374,7 @@ for (const stalled of ["credential", "reports"] as const) {
     const key = Promise.withResolvers<string>();
     const reports = Promise.withResolvers<unknown[]>();
     plugin({
-      registerProvider: () => {},
+      registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined,
       registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
       on: () => {},
     } as never);
@@ -391,7 +409,7 @@ for (const style of ["mini", "full"]) {
     const quota = { usedPercent: 100, budget: 150, currency: "USD", resetAt: "", fetchedAt: Date.now(), payg: undefined as boolean | undefined };
     process.env.MISTRAL_VIBE_BAR = style;
     plugin({
-      registerProvider: () => {},
+      registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined,
       registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
       on: () => {},
     } as never);
@@ -425,7 +443,7 @@ test("doctor reports status codes without echoing upstream bodies or identifiers
   const plugin = (await import("../extensions/index.js")).default;
   let command: ((args: string, ctx: unknown) => Promise<string>) | undefined;
   plugin({
-    registerProvider: () => {},
+    registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined,
     registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
     on: () => {},
   } as never);
@@ -455,9 +473,9 @@ test("caller payload overrides survive even when equal to local planning default
   const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
   const native: typeof streamOpenAICompletions = (...args) => {
     captured.push(args);
-    return {} as AssistantMessageEventStream;
+    return testStream();
   };
-  const stream = createPlanStream(native);
+  const stream = createPlanStream(native, testStream);
   const model = {
     id: "mistral-large-4-0", name: "Mistral Large 4", provider: PLAN_PROVIDER_ID,
     api: "openai-completions", baseUrl: "http://127.0.0.1/v1", maxTokens: 32_000,
@@ -530,9 +548,9 @@ function dispatched(model: ReturnType<typeof wireModel>, options: Record<string,
   const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
   const native: typeof streamOpenAICompletions = (...args) => {
     captured.push(args);
-    return {} as AssistantMessageEventStream;
+    return testStream();
   };
-  createPlanStream(native)(model, { messages: [] }, {
+  createPlanStream(native, testStream)(model, { messages: [] }, {
     apiKey: "plain-key",
     sessionId: "wire-session",
     maxTokens: model.maxTokens ?? undefined,
@@ -557,7 +575,7 @@ test("a caller payload replacement cannot erase the plan seat identity", async (
     session_id: "wire-session",
     call_type: "main_call",
   });
-  expect(dropped.metadata.message_id).toMatch(/^user-turn-[0-9a-f]{32}-1$/);
+  expect(dropped.metadata.message_id).toMatch(/^user-turn-[0-9a-f]{32}$/);
 
   const nonObjectOptions = dispatched(wireModel("zai-glm-5-3"), {
     onPayload: (value: unknown) => ({ ...(value as object), metadata: "not-an-object" }),
@@ -582,7 +600,8 @@ test("implicit output caps are never sent, matching Vibe; explicit caller caps s
     const implicit = dispatched(wireModel(id))[0];
     expect(implicit.maxTokens).toBeNull();
     expect(implicit.omitMaxOutputTokens).toBe(true);
-    expect((implicit.compat as { clampOutputToModelMax?: boolean }).clampOutputToModelMax).toBeUndefined();
+    // Reviewed rows publish an output cap the host may use instead of its 64k.
+    expect(implicit.compat.clampOutputToModelMax).toBe(true);
   }
   const explicit = dispatched(wireModel("mistral-large-4-0"), {
     maxTokens: 128_000, maxTokensExplicit: true,
@@ -591,14 +610,91 @@ test("implicit output caps are never sent, matching Vibe; explicit caller caps s
   expect(explicit.omitMaxOutputTokens).toBe(false);
 });
 
+test("the extension registers the explicit cap flag under its public CLI spelling", async () => {
+  // Load after the host-only native transport mock.
+  const plugin = (await import("../extensions/index.js")).default;
+  let name: string | undefined;
+  let options: { description?: string; type: string } | undefined;
+  plugin({
+    registerProvider: () => {},
+    registerFlag: (flag: string, definition: { description?: string; type: string }) => {
+      name = flag;
+      options = definition;
+    },
+    getFlag: () => undefined,
+    registerCommand: () => {},
+    on: () => {},
+  } as never);
+  expect(name).toBe("mistral-vibe-max-tokens");
+  expect(options).toEqual({
+    description: "Explicit output token cap for Mistral Vibe requests",
+    type: "string",
+  });
+});
+
+test("explicit CLI cap is validated, caps dispatch, and never mutates the row", () => {
+  const model = wireModel("mistral-large-4-0");
+  const original = { maxTokens: model.maxTokens, omit: model.omitMaxOutputTokens };
+  const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
+  const native: typeof streamOpenAICompletions = (...args) => {
+    captured.push(args);
+    return testStream();
+  };
+  const dispatch = (flag: string | boolean | undefined, options: Record<string, unknown> = {}) => {
+    captured.length = 0;
+    createPlanStream(native, testStream, () => flag)(model, { messages: [] }, {
+      apiKey: "plain-key",
+      sessionId: "flag-session",
+      maxTokens: model.maxTokens ?? undefined,
+      maxTokensExplicit: false,
+      ...options,
+    });
+    return captured[0]!;
+  };
+
+  const [absentModel, , absentOptions] = dispatch(undefined);
+  expect(absentModel.maxTokens).toBeNull();
+  expect(absentModel.omitMaxOutputTokens).toBe(true);
+  expect(absentOptions?.maxTokensExplicit).toBe(false);
+
+  const [flagModel, , flagOptions] = dispatch("4096");
+  expect(flagModel.maxTokens).toBe(4096);
+  expect(flagModel.omitMaxOutputTokens).toBe(false);
+  expect(flagOptions?.maxTokens).toBe(4096);
+  expect(flagOptions?.maxTokensExplicit).toBe(true);
+
+  const [smallerModel, , smallerOptions] = dispatch("4096", { maxTokens: 1024, maxTokensExplicit: true });
+  expect(smallerModel.maxTokens).toBe(1024);
+  expect(smallerOptions?.maxTokens).toBe(1024);
+
+  const [largerModel, , largerOptions] = dispatch("4096", { maxTokens: 128_000, maxTokensExplicit: true });
+  expect(largerModel.maxTokens).toBe(4096);
+  expect(largerOptions?.maxTokens).toBe(4096);
+
+  const message = "--mistral-vibe-max-tokens must be a positive integer";
+  for (const invalid of ["0", "-5", "1.5", "NaN", "Infinity", "", " 4096", "4096x", true]) {
+    let error: unknown;
+    try {
+      dispatch(invalid);
+    } catch (thrown) {
+      error = thrown;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(message);
+    if (typeof invalid === "string" && invalid !== "") expect((error as Error).message).not.toContain(invalid);
+  }
+
+  expect({ maxTokens: model.maxTokens, omit: model.omitMaxOutputTokens }).toEqual(original);
+});
+
 test("native wrapper forwards lifecycle controls and reuses one composed payload hook", async () => {
   const provider = createPlanProvider();
   const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
   const native: typeof streamOpenAICompletions = (...args) => {
     captured.push(args);
-    return {} as AssistantMessageEventStream;
+    return testStream();
   };
-  const stream = createPlanStream(native);
+  const stream = createPlanStream(native, testStream);
   const model = {
     id: "mistral-large-4-0", name: "Mistral Large 4", provider: PLAN_PROVIDER_ID,
     api: "openai-completions", baseUrl: "http://127.0.0.1/v1", maxTokens: 32_000,
@@ -607,7 +703,8 @@ test("native wrapper forwards lifecycle controls and reuses one composed payload
   } as Parameters<typeof native>[0];
   const abort = new AbortController();
   const stall = new AbortController();
-  const onResponse = () => {};
+  let responses = 0;
+  const onResponse = () => { responses += 1; };
   const onProviderRetry = () => {};
   stream(model, { messages: [] }, {
     apiKey: "plain-key", sessionId: "lifecycle", signal: abort.signal, stallSignal: stall.signal,
@@ -616,10 +713,384 @@ test("native wrapper forwards lifecycle controls and reuses one composed payload
   const [, , options] = captured[0];
   expect(options?.signal).toBe(abort.signal);
   expect(options?.stallSignal).toBe(stall.signal);
-  expect(options?.onResponse).toBe(onResponse);
+  options?.onResponse?.({ headers: new Headers() } as never, undefined, undefined);
+  expect(responses).toBe(1);
   expect(options?.onProviderRetry).toBe(onProviderRetry);
   expect(options?.maxHttpAttempts).toBe(2);
   const first = await options?.onPayload?.(body("low"));
   const second = await options?.onPayload?.(body("low"));
   expect(second).toEqual(first);
+});
+
+test("greedy sampling forces top_p 1 and leaves other sampling alone", () => {
+  const shaped = (fields: Record<string, unknown>) =>
+    shapeRequestBody({ ...body("low"), ...fields }, "sample-session") as Record<string, unknown>;
+  for (const top_p of [undefined, null, 0.9, 1, 0]) {
+    expect(shaped({ temperature: 0, top_p })).toHaveProperty("top_p", 1);
+  }
+  expect(shaped({ temperature: 1, top_p: 0.9 })).toHaveProperty("top_p", 0.9);
+  expect(shaped({ temperature: 0.5 })).not.toHaveProperty("top_p");
+  expect(shaped({})).toHaveProperty("temperature", 1);
+  expect(shaped({})).not.toHaveProperty("top_p");
+});
+
+test("turn identity follows the newest user message instead of a call count", () => {
+  const text = (timestamp: number, value: string) => ({
+    role: "user", timestamp, content: [{ type: "text", text: value }],
+  });
+  const image = (timestamp: number, mimeType: string, data: string) => ({
+    role: "user", timestamp, content: [{ type: "image", mimeType, data }],
+  });
+  const first = userTurnId([text(10, "hi")], "identity-session");
+  expect(first).toMatch(/^user-turn-[0-9a-f]{32}$/);
+  expect(userTurnId([text(10, "hi"), { role: "assistant" }, { role: "tool" }], "identity-session")).toBe(first);
+  expect(userTurnId([text(10, "hi")], "identity-session")).toBe(first);
+  expect(userTurnId([text(10, "hi"), { role: "assistant" }, text(11, "hi")], "identity-session")).not.toBe(first);
+  expect(userTurnId([text(10, "hi!")], "identity-session")).not.toBe(first);
+  expect(userTurnId([image(10, "image/png", "AAAA")], "identity-session"))
+    .not.toBe(userTurnId([image(10, "image/png", "BBBB")], "identity-session"));
+  expect(userTurnId([image(10, "image/png", "AAAA")], "identity-session"))
+    .not.toBe(userTurnId([image(10, "image/jpeg", "AAAA")], "identity-session"));
+  expect(userTurnId([{ role: "user", timestamp: 10, content: [
+    { type: "text", text: "ab" }, { type: "text", text: "c" },
+  ] }], "identity-session"))
+    .not.toBe(userTurnId([{ role: "user", timestamp: 10, content: [
+      { type: "text", text: "a" }, { type: "text", text: "bc" },
+    ] }], "identity-session"));
+  expect(userTurnId([{ role: "user", timestamp: 20, synthetic: true, content: "summary a" }], "identity-session"))
+    .not.toBe(userTurnId([{ role: "user", timestamp: 20, synthetic: true, content: "summary b" }], "identity-session"));
+  expect(userTurnId([text(10, "hi")], "other-session")).not.toBe(first);
+  const fresh = userTurnId([], "identity-session");
+  expect(fresh).toMatch(/^user-turn-[0-9a-f]{32}$/);
+  expect(userTurnId([], "identity-session")).not.toBe(fresh);
+});
+
+test("the native stream carries one identity per request and derives it from the transcript", async () => {
+  const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
+  const native: typeof streamOpenAICompletions = (...args) => {
+    captured.push(args);
+    return testStream();
+  };
+  const stream = createPlanStream(native, testStream);
+  const model = {
+    id: "mistral-large-4-0", name: "Mistral Large 4", provider: PLAN_PROVIDER_ID,
+    api: "openai-completions", baseUrl: "http://127.0.0.1/v1",
+    thinking: { mode: "effort", efforts: ["low", "high"] }, headers: {},
+  } as Parameters<typeof native>[0];
+  const request = async (messages: unknown[], sessionId = "native-identity") => {
+    stream(model, { messages } as never, { apiKey: "plain-key", sessionId } as never);
+    const options = captured.at(-1)![2];
+    const shaped = await options?.onPayload?.(body("low")) as { metadata: Record<string, string> };
+    return shaped.metadata.message_id;
+  };
+  const user = { role: "user", timestamp: 700, content: "hello" };
+  const first = await request([user]);
+  expect(await request([user, { role: "assistant" }, { role: "tool" }])).toBe(first);
+  expect(await request([{ role: "user", timestamp: 701, content: "hello" }])).not.toBe(first);
+  const fresh = await request([]);
+  expect(fresh).not.toBe(await request([]));
+  stream(model, { messages: [] } as never, { apiKey: "plain-key" });
+  const noUser = captured.at(-1)![2];
+  const one = await noUser?.onPayload?.(body("low")) as { metadata: Record<string, string> };
+  const two = await noUser?.onPayload?.(body("low")) as { metadata: Record<string, string> };
+  expect(two.metadata.message_id).toBe(one.metadata.message_id);
+});
+
+test("reviewed rows publish their output cap; unknown rows keep the host ceiling", () => {
+  const published = reviewedCatalogue().models.find((model) => model.id === "deepseek-v4-1-flash-1017")!;
+  expect(published.maxTokens).toBe(128_000);
+  expect(published.compat?.clampOutputToModelMax).toBe(true);
+  const unknown = catalogueFromLive([{
+    id: "vendor-uncapped", name: "Uncapped", contextWindow: 1_000, vision: false,
+  }]).models[0]!;
+  expect(unknown.maxTokens).toBeNull();
+  expect(unknown.compat?.clampOutputToModelMax).toBeUndefined();
+});
+
+test("unreviewed live rows keep their validated window and unknown pricing", () => {
+  const free = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const zero = projectPlanModels([{
+    provider: PLAN_PROVIDER_ID, id: "vendor-unpriced", cost: free,
+    contextWindow: 123_456, maxTokens: 4_096,
+  }]);
+  expect(zero[0]).toMatchObject({ contextWindow: 123_456, maxTokens: null, pricingStatus: "unknown" });
+  const paid = projectPlanModels([{
+    provider: PLAN_PROVIDER_ID, id: "vendor-paid", cost: { ...free, input: 1 },
+    contextWindow: 654_321, maxTokens: 8_192,
+  }]);
+  expect(paid[0]).toMatchObject({ contextWindow: 654_321, maxTokens: null });
+  expect(paid[0].pricingStatus).toBeUndefined();
+  const reviewed = reviewedCatalogue().models.find((model) => model.id === "mistral-large-4-0")!;
+  const kept = projectPlanModels([{
+    provider: PLAN_PROVIDER_ID, id: reviewed.id, cost: reviewed.cost,
+    contextWindow: reviewed.contextWindow, maxTokens: reviewed.maxTokens,
+  }] as never);
+  expect(kept[0]).toMatchObject({ contextWindow: reviewed.contextWindow, maxTokens: reviewed.maxTokens });
+});
+
+test("live projection never inherits another row's account fields", () => {
+  const template = {
+    provider: PLAN_PROVIDER_ID, id: BOOTSTRAP_MODEL_ID,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 0, maxTokens: 0,
+    accountAccess: "other-account", requestModelId: "other-model",
+  };
+  const rows = projectLiveModels([template] as never, { access: "projection-key", refresh: "", expires: 1 });
+  expect(rows.length).toBeGreaterThan(0);
+  for (const row of rows) {
+    expect(row).not.toHaveProperty("accountAccess");
+    expect(row).not.toHaveProperty("requestModelId");
+  }
+});
+
+test("a request-key probe reads the bearer's own tenant", async () => {
+  const access = "oidc-probe-bearer";
+  rememberCredentialTenant(access, tenantA);
+  rememberCredentialTenant("other-probe-bearer", tenantB);
+  const headers: Headers[] = [];
+  const report = await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID, credential: { type: "api_key", apiKey: access },
+  }, { fetch: usageFetch(false, headers) });
+  expect(report?.metadata?.credentialKey).toBe(usageCredentialKey(access));
+  expect(report?.limits[0].scope).toMatchObject({
+    orgId: tenantA.organizationId, projectId: tenantA.workspaceId,
+  });
+  for (const header of headers) {
+    expect(header.get("x-external-organization-id")).toBe(tenantA.organizationId);
+    expect(header.get("x-external-workspace-id")).toBe(tenantA.workspaceId);
+  }
+  const plain: Headers[] = [];
+  const plainReport = await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID, credential: { type: "api_key", apiKey: "plain-real-key" },
+  }, { fetch: usageFetch(false, plain) });
+  expect(plainReport?.metadata?.credentialKey).toBe(usageCredentialKey("plain-real-key"));
+  for (const header of plain) expect(header.get("x-external-organization-id")).toBeNull();
+});
+
+const tokenUsage = (input: number, output: number): AssistantMessage["usage"] => ({
+  input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+});
+
+function assistantMessage(overrides: Partial<AssistantMessage> = {}): AssistantMessage {
+  return {
+    role: "assistant", content: [], api: "openai-completions", provider: PLAN_PROVIDER_ID,
+    model: "mistral-large-4-0", usage: tokenUsage(0, 0), stopReason: "stop", ...overrides,
+  } as AssistantMessage;
+}
+
+/** Native adapter stub that reports one frame batch per HTTP response attempt. */
+function forwardHarness(attempts: string[][], final: AssistantMessage, options: Record<string, unknown> = {}) {
+  let inner: AssistantMessageEventStream | undefined;
+  const native: typeof streamOpenAICompletions = (...args) => {
+    inner = testStream();
+    for (const frames of attempts) {
+      args[2]?.onResponse?.({ headers: new Headers() } as never, args[0], undefined);
+      for (const data of frames) args[2]?.onSseEvent?.({ event: null, data, raw: [] }, args[0]);
+    }
+    return inner;
+  };
+  const stream = createPlanStream(native, testStream);
+  const model = {
+    id: "mistral-large-4-0", name: "Mistral Large 4", provider: PLAN_PROVIDER_ID,
+    api: "openai-completions", baseUrl: "http://127.0.0.1/v1",
+    thinking: { mode: "effort", efforts: ["low", "high"] }, headers: {},
+  } as Parameters<typeof native>[0];
+  const outer = stream(model, { messages: [{ role: "user", timestamp: 5, content: "hi" }] } as never, {
+    apiKey: "plain-key", sessionId: "forward-session", ...options,
+  } as never);
+  return { outer, push: (event: Parameters<AssistantMessageEventStream["push"]>[0]) => inner!.push(event) };
+}
+
+async function drain(stream: AssistantMessageEventStream) {
+  const events: AssistantMessageEvent[] = [];
+  for await (const event of stream) events.push(event);
+  return events;
+}
+
+test("the outer stream comes from the injected factory, never the inner constructor", async () => {
+  const message = assistantMessage();
+  const inner = testStream();
+  // The fixture constructor needs its argument: copying it cannot build the outer stream.
+  expect(() => new (inner.constructor as new () => AssistantMessageEventStream)()).toThrow();
+  let builds = 0;
+  const native = (() => inner) as unknown as typeof streamOpenAICompletions;
+  const stream = createPlanStream(native, () => {
+    builds++;
+    return testStream();
+  });
+  const outer = stream({
+    id: "mistral-large-4-0", provider: PLAN_PROVIDER_ID, api: "openai-completions",
+    baseUrl: "http://127.0.0.1/v1", headers: {},
+  } as never, { messages: [] } as never, { apiKey: "plain-key", sessionId: "pin-session" } as never);
+  expect(builds).toBe(1);
+  expect(outer).not.toBe(inner);
+  inner.push({ type: "done", reason: "stop", message });
+  await drain(outer);
+});
+
+test("a completed native stream forwards events and keeps reported usage", async () => {
+  const message = assistantMessage({ content: [{ type: "text", text: "ok" }], usage: tokenUsage(11, 2) });
+  const harness = forwardHarness([[
+    JSON.stringify({ choices: [{ finish_reason: "stop" }], usage: { prompt_tokens: 11, completion_tokens: 2 } }),
+    "[DONE]",
+  ]], message);
+  harness.push({ type: "done", reason: "stop", message });
+  const events = await drain(harness.outer);
+  expect(events.at(-1)).toMatchObject({ type: "done", message: { usage: { input: 11, output: 2 } } });
+  expect(message.usage.tokensMissing).toBeUndefined();
+});
+
+test("a successful final without a usage frame is marked unknown, never zero", async () => {
+  const message = assistantMessage({ content: [{ type: "text", text: "ok" }] });
+  const harness = forwardHarness([[JSON.stringify({ choices: [{ finish_reason: "stop" }] }), "[DONE]"]], message);
+  harness.push({ type: "done", reason: "stop", message });
+  const events = await drain(harness.outer);
+  expect(events.at(-1)?.type).toBe("done");
+  expect(message.usage).toMatchObject({ input: 0, output: 0, tokensMissing: true });
+});
+
+test("a final that saw only [DONE] stays complete but reports unknown usage", async () => {
+  const message = assistantMessage({ content: [{ type: "text", text: "ok" }] });
+  const harness = forwardHarness([["[DONE]"]], message);
+  harness.push({ type: "done", reason: "stop", message });
+  const events = await drain(harness.outer);
+  expect(events.at(-1)?.type).toBe("done");
+  expect(message.usage.tokensMissing).toBe(true);
+});
+
+test("a zero-byte successful EOF becomes an incomplete-stream error", async () => {
+  const message = assistantMessage();
+  const harness = forwardHarness([[]], message);
+  harness.push({ type: "done", reason: "stop", message });
+  const events = await drain(harness.outer);
+  expect(events.at(-1)).toMatchObject({
+    type: "error",
+    error: { stopReason: "error", errorMessage: "stream closed before finish_reason or [DONE]" },
+  });
+});
+
+test("the caller's SSE observer still runs and aborts are forwarded unchanged", async () => {
+  const seen: string[] = [];
+  const aborted = assistantMessage({ stopReason: "aborted" });
+  const harness = forwardHarness([["[DONE]"]], aborted, {
+    onSseEvent: (event: { data: string }) => { seen.push(event.data); },
+  });
+  harness.push({ type: "error", reason: "aborted", error: aborted });
+  const events = await drain(harness.outer);
+  expect(seen).toEqual(["[DONE]"]);
+  expect(events.at(-1)).toMatchObject({ type: "error", reason: "aborted", error: { stopReason: "aborted" } });
+  expect(aborted.usage.tokensMissing).toBeUndefined();
+});
+
+test("empty, null and invalid usage frames do not report known counts", async () => {
+  const message = assistantMessage({ content: [{ type: "text", text: "ok" }] });
+  const harness = forwardHarness([[
+    JSON.stringify({ usage: {} }),
+    JSON.stringify({ usage: null }),
+    JSON.stringify({ usage: { prompt_tokens: "12", completion_tokens: -1 } }),
+    JSON.stringify({ choices: [{ finish_reason: "stop" }] }),
+    "[DONE]",
+  ]], message);
+  harness.push({ type: "done", reason: "stop", message });
+  await drain(harness.outer);
+  expect(message.usage.tokensMissing).toBe(true);
+});
+
+test("explicitly reported zero counters are known counts", async () => {
+  const message = assistantMessage({ content: [{ type: "text", text: "ok" }] });
+  const harness = forwardHarness([[
+    JSON.stringify({
+      choices: [{ finish_reason: "stop" }],
+      usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+    }),
+    "[DONE]",
+  ]], message);
+  harness.push({ type: "done", reason: "stop", message });
+  await drain(harness.outer);
+  expect(message.usage.tokensMissing).toBeUndefined();
+  expect(message.usage).toMatchObject({ input: 0, output: 0 });
+});
+
+test("total-only and one-sided usage frames are not complete counts", async () => {
+  for (const usage of [
+    { total_tokens: 9 },
+    { prompt_tokens: 9 },
+    { completion_tokens: 9 },
+  ]) {
+    const message = assistantMessage({ content: [{ type: "text", text: "ok" }] });
+    const harness = forwardHarness([[
+      JSON.stringify({ choices: [{ finish_reason: "stop" }], usage }),
+      "[DONE]",
+    ]], message);
+    harness.push({ type: "done", reason: "stop", message });
+    await drain(harness.outer);
+    expect(message.usage.tokensMissing).toBe(true);
+  }
+});
+
+test("a later partial usage object unsets an earlier complete marker", async () => {
+  const message = assistantMessage({
+    content: [{ type: "text", text: "ok" }],
+    usage: tokenUsage(5, 0),
+  });
+  const harness = forwardHarness([[
+    JSON.stringify({ choices: [{ finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 0 } }),
+    JSON.stringify({ usage: { prompt_tokens: 5 } }),
+    "[DONE]",
+  ]], message);
+  harness.push({ type: "done", reason: "stop", message });
+  await drain(harness.outer);
+  expect(message.usage.tokensMissing).toBe(true);
+  // Host-parsed numbers stand; the marker never invents the missing side.
+  expect(message.usage).toMatchObject({ input: 5, output: 0 });
+});
+
+test("a null usage frame does not unset an earlier complete marker", async () => {
+  const message = assistantMessage({ content: [{ type: "text", text: "ok" }], usage: tokenUsage(5, 1) });
+  const harness = forwardHarness([[
+    JSON.stringify({ choices: [{ finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 1 } }),
+    JSON.stringify({ usage: null }),
+    "[DONE]",
+  ]], message);
+  harness.push({ type: "done", reason: "stop", message });
+  await drain(harness.outer);
+  expect(message.usage.tokensMissing).toBeUndefined();
+});
+
+test("an earlier attempt's frames cannot bless a zero-byte final attempt", async () => {
+  const message = assistantMessage();
+  const harness = forwardHarness([[
+    JSON.stringify({ choices: [{ finish_reason: "stop" }], usage: { prompt_tokens: 5 } }),
+    "[DONE]",
+  ], []], message);
+  harness.push({ type: "done", reason: "stop", message });
+  const events = await drain(harness.outer);
+  expect(events.at(-1)).toMatchObject({ type: "error", error: { stopReason: "error" } });
+});
+
+test("an earlier attempt's usage cannot bless a later attempt without counts", async () => {
+  const seen: number[] = [];
+  const message = assistantMessage({ content: [{ type: "text", text: "ok" }] });
+  const harness = forwardHarness([[
+    JSON.stringify({ usage: { prompt_tokens: 5, completion_tokens: 1 } }),
+    "[DONE]",
+  ], [
+    JSON.stringify({ choices: [{ finish_reason: "stop" }] }),
+  ]], message, { onResponse: () => { seen.push(1); } });
+  harness.push({ type: "done", reason: "stop", message });
+  await drain(harness.outer);
+  expect(seen).toHaveLength(2);
+  expect(message.usage.tokensMissing).toBe(true);
+});
+
+test("an earlier empty attempt does not hide a later reported usage", async () => {
+  const message = assistantMessage({ content: [{ type: "text", text: "ok" }], usage: tokenUsage(7, 1) });
+  const harness = forwardHarness([[], [
+    JSON.stringify({ choices: [{ finish_reason: "stop" }], usage: { prompt_tokens: 7, completion_tokens: 1 } }),
+    "[DONE]",
+  ]], message);
+  harness.push({ type: "done", reason: "stop", message });
+  await drain(harness.outer);
+  expect(message.usage.tokensMissing).toBeUndefined();
+  expect(message.usage).toMatchObject({ input: 7, output: 1 });
 });

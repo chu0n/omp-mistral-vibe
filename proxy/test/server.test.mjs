@@ -328,7 +328,7 @@ test('a streaming chat reproduces the shape and translates typed thinking', asyn
   const recorded = upstream.requests[0];
   assert.equal(recorded.url, '/chat/completions');
   assert.equal(recorded.headers.authorization, `Bearer ${SECRET}`);
-  assert.equal(recorded.headers['user-agent'], 'mistral-client-python/Mistral-Vibe/3.2.1');
+  assert.equal(recorded.headers['user-agent'], 'mistral-client-python/Mistral-Vibe/3.2.2');
   assert.equal(recorded.headers['x-affinity'], recorded.body.metadata.session_id);
   assert.equal(recorded.headers.accept, 'text/event-stream');
   assert.equal(recorded.body.model, 'mistral-large-4-0');
@@ -621,20 +621,61 @@ test('a non-streaming client sees a truncated upstream as a 502', async (t) => {
   assert.equal(body.error.code, 'upstream_truncated');
 });
 
-test('a chat sampling control the proxy cannot honour is rejected before upstream', async (t) => {
+test('chat top_p reaches upstream, greedy sampling forces 1, and an invalid value is refused', async (t) => {
   const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
   const proxy = await startProxy(t, { upstream: upstream.url });
 
-  const response = await fetch(`${proxy.base}/v1/chat/completions`, {
+  const accepted = await fetch(`${proxy.base}/v1/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(chatBody({ top_p: 0.5 })),
   });
-  const body = await response.json();
+  assert.equal(accepted.status, 200);
+  await accepted.text();
+  assert.equal(upstream.requests.at(-1).body.top_p, 0.5);
 
-  assert.equal(response.status, 400);
-  assert.equal(body.error.code, 'unsupported_parameter');
+  const greedy = await fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody({ temperature: 0, top_p: 0.5 })),
+  });
+  assert.equal(greedy.status, 200);
+  await greedy.text();
+  assert.equal(upstream.requests.at(-1).body.top_p, 1);
+
+  const before = upstream.requests.length;
+  const rejected = await fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody({ top_p: 2 })),
+  });
+  const body = await rejected.json();
+  assert.equal(rejected.status, 400);
+  assert.equal(body.error.code, 'invalid_request');
   assert.equal(body.error.param, 'top_p');
+  assert.equal(upstream.requests.length, before);
+});
+
+test('every public endpoint rejects an invalid top_p before upstream', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const proxy = await startProxy(t, { upstream: upstream.url });
+
+  const endpoints = [
+    ['/v1/chat/completions', chatBody({ top_p: 2 })],
+    ['/v1/completions', { model: 'mistral-large-4-0', prompt: 'hi', top_p: 2 }],
+    ['/v1/responses', { model: 'mistral-large-4-0', input: 'hi', top_p: 2 }],
+    ['/v1/messages', { model: 'mistral-large-4-0', max_tokens: 8, messages: [{ role: 'user', content: 'hi' }], top_p: 2 }],
+  ];
+  for (const [path, request] of endpoints) {
+    const response = await fetch(`${proxy.base}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+    const body = await response.json();
+    assert.equal(response.status, 400, `${path} accepted invalid top_p`);
+    assert.match(JSON.stringify(body), /top_p/, `${path} reported the wrong parameter`);
+  }
   assert.equal(upstream.requests.length, 0);
 });
 

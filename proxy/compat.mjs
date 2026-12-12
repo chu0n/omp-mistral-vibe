@@ -245,6 +245,7 @@ export function responsesToChat(request) {
     stream: request.stream === true,
   };
   if (typeof request.temperature === 'number') payload.temperature = request.temperature;
+  if (request.top_p !== undefined && request.top_p !== null) payload.top_p = request.top_p;
   if (Number.isInteger(request.max_output_tokens)) payload.max_tokens = request.max_output_tokens;
   if (isObject(request.reasoning) && typeof request.reasoning.effort === 'string') {
     payload.reasoning_effort = request.reasoning.effort;
@@ -476,6 +477,7 @@ export function anthropicToChat(request) {
     payload.max_tokens = request.max_tokens;
   }
   if (typeof request.temperature === 'number') payload.temperature = request.temperature;
+  if (request.top_p !== undefined && request.top_p !== null) payload.top_p = request.top_p;
   if (Array.isArray(request.tools)) payload.tools = anthropicToolsToChat(request.tools);
   if (request.tool_choice !== undefined) anthropicToolChoice(request.tool_choice, payload);
   if (request.stop_sequences !== undefined && request.stop_sequences !== null) {
@@ -488,12 +490,6 @@ export function anthropicToChat(request) {
     throw new CompatError('top_k is not supported by this proxy.', {
       code: 'unsupported_parameter',
       param: 'top_k',
-    });
-  }
-  if (request.top_p !== undefined && request.top_p !== null) {
-    throw new CompatError('top_p is not supported by this proxy.', {
-      code: 'unsupported_parameter',
-      param: 'top_p',
     });
   }
   const effort = anthropicEffort(request);
@@ -524,7 +520,7 @@ export function completionRequestToChat(request) {
       param: 'n',
     });
   }
-  for (const key of ['stop', 'top_p', 'presence_penalty', 'frequency_penalty', 'seed', 'logit_bias']) {
+  for (const key of ['stop', 'presence_penalty', 'frequency_penalty', 'seed', 'logit_bias']) {
     if (request[key] !== undefined && request[key] !== null) {
       throw new CompatError(`${key} is not supported by this proxy.`, {
         code: 'unsupported_parameter',
@@ -545,6 +541,7 @@ export function completionRequestToChat(request) {
     stream: request.stream === true,
   };
   if (typeof request.temperature === 'number') payload.temperature = request.temperature;
+  if (request.top_p !== undefined && request.top_p !== null) payload.top_p = request.top_p;
   if (Number.isInteger(request.max_tokens)) payload.max_tokens = request.max_tokens;
   return payload;
 }
@@ -656,7 +653,7 @@ function responseSkeleton({ id, model, createdAt, request, status = 'in_progress
     temperature: typeof request?.temperature === 'number' ? request.temperature : null,
     tool_choice: request?.tool_choice ?? 'auto',
     tools: request?.tools ?? [],
-    top_p: null,
+    top_p: request?.temperature === 0 ? 1 : typeof request?.top_p === 'number' ? request.top_p : null,
     usage,
   };
 }

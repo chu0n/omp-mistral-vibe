@@ -6,7 +6,39 @@ All notable changes are documented here. The format follows
 results behind these entries live in [docs/evidence.md](docs/evidence.md); suite
 counts and acceptance matrices are not repeated here.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-13
+
+### Added
+
+- Browser OIDC sign-in with PKCE, alongside device code and explicit API-key
+  methods. OMP owns the credential; Vibe CLI tokens are not borrowed.
+- `--mistral-vibe-max-tokens` sets an explicit native output ceiling without
+  introducing a default ceiling or raising a smaller per-call limit.
+
+### Changed
+
+- Follow Vibe 3.2.2's greedy-sampling rule: zero temperature sends `top_p: 1`.
+  The proxy accepts supported `top_p` values and minimizes always-on reasoning
+  when `off` is requested.
+- Authenticate coding access independently of budget visibility. Members without
+  usage-reporting permission can sign in with an unknown meter.
+
+### Fixed
+
+- Preserve vendor context windows for newly discovered models and the selected
+  OIDC tenant in native usage reports.
+- Keep request identities stable across tools/retries without count or
+  same-millisecond content collisions.
+- Mark missing token usage as unknown and reject a successful empty truncated
+  stream.
+- Preserve published output limits above OMP's generic 64,000-token ceiling.
+- Validate OIDC signatures and grant binding before storing or refreshing
+  credentials; never redirect an existing rotating grant through changed
+  environment settings.
+- Record refresh attempts before sending them, blocking replay after a process
+  exits, a response is lost, or the host has not yet saved its replacement.
+- Bound capture traffic and logs, redact untrusted labels, and preserve
+  successful wire bytes and response metadata.
 
 ## [0.3.5] - 2026-12-09
 
@@ -371,6 +403,7 @@ Commit: [`83c1bb0`](https://github.com/chu0n/omp-mistral-vibe/commit/83c1bb0356e
 - Seat meter, `/mistral-vibe` command, and typed thinking parts.
 - Standalone proxy and the capture-proxy evidence tool.
 
+[0.4.0]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.3.5...v0.4.0
 [0.2.0]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.1.2...49f8d07
 [0.2.1]: https://github.com/chu0n/omp-mistral-vibe/compare/v0.1.2...v0.2.1
 [0.1.1]: https://github.com/chu0n/omp-mistral-vibe/commit/d484d79

@@ -4,7 +4,7 @@
 
 | Component | Supported | Tested against |
 |---|---|---|
-| OMP extension | `0.3.0` | OMP `19.4.9`; `19.4.1`–`19.4.8` share the surface. `18.14.0` is the typed-thinking minimum, not a full guarantee |
+| OMP extension | Current | Targets stock OMP `19.5.0`; earlier version-specific observations remain in the evidence ledger |
 | Standalone proxy | `0.1.0`, source only (`private: true`) | Node `20.10` or newer |
 | Capture proxy | Repository `main` | Development instrument; not supported for production |
 
@@ -35,55 +35,70 @@ a third-party client is out of scope here; report it to that project.
 
 ## Credential model
 
-The extension uses OMP's OAuth credential slot. Three sign-in methods write the one
+The extension uses OMP's own credential store. Explicit methods write the
 credential the model provider reads:
 
 | Method | Stored credential | Refresh | Tenant |
 |---|---|---|---|
-| Launch browser (console PKCE) | A minted Vibe API key, stored as an OAuth-shaped credential with `mode: "api_key"` | None | Not required |
-| Use an API key | A pasted Vibe API key, stored as an OAuth-shaped credential with `mode: "api_key"` | None | Not required |
-| Device code (experimental) | The OIDC id token | A rotating refresh token and an expiry | Organization and workspace discovered at sign-in |
+| Browser OIDC | Signature-validated ID token with issuer/client/audience/subject binding | Rotating refresh token | Organization and workspace discovered at sign-in |
+| Device code | The same bound OIDC credential | Rotating refresh token | Organization and workspace discovered at sign-in |
+| Console key sign-in | Minted API key, stored in OAuth shape with `mode: "api_key"` | None | Not required |
+| Use an API key | Pasted key, stored in OAuth shape with `mode: "api_key"` | None | Not required |
 
 The provider id is `mistral-vibe`, and it is also the one login entry. OMP keys a
 credential by the exact provider id, so a credential stored under an older id is
 unread and is not migrated; one sign-in against the current id is the remedy.
 
-All three methods pass an account-risk gate before any browser, device code, or
-network action. The gate explains that the Vibe seat is intended for the official
-client, that another harness may be treated as unexpected traffic, that the account
-can be limited, suspended, or closed, and that usage still counts against the plan.
-It requires a typed answer: `yes` or `1` for the browser, `2` for an API key, `3`
-for the device grant. A blank answer or `no` stores nothing.
+Every explicit login passes the account-risk gate before a browser, device code,
+network request, or credential write. The warning names API/PAYG billing and
+account restriction or ban risks. A blank answer or rejection stores nothing.
+Refresh and normal turns do not ask again.
 
 OMP persists the credential in its own store. The extension never writes a
 credential file and never prints or logs the value. It writes four local caches,
 all requested with mode `0600` and none containing a token:
 
 - The tenant cache: the organization and workspace identifiers used in request
-  headers. Only the device-grant fallback uses it.
+  headers. Browser and device OIDC use it.
 - The quota cache: the last seat and API meter reading.
 - The live-roster cache: the last successful model catalogue for one profile,
   endpoint, credential, and tenant. Model facts only; the identity appears as a
   filename digest.
 - The status-display preference file: the chosen form and context toggle.
 
-The API-key path is long-lived. The key is accepted only after `GET /models`
-succeeds and `GET /billing/budget` returns a numeric
-`vibe_budget.usage_percentage`. A key that authenticates but exposes no Vibe budget
-is refused because the seat cannot be confirmed. The gate checks budget visibility,
-not key type or future routing; Mistral's published policy assigns third-party
-harness usage to the API allowance. The refresh handler is never called for a key.
+The API-key path is long-lived and validates authenticated coding access before
+storage. Budget visibility is not authentication or entitlement proof: a member
+may lack usage-reporting permission. A missing meter stays unknown and never
+proves seat billing. Authentication rejection still fails sign-in. The refresh
+handler is never called for an API-key credential.
 
-The device-grant path stores the id token as the access value. It lives about
-fifteen minutes, and OMP refreshes it before expiry. Mistral rotates the refresh
-token on every successful refresh and the old value becomes invalid. The extension
-resolves the tenant and convenience quota before spending the refresh token,
-because OMP persists the rotated pair only after the handler returns; the rotating
-POST runs once. If the tenant cannot be resolved, the refresh fails without
-spending the token and one sign-in remains sufficient. If a rotation response is
-lost, no client-side recovery exists: one sign-in is required. OMP also blocks a
-provider for five minutes after a refresh throw, during which requests report that
-no API key was found.
+Browser and device OIDC store the ID token as the API bearer. It lives about
+fifteen minutes. Signatures, issuer, client audience, authorized party, nonce and
+time claims are checked before initial storage; refresh also preserves the signed
+subject. The OAuth access token is not substituted for an API ID token.
+
+Refresh uses the stored issuer/client binding, not a changed environment setting.
+Discovery and signing keys are fetched before the single-use POST. After the POST
+starts, a bounded rotation and validation can finish despite a cancelled turn so
+the host can retain the replacement. An ambiguous outcome is never replayed. A
+missing fresh ID token is not permission to keep using an expired bearer.
+
+Refresh attempts need writable local state. Before the token POST, native refresh
+writes one marker per bound account/workspace with the attempted grant's digest;
+the proxy marks its existing credential pending under its lock. A failed write
+sends no token. A rotated native result leaves its old-grant marker in place;
+the different replacement digest is not blocked. The proxy clears pending only
+when it saves the new pair.
+Restarting cannot make that recorded old grant safe to replay.
+
+Quarantine stores digests or a flag on the proxy's existing credential,
+not a plaintext native refresh token. It is safety state, not a disposable usage
+cache: do not delete it to retry an old grant. Sign in afresh instead.
+
+A lost rotation response cannot be recovered atomically by this plugin; one fresh sign-in
+may be needed. OMP can also block a provider temporarily after a refresh failure.
+An old grant whose issuer/client binding cannot be established safely needs a
+fresh sign-in; the plugin does not send it to a guessed issuer or delete it first.
 
 The TUI `/login` prompt masks the API key because the provider marks the prompt
 `secret: true`. The terminal login path uses the host's standard input handling,
@@ -231,16 +246,18 @@ OMP profile rather than relying on strict mode.
   model discovery, and workspace discovery. A host that receives it receives the
   bearer, the tenant headers, and the prompt. Use it only for a local capture proxy
   or a host you control.
-- **OIDC issuer.** `VIBE_CLI_OIDC_ISSUER` and its siblings move sign-in and refresh
-  traffic, which carries the device code and the refresh token. Leave the overrides
-  unset outside a test.
+- **OIDC issuer.** `VIBE_CLI_OIDC_ISSUER` and its siblings choose the issuer for
+  a new browser/device sign-in. Stored grants retain their binding, so an
+  environment change cannot redirect their refresh traffic. Leave overrides unset
+  outside a controlled deployment or test.
 - **Proxy upstream and clients.** `--upstream` and `MISTRAL_VIBE_BASE` have the
   same effect for the proxy. Any local process that can reach a loopback proxy
   without a token can spend the seat; with a token, any holder can. Do not expose
   the port to a network you do not control.
-- **Capture proxy.** The capture tool forwards credentials and logs request
-  metadata. It is a debugging instrument; never expose it beyond loopback or leave
-  it in the path of normal traffic.
+- **Capture proxy.** This loopback debugging instrument forwards credentials but
+  logs only fixed labels, hashed identifiers, shapes and recognized counters.
+  OAuth/token endpoints and redirects are refused; bodies, logs and reads are
+  bounded. Never expose it beyond loopback or leave it in normal traffic.
 - **Local caches and roster.** The tenant, quota, roster, and display caches contain
   account metadata but no token. The roster cache is a live model catalogue for the
   identity that fetched it and is never shared across credentials, workspaces, or

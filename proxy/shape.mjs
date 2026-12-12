@@ -170,14 +170,16 @@ export function clampEffort(model, level) {
   if (!Array.isArray(accepted) || accepted.length === 0) return undefined;
   const normalized = typeof level === 'string' ? level.trim().toLowerCase() : '';
   if (normalized === '') return undefined;
-  if (normalized === 'off') return accepted.includes('none') ? 'none' : undefined;
+  if (normalized === 'off' && accepted.includes('none')) return 'none';
   if (accepted.includes(normalized)) return normalized;
 
   const rankOf = (value) => {
     const index = LEVEL_ORDER.indexOf(value);
     return index === -1 ? -1 : index;
   };
-  const wanted = rankOf(normalized);
+  // `off` on a ladder without `none` resolves to the lowest positive effort,
+  // matching the native host and Vibe.
+  const wanted = normalized === 'off' ? -1 : rankOf(normalized);
   let best;
   let lowest;
   for (const candidate of accepted) {
@@ -233,7 +235,7 @@ function resolveMaxTokens(request) {
 
 function rejectUnsupported(request) {
   // Named here so the allowlist never forwards a control the proxy cannot honour.
-  for (const key of ['top_p', 'top_k', 'stop', 'presence_penalty', 'frequency_penalty', 'seed', 'logit_bias']) {
+  for (const key of ['top_k', 'stop', 'presence_penalty', 'frequency_penalty', 'seed', 'logit_bias']) {
     if (request[key] !== undefined && request[key] !== null) {
       throw new ShapeError(`${key} is not supported by this proxy.`, {
         code: 'unsupported_parameter',
@@ -259,6 +261,17 @@ function rejectUnsupported(request) {
       param: 'logprobs',
     });
   }
+}
+
+/** Greedy sampling always gets a full nucleus; otherwise an explicit valid value is kept. */
+function resolveTopP(temperature, topP) {
+  if (topP !== undefined && topP !== null) {
+    if (typeof topP !== 'number' || !Number.isFinite(topP) || topP < 0 || topP > 1) {
+      throw new ShapeError('top_p must be a finite number between 0 and 1.', { param: 'top_p' });
+    }
+  }
+  if (temperature === 0) return 1;
+  return topP === null ? undefined : topP;
 }
 
 /**
@@ -287,10 +300,13 @@ export function shapeRequest({
   const dropped = Object.keys(request).filter((key) => !HANDLED_KEYS.has(key));
 
   const maxOutput = resolveMaxTokens(request);
+  const temperature = typeof request.temperature === 'number' && Number.isFinite(request.temperature) ? request.temperature : 1;
+  const topP = resolveTopP(temperature, request.top_p);
   const body = {
     model: model.id,
     messages,
-    temperature: typeof request.temperature === 'number' && Number.isFinite(request.temperature) ? request.temperature : 1,
+    temperature,
+    ...(topP !== undefined ? { top_p: topP } : {}),
     ...(maxOutput !== undefined ? { max_tokens: maxOutput } : {}),
     stream: true,
   };

@@ -568,7 +568,8 @@ test('a late first-credential reply cannot replace the active roster', async (t)
 test('an overlapping request looks up its own identity roster snapshot', async (t) => {
   const dir = workspace(t);
   let releaseA;
-  const aStarted = Promise.withResolvers();
+  let signalAStarted;
+  const aStarted = new Promise((resolve) => { signalAStarted = resolve; });
   const roster = createRoster({
     upstream: 'https://api.example/v1',
     dataDir: dir,
@@ -576,7 +577,7 @@ test('an overlapping request looks up its own identity roster snapshot', async (
     fetchImpl: async (_url, init) => {
       const bearer = new Headers(init.headers).get('authorization');
       if (bearer === 'Bearer key-a') {
-        aStarted.resolve();
+        signalAStarted();
         return new Promise((resolve) => {
           releaseA = resolve;
         });
@@ -586,7 +587,7 @@ test('an overlapping request looks up its own identity roster snapshot', async (
   });
 
   const a = roster.ensureFresh(credential('key-a'));
-  await aStarted.promise;
+  await aStarted;
   await roster.ensureFresh(credential('key-b'));
   assert.ok(roster.findModel('only-b'), 'B is the active roster');
   releaseA(json({ models: [live({ id: 'only-a', label: 'A', max_context_length: 200_000, parameters: {} })] }));

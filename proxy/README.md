@@ -37,9 +37,9 @@ warning instead.
 |---|---|
 | Node.js | `20.10` or newer; the entry point exits on an older runtime |
 | Dependencies | None; only `node:` built-ins |
-| Build step | None; the files that run are the files in `proxy/` |
+| Build step | None; keep `proxy/` and its shared `extensions/lib/oidc.mjs` module together |
 | Port | Free; `8790` on `127.0.0.1` by default, `--port 0` picks one |
-| Credential | A browser-minted Vibe API key, a static Vibe API key, or the experimental OIDC device grant |
+| Credential | A browser-minted Vibe API key, a static Vibe API key, or the OIDC device grant |
 | Network | Loopback by default; a non-loopback bind needs a client token unless anonymous access is explicit |
 
 ## Install
@@ -54,15 +54,15 @@ There is no install step and no `npm install`.
 
 ## Sign in
 
-Three credentials are supported. Browser sign-in is the documented path; a static
-key works when you already have one; the OIDC device grant is an experimental
-fallback.
+Three credentials are supported: console-browser API-key sign-in, an existing
+API key, or an independent OIDC device grant. Native OMP additionally offers
+browser OIDC; the proxy's browser command still uses the console-key flow.
 
 | Credential | Bearer sent upstream | Tenant headers | Lifetime |
 |---|---|---|---|
 | Browser-minted Vibe API key | the key | none | long-lived, no refresh |
 | Static Vibe key | the key | none | long-lived, no refresh |
-| OIDC device grant (experimental) | the account's id token | both `x-external-*` headers | about 15 minutes, refreshed |
+| OIDC device grant | the account's id token | both `x-external-*` headers | about 15 minutes, refreshed |
 
 ### Billing and account-risk consent
 
@@ -89,12 +89,12 @@ and exchanges the approval for an API key using the PKCE verifier. It validates 
 returned sign-in and poll URLs against the configured console origin (default
 `console.mistral.ai`); the poll path must be `/api` or a child.
 
-Before storing the minted key, the proxy reads `GET /v1/billing/budget` and requires
-a `vibe_budget`. A key without one is refused, because it would bill API credits
-rather than the seat. The stored credential is `kind: "api_key"` with no tenant and
-no expiry.
+Before storing the minted key, the proxy verifies authenticated catalogue access
+and reads `GET /v1/billing/budget`. A hidden or unavailable meter produces a warning,
+not a claim about the key type or billing pool. HTTP 401 still rejects the login.
+The stored credential is `kind: "api_key"` with no tenant and no expiry.
 
-### Device grant (experimental, unsupported)
+### Device grant
 
 ```sh
 node main.mjs login --device-code
@@ -117,9 +117,12 @@ Mistral does not document the device grant for third-party clients. The bearer i
 the OIDC id token, accepted only when the request also names the organization and
 workspace. The proxy discovers them at login, caches the choice, and lets
 `--workspace` or `--organization` pin it. The id token lives about fifteen minutes.
-Refresh tokens are single-use and rotate on every successful refresh, so the proxy
-serialises refresh with a lock file and writes the rotated pair before the new
-bearer is used. The rotating refresh POST is single-attempt: a `5xx`, `429`, or
+Refresh tokens are single-use and rotate on every successful refresh. Under its
+lock, the proxy records a pending attempt before the POST and clears that flag
+only when the replacement pair is saved. An interrupted process therefore leaves
+the old grant blocked on restart. The data directory must be writable; clearing
+pending state to retry the old grant is not recovery. Sign in afresh instead.
+The replacement is stored before its bearer is used. The rotating refresh POST is single-attempt: a `5xx`, `429`, or
 dropped socket reports `refresh_unresolved` because the grant may already have been
 consumed, and the client is asked to log in again. A rejected grant answers `401`
 with the same remedy. The device poll, sign-in exchange, and OIDC discovery keep
@@ -200,9 +203,11 @@ curl -s http://127.0.0.1:8790/v1/chat/completions \
 Open WebUI: *Admin, Settings, Connections, OpenAI*, URL
 `http://127.0.0.1:8790/v1`, key `none` or the `--token` value.
 
-Sampling controls the proxy cannot honour — `top_p`, `top_k`, `stop`,
-`presence_penalty`, `frequency_penalty`, `seed`, `logit_bias` — are rejected with
+Sampling controls the proxy cannot honour — `top_k`, `stop`, `presence_penalty`,
+`frequency_penalty`, `seed`, `logit_bias` — are rejected with
 `unsupported_parameter` instead of being dropped; a `null` value is treated as unset.
+`top_p` is accepted as a finite number in `0..1`, and `temperature: 0` forces it to
+`1` even when the client omits it or asks for something else.
 
 ### Legacy OpenAI completions
 
@@ -230,7 +235,8 @@ and item-done events; ordinary text still streams. The proxy keeps no response
 state: send the full input every turn. `previous_response_id`, `conversation`,
 `background`, `item_reference`, file inputs, built-in tools, and structured
 `text.format` are rejected rather than silently losing context. `top_p` is
-returned as `null`.
+forwarded and echoed in the response; greedy sampling (`temperature: 0`) reports
+and sends `1`.
 
 ### Anthropic Messages
 
@@ -252,9 +258,9 @@ Client tools, tool results, images, thinking levels, and streaming are translate
 A tool call buffers until terminal close because Chat has no name-complete
 marker: the `tool_use` block starts with an empty `input`, then one
 `input_json_delta` carries the complete arguments. Server tools and documents are
-not implemented; `stop_sequences`, `top_k`, and
-`top_p` are rejected with `unsupported_parameter` instead of being dropped
-silently, and Anthropic `metadata` is dropped.
+not implemented; `stop_sequences` and `top_k` are rejected with
+`unsupported_parameter` instead of being dropped silently, `top_p` is forwarded,
+and Anthropic `metadata` is dropped.
 
 `GET /v1/models` returns the OpenAI list by default and the Anthropic `ModelInfo`
 list when the request carries `anthropic-version`; the same header selects the
@@ -336,6 +342,10 @@ text, then a plain string. The proxy accepts both a list and a string.
 Legacy text completions have no reasoning field; the default drops reasoning there.
 Use `--thinking content` if a legacy client should see it folded into the text.
 
+A client `reasoning_effort: off` becomes `none` when the model ladder publishes
+it, otherwise the lowest positive effort on that ladder. An explicit supported
+level is kept; an unsupported level clamps down.
+
 `finish_reason: model_length` becomes `length`. Usage is preserved when the Chat
 client asks with `stream_options.include_usage`, always included in a non-stream
 response when the upstream sends it, and never invented. Chat streams end with one
@@ -351,7 +361,7 @@ but buffered requests return `502`, not a successful partial answer.
 |---|---|
 | `serve` (default) | Start the proxy |
 | `login` | Run browser sign-in and store the minted Vibe API key |
-| `login --device-code` | Run the experimental OIDC device grant |
+| `login --device-code` | Run the OIDC device grant |
 | `logout` | Remove the stored credential and tenant cache; a static key remains active |
 | `status` | Credential state, lifetime where applicable, seat meters |
 | `doctor` | `GET /models` and `/billing/budget` with the credential |
@@ -367,12 +377,12 @@ but buffered requests return `502`, not a successful partial answer.
 | `--allow-anonymous` | off | Accept a non-loopback bind without a token |
 | `--allow-origin <origin>` | none | Allow this browser origin; repeatable, no wildcard |
 | `--public-host <host:port>` | none | Extra accepted `Host`; repeatable |
-| `--device-code` | off | Use the experimental OIDC device grant for `login` |
+| `--device-code` | off | Use the OIDC device grant for `login` |
 | `--api-key <key>` | unset | Static Vibe key instead of a stored login |
 | `--api-key-file <path>` | unset | Read the static key from a file |
 | `--data-dir <dir>` | per OS | Credential and tenant directory |
 | `--upstream <url>` | `https://api.mistral.ai/v1` | API base |
-| `--vibe-version <version>` | `3.2.1` | Version claimed upstream |
+| `--vibe-version <version>` | `3.2.2` | Version claimed upstream |
 | `--console <origin>` | `https://console.mistral.ai` | Browser sign-in console origin |
 | `--shape vibe\|minimal` | `vibe` | Send the Vibe client shape or not |
 | `--thinking reasoning_content\|content\|off` | `reasoning_content` | Where thinking text goes |
@@ -427,17 +437,17 @@ repository root has [`.env.example`](../.env.example) with placeholders; copy it
 
 - The body is rebuilt from an allowlist. `store`, `thinking`, `metadata`, and
   `prompt_cache_key` are dropped or replaced; `n` other than `1`,
-  `response_format`, and `logprobs` are rejected with a clear error. The Chat
-  sampling controls `top_p`, `top_k`, `stop`, `presence_penalty`,
-  `frequency_penalty`, `seed`, and `logit_bias` are rejected with
-  `unsupported_parameter` rather than forwarded; `null` stays accepted.
+  `response_format`, and `logprobs` are rejected with a clear error. `top_p` is
+  accepted as a finite number in `0..1` and forced to `1` at `temperature: 0`;
+  `top_k`, `stop`, `presence_penalty`, `frequency_penalty`, `seed`, and
+  `logit_bias` are rejected with `unsupported_parameter` rather than forwarded;
+  `null` stays accepted.
 - Responses state is not stored. `previous_response_id`, `conversation`,
   `background`, `item_reference`, file inputs, built-in tools, and structured
   `text.format` are rejected.
-- Anthropic server tools and documents are rejected; `stop_sequences`, `top_k`,
-  and `top_p` are rejected too, and Anthropic `metadata` is dropped. A Responses
-  `top_p` is dropped and returned as `null`. Images inside a tool result are
-  flattened to text.
+- Anthropic server tools and documents are rejected; `stop_sequences` and `top_k`
+  are rejected too, `top_p` is forwarded, and Anthropic `metadata` is dropped.
+  Images inside a tool result are flattened to text.
 - `count_tokens` is a character-based estimate with a conservative divisor. It is
   not an exact Mistral tokenizer and has no billing effect.
 - Message objects keep `role`, `content`, `tool_calls`, and `tool_call_id`.

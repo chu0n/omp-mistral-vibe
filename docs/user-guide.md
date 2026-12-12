@@ -9,22 +9,26 @@ logout, and removal. The install path and one happy-path first turn are in
 ## Alternate sign-in
 
 `/login` lists one **Mistral Vibe** entry. It asks for the account risk first,
-then the method: **Launch browser** (recommended), **Use an API key**, or
-**Device code** (experimental). All three write the one `mistral-vibe` credential.
+then an explicit sign-in method. OMP owns the resulting `mistral-vibe` credential.
 
 | Method | What it does | Stored credential |
 |---|---|---|
-| **1. Launch browser** | Mistral's official console sign-in with PKCE, then an exchange for a long-lived Vibe API key | The minted key, stored as an OAuth-shaped credential with `mode: "api_key"` |
-| **2. Use an API key** | Accepts a Vibe key from Code › Vibe CLI; the gate checks only that a Vibe budget is readable | The key, stored as an OAuth-shaped credential with `mode: "api_key"` |
-| **3. Device code** | OIDC device grant for hosts where the browser flow cannot run; undocumented for third-party clients | Id token, refresh token, expiry, tenant |
+| **Browser OIDC** (default) | Authorization code with PKCE at Mistral's issuer; returns to `127.0.0.1:8766/callback` | Validated ID token, rotating refresh token, expiry, tenant and issuer/client binding |
+| **Use an API key** | Validates a key you already own against the coding API | The key, stored as an OAuth-shaped credential with `mode: "api_key"` |
+| **Device code** | Explicit OIDC alternative for headless or remote hosts | The same bound OIDC credential shape |
+| **Console key sign-in** | Legacy console PKCE flow that mints a long-lived API key | OAuth-shaped credential with `mode: "api_key"` |
+
+A failed browser OIDC attempt does not silently mint a key or switch methods.
 
 From a terminal, `MISTRAL_VIBE_METHOD` selects the method and asks for the warning
 alone:
 
 ```sh
-omp login mistral-vibe                                   # asks for the method
+omp login mistral-vibe                                  # asks for the method
+MISTRAL_VIBE_METHOD=browser_oidc omp login mistral-vibe  # browser OIDC
 MISTRAL_VIBE_METHOD=api_key omp login mistral-vibe       # pasted key
-MISTRAL_VIBE_METHOD=device_code omp login mistral-vibe   # experimental OIDC fallback
+MISTRAL_VIBE_METHOD=device_code omp login mistral-vibe  # headless OIDC
+MISTRAL_VIBE_METHOD=browser omp login mistral-vibe      # legacy console key
 ```
 
 Create a key by hand at Code › Vibe CLI; the sign-in screen prints
@@ -32,7 +36,7 @@ Create a key by hand at Code › Vibe CLI; the sign-in screen prints
 field. The terminal command does not mask, so its scrollback can retain the line;
 prefer the TUI on a shared screen, and rotate the key if it may have been retained.
 
-The browser method then asks where to sign in: **1. Mistral AI** for the public
+The legacy console-key method then asks where to sign in: **1. Mistral AI** for the public
 console, **2. Other** for a self-hosted origin. Enter keeps `MISTRAL_VIBE_CONSOLE`,
 else `https://console.mistral.ai`; the answer comes before any request. OMP's RPC
 login refuses a prompt that is not the risk gate, so it keeps the configured origin
@@ -48,19 +52,17 @@ API base is separate and fixed at registration (see
 | Approval denied | `Mistral sign-in was denied` |
 | Workspace cannot mint a Vibe key | `This Mistral workspace can't be used for Mistral Vibe; sign in again and pick another workspace` |
 | Poll endpoint unavailable | `Mistral sign-in status stayed unavailable; run /login again` |
-| No Vibe budget | `This browser sign-in returned no confirmed Vibe budget. Refusing to store it because it may bill API credits instead of the Vibe seat. This gate checks budget visibility, not key type or future routing.` |
+| Budget not visible | Sign-in can succeed after authenticated coding access is confirmed; the meter stays unknown |
 
-A readable Vibe budget is a sign-in visibility check. It does not prove key type
-or which allowance a later turn will bill; Mistral's published policy assigns
-third-party harness usage to the API allowance. The status row and the API meter
-report account-level usage; they cannot attribute one turn.
+Budget visibility does not prove key type or which allowance a later turn bills.
+A member can lack permission to read organization usage. The status row and API
+meter report account-level usage; they cannot attribute one turn.
 
-The API-key credential is the one to prefer: browser sign-in mints it through the
-official console flow, and manual sign-in accepts a key you already own. It has no
-expiry, needs no tenant headers, and cannot trip the refresh-block path. The
-device grant keeps an id token that lives about fifteen minutes and a single-use
-refresh token. A credential is keyed by the exact provider id, so one `/login`
-after a rename is required.
+Browser OIDC follows Vibe 3.2.2's default method. Its ID token lives about fifteen
+minutes and its refresh token rotates. The plugin verifies the token and binds
+refresh to the issuer/client that issued the grant; changing an environment
+override does not redirect an existing refresh token. Keys remain an explicit
+long-lived alternative with no refresh. Neither method guarantees seat billing.
 
 ## Commands
 
@@ -170,17 +172,19 @@ and the public CLI client.
 | Variable | Default | Effect |
 |---|---|---|
 | `MISTRAL_VIBE_BASE` | `https://api.mistral.ai/v1` | API base. Read when the provider registers, so a change needs a restart |
-| `MISTRAL_VIBE_CONSOLE` | `https://console.mistral.ai` | Browser sign-in console origin; an `http(s)` origin without a path. Preselected in the sign-in-target prompt, which can override it |
-| `MISTRAL_VIBE_METHOD` | unset | `browser`, `api_key`, or `device_code`; skips the method question |
-| `MISTRAL_VIBE_VERSION` | `3.2.1` | Version claimed in the metadata and user agent |
+| `MISTRAL_VIBE_CONSOLE` | `https://console.mistral.ai` | Legacy console-key sign-in origin; an `http(s)` origin without a path |
+| `MISTRAL_VIBE_METHOD` | unset | `browser_oidc`, `api_key`, `device_code`, or legacy `browser`; skips the method question |
+| `MISTRAL_VIBE_VERSION` | `3.2.2` | Version claimed in the metadata and user agent |
 | `MISTRAL_VIBE_PRIVACY` | unset | `strict` drops the four machine fields and keeps the billing block |
 | `MISTRAL_VIBE_HTTP_TIMEOUT_MS` | `15000` | Deadline for one outbound request the provider makes itself |
 | `MISTRAL_VIBE_TENANT` | active agent directory | Tenant metadata filename prefix; an identity suffix isolates profile, endpoint, and credential |
 | `MISTRAL_VIBE_QUOTA` | active agent directory | Meter metadata filename prefix; identity also includes organization/workspace. Old unbound caches are ignored |
 | `MISTRAL_VIBE_UI` | `~/.omp/mistral-vibe-ui.json` | Status-row preference path |
 | `MISTRAL_VIBE_STATUS`, `MISTRAL_VIBE_CONTEXT`, `MISTRAL_VIBE_BAR`, `MISTRAL_VIBE_ICON` | unset | Pin the row form, the context suffix, the bar width, or the icon |
-| `VIBE_CLI_OIDC_ISSUER` | `https://auth.mistral.ai` | OIDC issuer for the experimental device grant |
-| `VIBE_CLI_OIDC_CLIENT_ID` | the CLI's public client | Device-grant and refresh client id |
+| `VIBE_CLI_OIDC_ENABLED` | enabled | `0`, `false`, `no`, or `off` chooses the legacy console-key default |
+| `VIBE_CLI_OIDC_FLOW` | browser | `device` selects the device-grant default |
+| `VIBE_CLI_OIDC_ISSUER` | `https://auth.mistral.ai` | Issuer for a new browser/device login |
+| `VIBE_CLI_OIDC_CLIENT_ID` | the CLI's public client | Client id for a new login; existing grants retain their binding |
 | `VIBE_CLI_OIDC_AUDIENCE` | `https://api.mistral.ai` | Requested audience |
 | `VIBE_CLI_OIDC_SCOPE` | `openid offline_access email profile` | Requested scope. Dropping `offline_access` removes the refresh token |
 | `VIBE_CLI_OIDC_ORGANIZATION_ID` | unset | Prefer a workspace in this organization at sign-in |
@@ -194,12 +198,19 @@ Two rules explain most surprises:
 - Environment pins win over the saved choice: `MISTRAL_VIBE_STATUS` overrides
   `display`, and so on.
 
-The OIDC overrides apply only to the experimental device grant; they move the device
-code and refresh traffic. Leave them unset outside a test. Vibe's split-horizon
+OIDC issuer/client/audience overrides apply to new browser and device sign-ins.
+Stored grants retain their original binding. Leave overrides unset outside a test. Vibe's split-horizon
 mode — a console that returns sign-in URLs on an unreachable host and rewrites the
 origin — is not implemented: the client rejects a returned URL outside the
 configured console origin rather than re-homing it. The plugin is an OMP provider,
 not an Agent Client Protocol server.
+
+### Explicit output limit
+
+`--mistral-vibe-max-tokens 512` requests an output cap for this provider through
+OMP's native extension flags. There is no default cap. A smaller explicit
+per-call cap stays smaller; invalid, zero or fractional values fail before a
+request. The flag limits requested output, not input cost or vendor billing.
 
 ## Models and thinking
 
@@ -254,13 +265,14 @@ bills as a subscription, so OMP's spend display is an estimate, not an invoice.
 
 `MISTRAL_VIBE_PRIVACY=strict` drops `os`, `arch`, `os_version`, and
 `terminal_emulator` from the request metadata and keeps everything else. The
-billing block stays because removing it would move the turn to the API allowance.
-The tenant headers stay because a device-grant credential is rejected without
-them. Strict mode is a fingerprint control, not anonymity: the session id, the
+Vibe identity block stays; reproducing it does not guarantee a billing allowance.
+The tenant headers stay because browser and device OIDC credentials need their
+selected organization and workspace. Strict mode is a fingerprint control, not anonymity: the session id, the
 workspace, the model, and the conversation still reach Mistral.
 
 The provider sends no telemetry of its own. Its traffic goes to the configured API
-base, the console sign-in origin, and, for the device grant, the OIDC issuer.
+base, the console sign-in origin for legacy console-key login, and the OIDC issuer
+for browser/device OIDC.
 Credentials live in OMP's store; the local caches hold no token. The proxy has its
 own `--privacy` flag. See [SECURITY.md](../SECURITY.md).
 
@@ -292,7 +304,7 @@ Remove-Item "<active agent dir>\mistral-vibe-quota*.json" -ErrorAction SilentlyC
 | Step | Effect |
 |---|---|
 | `omp plugin uninstall omp-mistral-vibe` | OMP stops loading the provider, hooks, and command |
-| Remove the cache files | The next sign-in refreshes the meters; only the device grant rewrites the tenant |
+| Remove the cache files | The next read refreshes metadata; browser and device OIDC retain their credential-bound tenant |
 | `/logout` first, if desired | The credential does not stay in OMP's store after the plugin is gone |
 
 Two consequences matter during cleanup. The credential is independent of the
@@ -322,11 +334,12 @@ matching those prefixes.
 | Hide the status row | `/mistral-vibe display off` |
 | Add or remove the context fraction | `/mistral-vibe display ctx on` or `display ctx off` |
 | Change model | `/model mistral-vibe/<wire id>`, or use the picker |
+| Refresh the live catalogue | `omp models refresh`, then `omp models mistral-vibe` |
 | Run one prompt without the TUI | `omp -p 'reply ok' --model mistral-vibe/mistral-large-4-0` |
 | Set a thinking level for one run | `omp --thinking=high -p 'reply ok' --model mistral-vibe/mistral-large-4-0` |
 | Switch from an API key to the browser flow | `/logout`, then `/login`; the new sign-in replaces the one credential |
-| Bill a different workspace | Pick it in the browser during `/login`; only the device grant reads `VIBE_CLI_OIDC_WORKSPACE_ID` |
-| Use the seat from another client | Run the standalone proxy; see [proxy/README.md](../proxy/README.md) |
+| Select a different OIDC workspace | Set `VIBE_CLI_OIDC_WORKSPACE_ID` and sign in again; API-key flows use the key's own scope |
+| Use the Vibe-shaped integration from another client | Run the standalone proxy; see [proxy/README.md](../proxy/README.md); billing risks still apply |
 | Check the loaded version | `omp plugin list`, or `omp --version` for OMP |
 
 ## Troubleshooting pointers

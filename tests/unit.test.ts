@@ -30,7 +30,9 @@ import {
 } from "../extensions/lib/catalog.js";
 import { browserSignIn, resolveConsoleOrigin } from "../extensions/lib/browser-signin.js";
 import { shapeRequestBody } from "../extensions/lib/request.js";
-import { expiryOf, oidcEndpoints, startDeviceLogin, timingSeconds } from "../extensions/lib/device-auth.js";
+import { startDeviceLogin, timingSeconds } from "../extensions/lib/device-auth.js";
+import { discover, resetOidcCaches } from "../extensions/lib/oidc.mjs";
+import { createSigner } from "./fixtures/oidc.mjs";
 import { logoText } from "../extensions/lib/branding.js";
 import { boundedSignal, MAX_CONTROL_PLANE_JSON_BYTES, readBoundedJson } from "../extensions/lib/http.js";
 import {
@@ -50,6 +52,9 @@ import { usageCredentialKey } from "../extensions/lib/usage.js";
 
 mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
   streamOpenAICompletions: () => { throw new Error("Unit tests must not invoke inference"); },
+}));
+mock.module("@oh-my-pi/pi-ai", () => ({
+  createAssistantMessageEventStream: () => { throw new Error("Unit tests must not invoke inference"); },
 }));
 
 
@@ -88,6 +93,8 @@ async function loadPlugin() {
   return (pi: unknown) => {
     const host = pi as TestHost;
     return extension({
+      registerFlag: () => {},
+      getFlag: () => undefined,
       ...host,
       on: (event: string, handler: Handler) => host.on(event, (data, ctx) =>
         handler(data, { modelRegistry: registry, ...ctx })),
@@ -114,11 +121,13 @@ let cacheDir: string;
 
 beforeEach(() => {
   cacheDir = mkdtempSync(join(tmpdir(), "mistral-vibe-"));
+  process.env.PI_CODING_AGENT_DIR = join(cacheDir, "agent");
   process.env.MISTRAL_VIBE_TENANT = join(cacheDir, "tenant.json");
   process.env.MISTRAL_VIBE_QUOTA = join(cacheDir, "quota.json");
   process.env.MISTRAL_VIBE_UI = join(cacheDir, "ui.json");
   process.env.MISTRAL_VIBE_CATALOG = join(cacheDir, "catalog.json");
   resetCatalogueState();
+  resetOidcCaches();
 });
 
 afterEach(() => {
@@ -146,12 +155,42 @@ async function withLiveModels<T>(
   }
 }
 
-/** A token the CLI and the API both read claims from; only `sub`/`exp` matter. */
-function idToken(subject: string, expiresAt: number): string {
-  const payload = Buffer.from(JSON.stringify({ sub: subject, exp: expiresAt })).toString(
-    "base64url",
-  );
-  return `${Buffer.from('{"alg":"RS256"}').toString("base64url")}.${payload}.sig`;
+const unitSigner = createSigner("https://auth.mistral.ai", "829da7e7-628f-4795-829a-8cca609c76d4");
+const discoveryJson = (issuer = unitSigner.issuer) => ({
+  issuer,
+  authorization_endpoint: `${issuer}/authorize`,
+  device_authorization_endpoint: `${issuer}/device`,
+  token_endpoint: `${issuer}/token`,
+  jwks_uri: `${issuer}/jwks`,
+  id_token_signing_alg_values_supported: ["RS256"],
+  code_challenge_methods_supported: ["S256"],
+  token_endpoint_auth_methods_supported: ["none"],
+});
+
+/** A signed token the validator can verify with the fake issuer's JWKS. */
+function idToken(subject: string, expiresAt: number, extra: Record<string, unknown> = {}): string {
+  return unitSigner.sign({
+    iss: unitSigner.issuer,
+    aud: unitSigner.clientId,
+    sub: subject,
+    iat: Math.floor(Date.now() / 1_000),
+    exp: expiresAt,
+    ...extra,
+  });
+}
+
+function oidcCredentials(overrides: Partial<PlanCredentials> = {}): PlanCredentials {
+  return {
+    access: "old",
+    refresh: "refresh-1",
+    expires: 1,
+    tenant: { organizationId: "org-1", workspaceId: "ws-1" },
+    issuer: unitSigner.issuer,
+    clientId: unitSigner.clientId,
+    audience: "https://api.mistral.ai",
+    subject: "sub-1",
+    ...overrides,
+  };
 }
 
 function json(body: unknown, status = 200): Response {
@@ -173,11 +212,9 @@ function scriptFetch(options: {
       typeof init?.body === "string" ? new URLSearchParams(init.body) : undefined;
     options.onRequest?.(url, body);
     if (url.endsWith("/.well-known/openid-configuration")) {
-      return json({
-        device_authorization_endpoint: "https://auth.mistral.ai/device",
-        token_endpoint: "https://auth.mistral.ai/token",
-      });
+      return json(discoveryJson());
     }
+    if (url.endsWith("/jwks")) return json(unitSigner.jwks);
     if (url === "https://auth.mistral.ai/device") {
       return json({
         device_code: "device-1",
@@ -189,6 +226,7 @@ function scriptFetch(options: {
       });
     }
     if (url === "https://auth.mistral.ai/token") return json(options.tokens());
+    if (url.endsWith("/models")) return json({ object: "list", data: [] });
     if (url.includes("/users/me/workspaces")) {
       return json({
         workspaces: options.workspaces?.() ?? [
@@ -398,11 +436,9 @@ test("a 5xx during the device poll is retried instead of ending the grant", asyn
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input);
     if (url.endsWith("/.well-known/openid-configuration")) {
-      return json({
-        device_authorization_endpoint: "https://auth.mistral.ai/device",
-        token_endpoint: "https://auth.mistral.ai/token",
-      });
+      return json(discoveryJson());
     }
+    if (url.endsWith("/jwks")) return json(unitSigner.jwks);
     if (url.endsWith("/device")) {
       return json({
         device_code: "device-1",
@@ -436,11 +472,9 @@ test("a device grant with junk timing fields keeps the default pacing and comple
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input);
     if (url.endsWith("/.well-known/openid-configuration")) {
-      return json({
-        device_authorization_endpoint: "https://auth.mistral.ai/device",
-        token_endpoint: "https://auth.mistral.ai/token",
-      });
+      return json(discoveryJson());
     }
+    if (url.endsWith("/jwks")) return json(unitSigner.jwks);
     if (url.endsWith("/device")) {
       return json({
         device_code: "device-1",
@@ -554,6 +588,7 @@ test("browser login stores only the minted key and clears an old tenant", async 
     }
     if (url.endsWith("/proc-1")) return json({ status: "completed", exchange_token: "xt-1" });
     if (url.endsWith("/exchange")) return json({ api_key: "browser-key" });
+    if (url.endsWith("/models")) return json({ object: "list", data: [] });
     if (url.includes("/billing/budget")) {
       return json({ vibe_budget: { usage_percentage: 4, initial_budget: 150 } });
     }
@@ -589,6 +624,7 @@ test("browser login uses the host's injected fetch", async () => {
     }
     if (url.endsWith("/proc-1")) return json({ status: "completed", exchange_token: "xt-1" });
     if (url.endsWith("/exchange")) return json({ api_key: "host-key" });
+    if (url.endsWith("/models")) return json({ object: "list", data: [] });
     if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1, initial_budget: 150 } });
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
@@ -610,6 +646,7 @@ function consoleFetch(seen: string[]): typeof fetch {
   return (async (input: string | URL | Request) => {
     const url = String(input);
     seen.push(url);
+    if (url.endsWith("/models")) return json({ object: "list", data: [] });
     if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 2, initial_budget: 150 } });
     const origin = new URL(url).origin;
     if (url === `${origin}/api/vibe/sign-in`) {
@@ -753,6 +790,9 @@ test("a custom console completes sign-in over real HTTP", async () => {
       }
       if (request.method === "POST" && url.pathname === "/api/vibe/sign-in/proc-http/exchange") {
         return Response.json({ api_key: "http-key" });
+      }
+      if (request.method === "GET" && url.pathname === "/v1/models") {
+        return Response.json({ object: "list", data: [] });
       }
       if (request.method === "GET" && url.pathname === "/v1/billing/budget") {
         return Response.json({ vibe_budget: { usage_percentage: 3, initial_budget: 150 } });
@@ -900,7 +940,7 @@ test("API-key login keeps the pasted Vibe key and reads the meters without a ten
   expect(readQuota("vibe-key-1234567890")).toMatchObject({ usedPercent: 12.5, budget: 150, payg: false });
 });
 
-test("API-key login rejects a key with no Vibe budget without adopting a legacy tenant", async () => {
+test("API-key login stores an unknown-meter key without adopting a legacy tenant", async () => {
   writeFileSync(
     process.env.MISTRAL_VIBE_TENANT!,
     JSON.stringify({ organizationId: "org-old", workspaceId: "ws-old" }),
@@ -914,14 +954,17 @@ test("API-key login rejects a key with no Vibe budget without adopting a legacy 
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
 
-  await expect(
-    loginPlan(
-      {
-        onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "studio-key-123"),
-      },
-      "api_key",
-    ),
-  ).rejects.toThrow("no confirmed Vibe budget");
+  const warnings: string[] = [];
+  const credentials = await loginPlan(
+    {
+      onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "studio-key-123"),
+      onProgress: (message) => warnings.push(message),
+    },
+    "api_key",
+  );
+  expectApiKey(credentials, "studio-key-123");
+  expect(warnings.some((line) => line.includes("seat meter is unknown"))).toBe(true);
+  expect(readQuota("studio-key-123")).toBeUndefined();
   expect(planHeaders()).toEqual({});
 });
 
@@ -1028,12 +1071,7 @@ test("refresh sends the refresh grant and adopts the rotated id token", async ()
       if (body) sent = body;
     },
   }) as unknown as typeof fetch;
-  const before: PlanCredentials = {
-    access: idToken("sub-1", 1_000_000_000),
-    refresh: "refresh-1",
-    expires: 1_000_000_000,
-    tenant: { organizationId: "org-1", workspaceId: "ws-1" },
-  };
+  const before = oidcCredentials({ access: idToken("sub-1", 1_000_000_000), expires: 1_000_000_000 });
 
   const after = await refreshPlan(before);
 
@@ -1043,7 +1081,7 @@ test("refresh sends the refresh grant and adopts the rotated id token", async ()
   expect(after.refresh).toBe("refresh-2");
   expect(after.expires).toBe(2_000_100_000_000);
   expect(after.tenant).toEqual(before.tenant);
-  expect(after.subject).toBeUndefined();
+  expect(after.subject).toBe("sub-1");
 });
 
 test("refresh without a credential tenant discovers one before spending the refresh token", async () => {
@@ -1064,16 +1102,14 @@ test("refresh without a credential tenant discovers one before spending the refr
       });
     }
     if (url.endsWith("/.well-known/openid-configuration")) {
-      return json({
-        device_authorization_endpoint: "https://auth.mistral.ai/device",
-        token_endpoint: "https://auth.mistral.ai/token",
-      });
+      return json(discoveryJson());
     }
+    if (url.endsWith("/jwks")) return json(unitSigner.jwks);
     if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1, initial_budget: 150 } });
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
 
-  const after = await refreshPlan({ access, refresh: "refresh-1", expires: 1 });
+  const after = await refreshPlan(oidcCredentials({ access, tenant: undefined }));
 
   expect(tokenCalls).toBe(1);
   expect(after.tenant).toEqual({ organizationId: "org-1", workspaceId: "ws-1" });
@@ -1089,7 +1125,7 @@ test("refresh without a tenant fails before spending the refresh token", async (
   }) as unknown as typeof fetch;
 
   await expect(
-    refreshPlan({ access: "expired", refresh: "refresh-1", expires: 1 }),
+    refreshPlan(oidcCredentials({ access: "expired", tenant: undefined })),
   ).rejects.toThrow("the refresh token was not used");
   expect(tokenCalls).toBe(0);
 });
@@ -1103,11 +1139,9 @@ test("refresh ignores an unbound legacy tenant cache", async () => {
     const url = String(input);
     if (url.includes("/users/me/workspaces")) return json({ workspaces: [{ id: "ws-selected", organization_id: "org-selected" }] });
     if (url.endsWith("/.well-known/openid-configuration")) {
-      return json({
-        device_authorization_endpoint: "https://auth.mistral.ai/device",
-        token_endpoint: "https://auth.mistral.ai/token",
-      });
+      return json(discoveryJson());
     }
+    if (url.endsWith("/jwks")) return json(unitSigner.jwks);
     if (url === "https://auth.mistral.ai/token") {
       return json({
         id_token: idToken("sub-1", 2_000_100_000),
@@ -1119,7 +1153,7 @@ test("refresh ignores an unbound legacy tenant cache", async () => {
     throw new Error(`discovery should not run: ${url}`);
   }) as unknown as typeof fetch;
 
-  const after = await refreshPlan({ access: "old", refresh: "refresh-1", expires: 1 });
+  const after = await refreshPlan(oidcCredentials({ tenant: undefined }));
 
   expect(after.refresh).toBe("refresh-2");
   expect(after.tenant).toEqual({ organizationId: "org-selected", workspaceId: "ws-selected" });
@@ -1132,23 +1166,16 @@ test("refresh reads the quota before spending the single-use refresh token", asy
     calls.push(url);
     if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1, initial_budget: 150 } });
     if (url.endsWith("/.well-known/openid-configuration")) {
-      return json({
-        device_authorization_endpoint: "https://auth.mistral.ai/device",
-        token_endpoint: "https://auth.mistral.ai/token",
-      });
+      return json(discoveryJson());
     }
+    if (url.endsWith("/jwks")) return json(unitSigner.jwks);
     if (url === "https://auth.mistral.ai/token") {
       return json({ id_token: idToken("sub-1", 2_000_100_000), refresh_token: "refresh-2", token_type: "Bearer" });
     }
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
 
-  await refreshPlan({
-    access: "old",
-    refresh: "refresh-1",
-    expires: 1,
-    tenant: { organizationId: "org-1", workspaceId: "ws-1" },
-  });
+  await refreshPlan(oidcCredentials());
 
   const budget = calls.findIndex((url) => url.includes("/billing/budget"));
   const token = calls.findIndex((url) => url === "https://auth.mistral.ai/token");
@@ -1161,12 +1188,7 @@ test("refresh survives OMP's refresh context in the fetch slot", async () => {
   globalThis.fetch = scriptFetch({
     tokens: () => ({ id_token: token, token_type: "Bearer" }),
   }) as unknown as typeof fetch;
-  const before: PlanCredentials = {
-    access: "old",
-    refresh: "refresh-1",
-    expires: 1,
-    tenant: { organizationId: "org-1", workspaceId: "ws-1" },
-  };
+  const before = oidcCredentials();
 
   const after = await refreshPlan(before, undefined, "auth-recovery" as never);
 
@@ -1179,11 +1201,9 @@ test("refresh never replays an ambiguous token-endpoint failure", async () => {
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input);
     if (url.endsWith("/.well-known/openid-configuration")) {
-      return json({
-        device_authorization_endpoint: "https://auth.mistral.ai/device",
-        token_endpoint: "https://auth.mistral.ai/token",
-      });
+      return json(discoveryJson());
     }
+    if (url.endsWith("/jwks")) return json(unitSigner.jwks);
     if (url === "https://auth.mistral.ai/token") {
       calls += 1;
       return calls === 1 ? new Response("bad gateway", { status: 520 }) : json({ id_token: token, token_type: "Bearer" });
@@ -1194,7 +1214,7 @@ test("refresh never replays an ambiguous token-endpoint failure", async () => {
     if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1, initial_budget: 150 } });
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
-  await expect(refreshPlan({ access: "old", refresh: "refresh-1", expires: 1 })).rejects.toThrow();
+  await expect(refreshPlan(oidcCredentials({ tenant: undefined }))).rejects.toThrow();
   expect(calls).toBe(1);
 });
 
@@ -1203,7 +1223,7 @@ test("refresh failure names the remedy", async () => {
     tokens: () => ({ error: "invalid_grant" }),
   }) as unknown as typeof fetch;
 
-  await expect(refreshPlan({ access: "old", refresh: "refresh-1", expires: 1 })).rejects.toThrow(
+  await expect(refreshPlan(oidcCredentials())).rejects.toThrow(
     "/login mistral-vibe",
   );
 });
@@ -1214,7 +1234,7 @@ test("requests carry the Vibe client identity the seat is billed on", () => {
   expect(metadata.client_name).toBe("vibe_client");
   expect(metadata.agent_entrypoint).toBe("cli");
   expect(metadata.session_id).toMatch(/^[0-9a-f-]{36}$/);
-  expect(metadata.message_id).toMatch(/^user-turn-[0-9a-f]{32}-1$/);
+  expect(metadata.message_id).toMatch(/^user-turn-[0-9a-f]{32}$/);
   expect(metadata.message_id).toBe(vibeMetadata().message_id);
 });
 
@@ -1336,6 +1356,9 @@ test("the provider heals tenant headers from the credential when the cache is go
       access,
       refresh: "refresh-1",
       expires: 2_000_000_000_000,
+      issuer: unitSigner.issuer,
+      clientId: unitSigner.clientId,
+      audience: "https://api.mistral.ai",
       tenant: { organizationId: "org-credential", workspaceId: "ws-credential" },
     }),
   ).toBe(access);
@@ -1697,12 +1720,6 @@ test("bar display draws a fixed ten-cell meter with the live context size", asyn
   expect(bar).toHaveLength(10);
 });
 
-test("expiryOf reads exp and tolerates junk", () => {
-  expect(expiryOf(idToken("sub-1", 1_700_000_000))).toBe(1_700_000_000);
-  expect(expiryOf("not-a-token")).toBeUndefined();
-  expect(expiryOf("a.!!!.c")).toBeUndefined();
-});
-
 test("outbound calls carry a deadline", async () => {
   process.env.MISTRAL_VIBE_HTTP_TIMEOUT_MS = "5";
   const signal = boundedSignal();
@@ -1735,25 +1752,26 @@ test("control-plane JSON is rejected past the byte cap before parsing", async ()
 
 test("refresh does not replay a rate-limited rotating token and still caches discovery", async () => {
   const issuer = `https://issuer-${Math.random().toString(16).slice(2)}.test`;
-  process.env.VIBE_CLI_OIDC_ISSUER = issuer;
+  const local = createSigner(issuer, unitSigner.clientId);
   let discovery = 0;
   let tokens = 0;
   const scripted = (async (input: string | URL | Request) => {
     const url = String(input);
     if (url.includes(".well-known")) {
       discovery += 1;
-      return json({
-        device_authorization_endpoint: `${issuer}/device`,
-        token_endpoint: `${issuer}/token`,
-      });
+      return json(discoveryJson(issuer));
     }
+    if (url.endsWith("/jwks")) return json(local.jwks);
     if (url.endsWith("/token")) {
       tokens += 1;
       if (tokens === 1) return new Response("", { status: 429, headers: { "retry-after": "0" } });
-      return json({
-        id_token: idToken("sub-1", Math.floor(Date.now() / 1_000) + 3_600),
-        refresh_token: "refresh-2",
-      });
+      return json({ id_token: local.sign({
+        iss: issuer,
+        aud: local.clientId,
+        sub: "sub-1",
+        iat: Math.floor(Date.now() / 1_000),
+        exp: Math.floor(Date.now() / 1_000) + 3_600,
+      }), refresh_token: "refresh-2" });
     }
     if (url.includes("/billing/budget")) {
       return json({
@@ -1773,22 +1791,31 @@ test("refresh does not replay a rate-limited rotating token and still caches dis
     refresh: "refresh-1",
     expires: 1,
     tenant: { organizationId: "org", workspaceId: "workspace" },
+    issuer,
+    clientId: local.clientId,
+    audience: "https://api.mistral.ai",
+    subject: "sub-1",
   };
-  await expect(refreshPlan(credentials, undefined, scripted)).rejects.toThrow("HTTP 429");
+  await expect(refreshPlan(credentials, undefined, scripted)).rejects.toThrow("did not answer");
   expect(tokens).toBe(1);
   expect(discovery).toBe(1);
-  await oidcEndpoints(issuer, scripted);
+  await discover(issuer, { fetch: scripted });
   expect(discovery).toBe(1);
 });
 
-test("per-call shaping mirrors the CLI's message id and call type", () => {
+test("per-call shaping carries the transcript identity and call type", () => {
   const base = { metadata: { client_name: "vibe_client", call_type: "main_call" } };
+  const identity = `user-turn-${"a".repeat(32)}`;
+  const other = `user-turn-${"b".repeat(32)}`;
   const first = shapeRequestBody(
     { ...base, messages: [{ role: "system" }, { role: "user" }] },
     "session-1",
     "high",
+    undefined,
+    undefined,
+    identity,
   ) as { metadata: Record<string, string> };
-  expect(first.metadata.message_id).toMatch(/^user-turn-[0-9a-f]{32}-1$/);
+  expect(first.metadata.message_id).toBe(identity);
   expect(first.metadata.call_type).toBe("main_call");
   expect((first as unknown as { temperature: number }).temperature).toBe(1);
   expect(Object.hasOwn(first, "prompt_cache_key")).toBe(false);
@@ -1800,17 +1827,33 @@ test("per-call shaping mirrors the CLI's message id and call type", () => {
     },
     "session-1",
     "high",
+    undefined,
+    undefined,
+    identity,
   ) as { metadata: Record<string, string> };
   expect(toolTurn.metadata.call_type).toBe("secondary_call");
-  expect(toolTurn.metadata.message_id).toBe(first.metadata.message_id);
+  expect(toolTurn.metadata.message_id).toBe(identity);
 
   const nextTurn = shapeRequestBody(
     { ...base, messages: [{ role: "user" }, { role: "assistant" }, { role: "user" }] },
     "session-1",
     "high",
+    undefined,
+    undefined,
+    other,
   ) as { metadata: Record<string, string> };
-  expect(nextTurn.metadata.message_id).toMatch(/-2$/);
-  expect(nextTurn.metadata.message_id).not.toBe(first.metadata.message_id);
+  expect(nextTurn.metadata.message_id).toBe(other);
+
+  const fresh = shapeRequestBody(
+    { ...base, messages: [{ role: "user" }] },
+    "session-1",
+  ) as { metadata: Record<string, string> };
+  expect(fresh.metadata.message_id).toMatch(/^user-turn-[0-9a-f]{32}$/);
+  const again = shapeRequestBody(
+    { ...base, messages: [{ role: "user" }] },
+    "session-1",
+  ) as { metadata: Record<string, string> };
+  expect(again.metadata.message_id).not.toBe(fresh.metadata.message_id);
 
   const replayed = shapeRequestBody(
     {
@@ -1823,6 +1866,9 @@ test("per-call shaping mirrors the CLI's message id and call type", () => {
     },
     "session-1",
     "high",
+    undefined,
+    undefined,
+    identity,
   ) as { messages: Array<Record<string, unknown>> };
   expect(replayed.messages[1].reasoning_content).toBeUndefined();
   expect(replayed.messages[1].role).toBe("assistant");
@@ -1938,7 +1984,7 @@ test("pricing is the real list price, and only the free tier is zero", async () 
   const models = reviewedCatalogue().models;
   const byId = new Map(models.map((model) => [model.id, model]));
   expect(provider.oauth.name).toBe("Mistral Vibe");
-  expect(provider.oauth.getApiKey({ access: "key", refresh: "", expires: 1 })).toBe("key");
+  expect(provider.oauth.getApiKey({ access: "key", refresh: "", expires: 1, mode: "api_key" })).toBe("key");
   expect(provider.models.map((model) => model.id)).toEqual(models.map((model) => model.id));
   expect(provider.models[0]?.compat?.extraBody?.metadata).toMatchObject({ client_name: "vibe_client" });
   expect(provider.fetchDynamicModels).toBeUndefined();
@@ -2386,7 +2432,7 @@ test("the modifier restamps zero-rate pricing and drops the bootstrap sentinel",
   expect(projected[2]?.pricingStatus).toBeUndefined();
   expect(projected[3]?.pricingStatus).toBe("unknown");
   expect(projected[3]?.maxTokens).toBeNull();
-  expect(projected[3]?.contextWindow).toBeNull();
+  expect(projected[3]?.contextWindow).toBe(128000);
   // The projection must not mutate the host's snapshot.
   expect(rows[1]?.pricingStatus).toBeUndefined();
 });
@@ -2667,7 +2713,7 @@ test("device login reports which step failed", async () => {
   }) as unknown as typeof fetch;
   const result = await startDeviceLogin({ fetch: send });
   expect(result.status).toBe("failed");
-  expect(result.detail).toBe("synthetic discovery down");
+  expect(result.detail).toBe("OIDC discovery did not answer");
 });
 
 // 100 scopes exceed the 64-entry bound; Windows CI measured 5.3 s.
@@ -2813,7 +2859,7 @@ test("the risk gate is its own prompt, then the method menu, browser first", asy
   const key = await loginPlan({
     onPrompt: async (prompt) => {
       prompts.push(prompt.message);
-      return prompt.riskAcknowledgement ? "yes" : "";
+      return prompt.riskAcknowledgement ? "yes" : prompts.length === 2 ? "4" : "";
     },
     onAuth: () => {},
   });
@@ -2827,12 +2873,14 @@ test("the risk gate is its own prompt, then the method menu, browser first", asy
   const lines = menu.split("\n");
   expect(lines.filter((line) => /^─+$/.test(line))).toHaveLength(2);
   expect(lines[0]).toMatch(/^─+$/);
-  const browser = menu.indexOf(LOGIN_TEXT.browser);
+  const browserOidc = menu.indexOf(LOGIN_TEXT.browserOidc);
   const api = menu.indexOf(LOGIN_TEXT.apiKey);
   const device = menu.indexOf(LOGIN_TEXT.deviceCode);
-  expect(browser).toBeGreaterThan(-1);
-  expect(browser).toBeLessThan(api);
+  const legacy = menu.indexOf(LOGIN_TEXT.browser);
+  expect(browserOidc).toBeGreaterThan(-1);
+  expect(browserOidc).toBeLessThan(api);
   expect(api).toBeLessThan(device);
+  expect(device).toBeLessThan(legacy);
   expect(menu).toContain("(recommended)");
   expect(prompts[2]!).toContain(LOGIN_TEXT.targetTitle);
 });
@@ -2870,7 +2918,8 @@ test("method 2 runs the API-key login and method 3 the device grant", async () =
   expect((credentials as PlanCredentials).access).toBe(token);
 });
 
-test("a host that refuses the method prompt gets the browser flow", async () => {
+test("a host that refuses the method prompt keeps the configured legacy flow", async () => {
+  process.env.MISTRAL_VIBE_METHOD = "browser";
   globalThis.fetch = consoleFetch([]);
   const key = await loginPlan({
     onPrompt: async (prompt) => {
@@ -2904,7 +2953,7 @@ test("a cancelled prompt stops the sign-in instead of picking a flow", async () 
     loginPlan({
       onPrompt: async (prompt) => {
         if (prompt.riskAcknowledgement) return "yes";
-        if (prompt.message.startsWith(LOGIN_TEXT.methodTitle)) return "1";
+        if (prompt.message.startsWith(LOGIN_TEXT.methodTitle)) return "4";
         throw new Error("Login cancelled: stdin closed");
       },
       onAuth: () => {},
@@ -2921,7 +2970,7 @@ test("a mistyped answer is not echoed back", async () => {
   }).catch((caught: Error) => caught);
 
   expect((error as Error).message).toBe(
-    "Sign-in method is not 1 (browser), 2 (API key) or 3 (device code)",
+    "Sign-in method is not 1 (browser OIDC), 2 (API key), 3 (device code) or 4 (legacy console)",
   );
   expect((error as Error).message).not.toContain(secret);
 });
@@ -2954,6 +3003,43 @@ test("the method prompt accepts the documented env spellings", async () => {
   expect((credentials as PlanCredentials).access).toBe(token);
 });
 
+for (const value of ["0", "false", "no", "off"]) {
+  test(`VIBE_CLI_OIDC_ENABLED=${value} keeps the legacy console flow`, async () => {
+    process.env.VIBE_CLI_OIDC_ENABLED = value;
+    globalThis.fetch = consoleFetch([]);
+    const prompts: string[] = [];
+    const credentials = await loginPlan({
+      onPrompt: async (prompt) => {
+        prompts.push(prompt.message);
+        return prompt.riskAcknowledgement ? "yes" : "";
+      },
+      onAuth: () => {},
+    });
+    expectApiKey(credentials, "https://console.mistral.ai-key");
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain(LOGIN_TEXT.targetTitle);
+  });
+}
+
+test("VIBE_CLI_OIDC_FLOW=device selects the device grant without a method prompt", async () => {
+  process.env.VIBE_CLI_OIDC_FLOW = "device";
+  const token = idToken("sub-1", 2_000_000_000);
+  globalThis.fetch = scriptFetch({
+    tokens: () => ({ id_token: token, refresh_token: "refresh-1", expires_in: 3_600, token_type: "Bearer" }),
+  }) as unknown as typeof fetch;
+  const prompts: string[] = [];
+  const credentials = await loginPlan({
+    onPrompt: async (prompt) => {
+      prompts.push(prompt.message);
+      return "yes";
+    },
+    onDeviceCode: () => {},
+    onAuth: () => {},
+  });
+  expect((credentials as PlanCredentials).access).toBe(token);
+  expect(prompts).toHaveLength(1);
+});
+
 test("MISTRAL_VIBE_METHOD picks the method without a prompt and rejects junk", async () => {
   process.env.MISTRAL_VIBE_METHOD = "device_code";
   const token = idToken("sub-1", 2_000_000_000);
@@ -2975,7 +3061,7 @@ test("MISTRAL_VIBE_METHOD picks the method without a prompt and rejects junk", a
   process.env.MISTRAL_VIBE_METHOD = "bogus";
   await expect(
     loginPlan({ onPrompt: async () => "yes", onAuth: () => {} }),
-  ).rejects.toThrow("MISTRAL_VIBE_METHOD must be browser, api_key, or device_code");
+  ).rejects.toThrow("MISTRAL_VIBE_METHOD must be browser_oidc, api_key, device_code, or browser");
 });
 
 test("the plugin registers one provider with one login entry", async () => {

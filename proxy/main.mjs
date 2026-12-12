@@ -5,7 +5,7 @@
  *
  * `serve` is the default command. `login` runs the console browser sign-in and
  * stores the minted Vibe API key in the per-user data directory; the hidden
- * `--device-code` fallback uses the experimental OIDC grant. No secret is ever
+ * `--device-code` uses an independent OIDC device grant. No secret is ever
  * printed.
  */
 
@@ -234,13 +234,14 @@ async function runLogin(config) {
   });
 
   if (config.deviceCode) {
-    console.log('warning: the OIDC device grant is an unsupported fallback; browser sign-in is the documented path.');
+    console.log('note: device sign-in stores an independent OIDC grant; its ID token is scoped to the selected organization and workspace.');
     const result = await credentials.loginDeviceCode();
     const minutes = Math.max(0, Math.round((result.expiresAt - Date.now()) / 60_000));
     console.log(`Signed in (account ${result.subjectPrefix}…); the id token expires in about ${minutes} minutes.`);
     console.log(`Tenant ${result.tenantPrefix ?? 'unknown'} | data ${config.dataDir}`);
     const line = formatQuota(result.quota);
     if (line) console.log(`Seat ${line}`);
+    else console.warn('warning: budget meter unavailable; authenticated sign-in does not confirm a Vibe seat or billing allowance.');
     if (result.quota.vibe_budget.payg_enabled === true) {
       console.warn(PAYG_BILLING_NOTE);
     }
@@ -251,6 +252,7 @@ async function runLogin(config) {
   console.log(`Signed in; the Vibe API key does not expire. | data ${config.dataDir}`);
   const line = formatQuota(result.quota);
   if (line) console.log(`Seat ${line}`);
+  else console.warn('warning: budget meter unavailable; authenticated sign-in does not confirm a Vibe seat or billing allowance.');
   if (result.quota.vibe_budget.payg_enabled === true) {
     console.warn(PAYG_BILLING_NOTE);
   }
