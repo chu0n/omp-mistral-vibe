@@ -191,6 +191,11 @@ function startStub() {
       res.end(JSON.stringify({ error: { message: "smoke stub: not found" } }));
       return;
     }
+    if (state.mode === "chat-no-retry" && body?.model === "mistral-large-4-0") {
+      res.writeHead(503, { "content-type": "application/json", "x-should-retry": "false" });
+      res.end(JSON.stringify({ error: { message: "smoke retry veto" } }));
+      return;
+    }
     const base = {
       id: "chatcmpl-omp-smoke",
       object: "chat.completion.chunk",
@@ -647,6 +652,44 @@ try {
     /stream closed before a finish_reason was received/,
   );
   console.log("PASS truncated framing stays an error");
+
+  stub.setMode("chat-no-retry");
+  const vetoStart = stub.requests.length;
+  const vetoed = await ompRun(live.profile, [
+    "--no-session", "--offline", "-p", "smoke", "--mode", "json",
+    "--model", "mistral-vibe/mistral-large-4-0",
+  ], { ...live.env, MISTRAL_VIBE_LIVE_MODELS: "0" }).catch((error) => error);
+  assert.equal(vetoed.code, 1);
+  assert.equal(assistantEnds(vetoed.stdout).at(-1)?.errorStatus, 503);
+  assert.deepEqual(stub.requests.slice(vetoStart)
+    .filter(({ url }) => url.endsWith("/chat/completions")).map(({ body }) => body.model),
+  ["mistral-large-4-0"]);
+  console.log("PASS upstream retry veto prevents same-model replay");
+
+  const fallbackConfig = join(tempRoot, "fallback.yml");
+  writeFileSync(fallbackConfig, JSON.stringify({
+    retry: {
+      enabled: true,
+      maxRetries: 2,
+      modelFallback: true,
+      fallbackOn: "any",
+      fallbackChains: {
+        "mistral-vibe/mistral-large-4-0": ["mistral-vibe/deepseek-v4-1-flash-1017"],
+      },
+    },
+  }));
+  const fallbackStart = stub.requests.length;
+  const fallback = await ompRun(live.profile, [
+    "--no-session", "--offline", "-p", "smoke", "--mode", "json",
+    "--model", "mistral-vibe/mistral-large-4-0", "--config", fallbackConfig,
+  ], { ...live.env, MISTRAL_VIBE_LIVE_MODELS: "0" });
+  const fallbackEnd = assistantEnds(fallback.stdout).at(-1);
+  assert.equal(fallbackEnd?.stopReason, "stop");
+  assert.match(JSON.stringify(fallbackEnd?.content), /smoke-ok/);
+  assert.deepEqual(stub.requests.slice(fallbackStart)
+    .filter(({ url }) => url.endsWith("/chat/completions")).map(({ body }) => body.model),
+  ["mistral-large-4-0", "deepseek-v4-1-flash-1017"]);
+  console.log("PASS upstream retry veto switches directly to the configured fallback");
 
   stub.setMode("live");
 

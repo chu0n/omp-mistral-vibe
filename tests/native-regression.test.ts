@@ -305,6 +305,48 @@ test("cached usage survives access rotation only for the selected credential and
   expect(status).toBeUndefined();
 });
 
+test("a pending usage read cannot paint a workspace that the same credential just left", async () => {
+  // Load after the mock for the host-only adapter is registered.
+  const plugin = (await import("../extensions/index.js")).default;
+  const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+  const access = "workspace-switch-during-usage";
+  let status: string | undefined;
+  let switchDuringRead = false;
+  const report = {
+    provider: PLAN_PROVIDER_ID, limits: [], fetchedAt: 1,
+    metadata: {
+      credentialId: 42,
+      credentialScope: usageCredentialKey("", tenantA),
+      vibeQuota: { usedPercent: 25, budget: 100, currency: "USD", resetAt: "", payg: false, fetchedAt: 1 },
+    },
+  };
+  plugin({
+    registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined, registerCommand: () => {},
+    on: (event: string, handler: typeof handlers[string]) => { handlers[event] = handler; },
+  } as never);
+  const ctx = {
+    hasUI: true,
+    ui: { setStatus: (_key: string, value: string | undefined) => { status = value; } },
+    modelRegistry: {
+      getApiKeyWithCredentialForProvider: async () => ({ apiKey: access, credentialId: 42 }),
+      authStorage: { usage: { reports: async () => {
+        if (switchDuringRead) rememberCredentialTenant(access, tenantB);
+        return [report];
+      } } },
+    },
+  };
+  rememberCredentialTenant(access, tenantA);
+  try {
+    await handlers.turn_end({}, ctx);
+    expect(status).toContain("25.00%");
+    switchDuringRead = true;
+    await handlers.turn_end({}, ctx);
+    expect(status).toBeUndefined();
+  } finally {
+    rememberCredentialTenant(access, undefined);
+  }
+});
+
 test("empty native reports never bypass host refresh policy or revive scoped disk quota", async () => {
   const access = "refresh-off-fixture-key";
   const cached = await planUsageProvider.fetchUsage({

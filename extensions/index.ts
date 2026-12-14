@@ -400,21 +400,24 @@ async function nativeQuota(
       selected(resolved.credentialId);
       return readQuota(key, tenant);
     }
+    const credentialKey = usageCredentialKey(key, tenant);
+    const credentialScope = usageCredentialKey("", tenant);
     const reports = await withDeadline(
       usage.reports({ provider: PLAN_PROVIDER_ID }),
       Math.max(0, deadline - Date.now()),
       undefined,
     );
-    const credentialKey = usageCredentialKey(key, tenant);
-    const credentialScope = usageCredentialKey("", tenant);
     const report = reports?.find((entry) =>
       reportMatches(entry.metadata, resolved, credentialKey, credentialScope)
     );
     if (!report) { selected(undefined); return undefined; }
-    // The read was keyed to the bearer resolved above. An account switch may
-    // finish while it awaits; never paint the old account's meter.
+    // A credential row can keep its id while moving to another workspace.
     const current = await withDeadline(resolveSelectedKey(ctx), Math.max(0, deadline - Date.now()), undefined);
-    if (!sameSelection(resolved, current)) { selected(undefined); return undefined; }
+    if (!current?.apiKey || !sameSelection(resolved, current) ||
+        usageCredentialKey("", cachedTenantForAccess(current.apiKey)) !== credentialScope) {
+      selected(undefined);
+      return undefined;
+    }
     const reportId = typeof report.metadata?.credentialId === "number" ? report.metadata.credentialId : undefined;
     selected(resolved.credentialId ?? reportId);
     return report.metadata?.vibeQuota as PlanQuota | undefined;
