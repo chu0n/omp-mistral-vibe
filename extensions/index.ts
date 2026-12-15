@@ -5,7 +5,6 @@ import type { ResolvedApiKey, UsageReport } from "@oh-my-pi/pi-ai";
 import { MAX_TOKENS_FLAG, createPlanStream } from "./lib/native.js";
 import { usageCredentialKey } from "./lib/usage.js";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   PLAN_PROVIDER_ID,
@@ -23,6 +22,7 @@ import {
   persistPlanAudience,
   planBaseUrl,
   planHeaders,
+  configRoot,
   profileDir,
   readQuota,
   rememberPlanCredential,
@@ -569,7 +569,7 @@ function savedDisplay(): DisplayPrefs {
   // Earlier builds shared ~/.omp/mistral-vibe-ui.json across profiles; it seeds a profile until that profile saves its own.
   const files = process.env.MISTRAL_VIBE_UI
     ? [displayFile()]
-    : [displayFile(), join(homedir(), ".omp", "mistral-vibe-ui.json")];
+    : [displayFile(), join(configRoot(), "mistral-vibe-ui.json")];
   for (const file of files) {
     try {
       const saved = JSON.parse(readFileSync(file, "utf8")) as {

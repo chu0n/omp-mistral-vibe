@@ -13,6 +13,9 @@ Commits: [`fb137e8`](https://github.com/chu0n/omp-mistral-vibe/commit/fb137e8841
 
 ### Fixed
 
+- A profile that names its agent directory with `PI_CODING_AGENT_DIR` inherits
+  the shared display preferences from that directory's root, so the legacy file
+  is found without reading the invoking user's home directory.
 - The tenant binding is written under one name per bearer and read under the
   same rule, so a catalogue discovery in a later process finds the workspace
   instead of sending the seat token without tenant headers.

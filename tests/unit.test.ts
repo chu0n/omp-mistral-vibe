@@ -1,6 +1,6 @@
 
 import { afterEach, beforeEach, expect, test, mock } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1067,10 +1067,7 @@ test("the display verb persists the chosen mode", async () => {
 
 test("display preferences live in the active profile and inherit the shared legacy file", async () => {
   delete process.env.MISTRAL_VIBE_UI;
-  process.env.HOME = cacheDir;
-  process.env.USERPROFILE = cacheDir;
-  mkdirSync(join(cacheDir, ".omp"), { recursive: true });
-  const legacy = join(cacheDir, ".omp", "mistral-vibe-ui.json");
+  const legacy = join(cacheDir, "mistral-vibe-ui.json");
   writeFileSync(legacy, JSON.stringify({ mode: "off", context: true }));
   let handler: ((args: string, ctx: unknown) => Promise<string>) | undefined;
   const plugin = await loadPlugin();

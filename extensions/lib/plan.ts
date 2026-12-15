@@ -9,6 +9,8 @@
  * account's organization and workspace (`x-external-*`). Every credential bills
  * the seat only when the request is also shaped like the Vibe client — the
  * `user-agent`, `x-affinity`, and `metadata` that `provider.ts` adds.
+ * Attribution follows `metadata.call_source`, not the user agent; the dated
+ * measurement is in docs/evidence.md R40.
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -185,6 +187,22 @@ export function profileDir(): string {
   const root = join(homedir(), process.env.PI_CONFIG_DIR || ".omp");
   const profile = process.env.OMP_PROFILE ?? process.env.PI_PROFILE;
   return profile && profile !== "default" ? join(root, "profiles", profile, "agent") : join(root, "agent");
+}
+
+/**
+ * The configuration root that holds shared profile state.
+ *
+ * A default or named profile keeps it beside `agent/`. An explicit
+ * `PI_CODING_AGENT_DIR` is its own root, so a test or a relocated agent does
+ * not read the invoking user's home directory.
+ */
+export function configRoot(): string {
+  const override = process.env.PI_CODING_AGENT_DIR?.trim();
+  if (override) {
+    const dir = resolve(override.replace(/^~(?=[/\\]|$)/, homedir()));
+    return basename(dir) === "agent" ? dirname(dir) : dir;
+  }
+  return join(homedir(), process.env.PI_CONFIG_DIR || ".omp");
 }
 
 function scope(): string {
