@@ -101,6 +101,8 @@ controlled comparison below and keep `inconclusive` as a valid result.
 |---|---|---|
 | `Vibe API key rejected (HTTP 401)` | The pasted key is invalid, revoked, or not a Vibe key | Generate a new key from Code › Vibe CLI; the plugin validates with `GET /models` before storing anything |
 | Budget meter unavailable after sign-in | The credential authenticated, but usage is hidden by permissions or temporarily unavailable | The meter stays unknown; do not infer billing or re-login solely to make a meter appear |
+| Legacy OIDC row has no usage meter | No audience can be established from the stored row or its bound metadata, or the API base moved | Use the bound API base. If the original binding is unavailable, sign in again |
+| `device token response was unreadable; start a new sign-in` | The issuer answered successfully but did not deliver a readable grant | Start a new sign-in; the prior device code may already have been consumed |
 | Browser approval followed by an OIDC error | Callback, code exchange, signature/claim validation, tenant lookup or storage did not finish | Read the sanitized stage/code; approval alone is not successful credential storage |
 | OIDC callback port `8766` is busy | Another local listener already owns the registered redirect port | Stop only your own stale login or choose device code; do not kill an unrelated listener or reuse an old authorization URL |
 | `Vibe workspace discovery failed (HTTP <code>)` | `GET /users/me/workspaces` failed during sign-in | `5xx` is upstream, `401` is the fresh id token; retry, then treat as an outage |
@@ -211,11 +213,10 @@ credential and clears the block. A definitive failure (`invalid_grant`) instead
 disables the credential; only `/login` recovers it. With several rows stored, the
 block is per row, so OMP routes the turn to a sibling account.
 
-Inside one process the plugin also joins a second request for the same grant to
-the exchange already running, and refuses a repeat for one minute after an
-exchange the endpoint saw, because OMP's usage prefetch runs before the row's
-block. A failure before the POST arms nothing: the next attempt may try an
-issuer that is already back.
+OMP joins concurrent row refreshes. Usage and request auth can ask in sequence
+before the row's block lands. The next attempt within five seconds inherits the
+previous exchange verdict without a duplicate POST. A failure before the POST
+does not start this one-use handoff.
 
 Optional, with the `sqlite3` command-line tool installed, inspect the rows:
 
@@ -336,11 +337,12 @@ Through the standalone proxy the same failure arrives as a `400` with code
 | `off` still produces reasoning | The model has no `none` level; native OMP and the proxy use its lowest positive effort | Expected for always-reasoning models; use a `none`-capable model to disable reasoning |
 | A model disappears from `omp models` | A successful live roster omitted it, the plugin is not linked, or no credential exists | Check `/mistral-vibe status`; re-link or sign in if the roster source is not live |
 | `/mistral-vibe status` says `live, empty` | The seat returned a successful empty roster for this credential | Expected; it is not a network failure and does not fall back |
-| `/mistral-vibe status` says `reviewed fallback` or `cached live roster` | Discovery failed and the last usable roster is in use | Read the status detail; fix connectivity or the credential |
+| `Selected catalogue` says `reviewed fallback` or `cached live roster` | The selected row uses a reviewed or previously fetched roster | Read the selected row's detail, if present; check connectivity and the credential |
+| `Selected catalogue` differs from `Global picker` | OMP projects one shared picker using its first stored OAuth row, not the session row | Use a separate OMP profile for a separate picker. The plugin never substitutes a sibling's roster |
 | One malformed catalogue row is missing while the rest appear | Vibe's parser skips one bad entry rather than failing the catalogue | Vendor or proxy fault; the valid rows remain live |
 | A whole catalogue falls back to the reviewed rows | The top level was not a catalogue object, the request failed, or the stored roster is older than 30 days | Read the status detail; the fallback is the safe state |
 | One invalid stored row shrinks the cached roster | Stored rows are revalidated and skipped individually | Expected; a live success rewrites the roster. Do not hand-edit the cache |
-| A live id is missing from a plain `omp models` but present after a restart | The host cache can suppress a network refresh, and the scoped roster may be older than the seat | `session_start` forces an online refresh; another account's rows are discarded by the projection; set `MISTRAL_VIBE_LIVE_MODELS=0` for the reviewed table |
+| A live id is missing from a plain `omp models` | The provider cache can suppress discovery, or the first stored row lacks a scoped roster | A Vibe session requests online discovery. Only the first row's own roster can replace the reviewed table |
 | The reviewed free row shows unknown pricing in live mode | The credential is a legacy API-key row, or a multi-account store the migration skipped | Sign in once more; `MISTRAL_VIBE_LIVE_MODELS=0` labels it free without that hook |
 | A proxy client receives `model_not_found` | The requested id is not in the active roster and matches no public alias | Read `/v1/models`; the error lists the available ids |
 

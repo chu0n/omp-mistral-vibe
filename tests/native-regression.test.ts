@@ -95,7 +95,7 @@ test("native wrapper delegates once, composes onPayload, and keeps each selected
   };
   const stream = createPlanStream(native, testStream);
   const model = {
-    ...reviewedCatalogue().models[0]!, provider: PLAN_PROVIDER_ID, api: "openai-completions", baseUrl: "http://127.0.0.1/v1",
+    ...reviewedCatalogue().models[0]!, provider: PLAN_PROVIDER_ID, api: "openai-completions", baseUrl: "http://127.0.0.1:8000/v1",
     headers: { ...provider.headers, "X-External-Organization-Id": "wrong", "x-external-workspace-id": "wrong" },
   } as Parameters<typeof native>[0];
   const context = { messages: [] };
@@ -126,6 +126,27 @@ test("native wrapper delegates once, composes onPayload, and keeps each selected
   expect(tenantForAccess("plain-key")).toBeUndefined();
 });
 
+test("a native attempt uses its own row's tenant even if a sibling has the same bearer", () => {
+  const provider = createPlanProvider();
+  const access = "oauth-shared-bearer";
+  const identity = { accountId: "subject:ws-a", orgId: tenantA.organizationId };
+  provider.oauth.getApiKey?.({
+    ...DEFAULT_BINDING, ...identity, access, refresh: "r-a", expires: 1, projectId: tenantA.workspaceId,
+  });
+  provider.oauth.getApiKey?.({
+    ...DEFAULT_BINDING, accountId: "subject:ws-b", orgId: tenantB.organizationId,
+    access, refresh: "r-b", expires: 1, projectId: tenantB.workspaceId,
+  });
+  let headers: Record<string, string> | undefined;
+  const native: typeof streamOpenAICompletions = (_model, _ctx, options) => {
+    headers = options?.headers;
+    return testStream();
+  };
+  const model = { ...reviewedCatalogue().models[0]!, baseUrl: DEFAULT_BINDING.audience } as Parameters<typeof native>[0];
+  createPlanStream(native, testStream)(model, { messages: [] }, { apiKey: access, oauthIdentity: identity });
+  expect(headers).toMatchObject({ "x-external-organization-id": "org-a", "x-external-workspace-id": "ws-a" });
+});
+
 test("conflicting tenant fields bind native requests and usage to the standard workspace", async () => {
   const provider = createPlanProvider();
   const access = "oauth-conflict";
@@ -143,7 +164,7 @@ test("conflicting tenant fields bind native requests and usage to the standard w
   };
   const model = {
     ...reviewedCatalogue().models[0]!, provider: PLAN_PROVIDER_ID, api: "openai-completions",
-    baseUrl: "http://127.0.0.1/v1", headers: provider.headers,
+    baseUrl: "http://127.0.0.1:8000/v1", headers: provider.headers,
   } as Parameters<typeof native>[0];
   createPlanStream(native, testStream)(model, { messages: [] }, {
     apiKey: access,
@@ -205,6 +226,11 @@ test("usage probes every pooled row and keeps its last good report", () => {
 
 test("OAuth usage scopes identity and never substitutes an ambient tenant", async () => {
   rememberCredentialTenant("oauth-other", tenantB);
+  const provider = createPlanProvider();
+  provider.oauth.getApiKey?.({
+    ...DEFAULT_BINDING, access: "oauth-selected", refresh: "r", expires: 1,
+    accountId: "account-a", orgId: tenantA.organizationId, projectId: tenantA.workspaceId,
+  });
   const headers: Headers[] = [];
   const report = await planUsageProvider.fetchUsage({
     provider: PLAN_PROVIDER_ID, credential: {

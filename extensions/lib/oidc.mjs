@@ -155,6 +155,14 @@ function afterPost(error) {
   return error;
 }
 
+/** @param {OidcError} error */
+export function refreshVerdict(error) {
+  if (error.code === "REFRESH_INVALID_GRANT") return "dead";
+  if (error.afterPost) return "ambiguous";
+  if (error.code === "MIGRATION_RELOGIN" || error.code === "JWT_SUBJECT") return "dead";
+  return "unspent";
+}
+
 /**
  * Refuse to send a bound OIDC bearer to a different API origin. Loopback
  * overrides are the one exception, for capture/local fixtures; API-key flows
@@ -995,8 +1003,7 @@ export async function refreshWithBinding(input) {
     throw afterPost(oidcError("REFRESH_UNKNOWN", "exchange"));
   }
 
-  // RFC 6749 §5.2: a 4xx refuses the request and issues nothing, so only an
-  // explicit invalid_grant means the grant itself is dead.
+  // A 4xx refuses the request and issues nothing; only invalid_grant kills the grant.
   const refused = response.status >= 400 && response.status < 500;
   let payload;
   try {

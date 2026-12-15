@@ -11,8 +11,9 @@
  * `user-agent`, `x-affinity`, and `metadata` that `provider.ts` adds.
  */
 
-import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { readdirSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -20,7 +21,7 @@ import { startBrowserOidcLogin } from "./browser-oidc.js";
 import { browserSignIn, resolveConsoleOrigin } from "./browser-signin.js";
 import { oidcSettings, startDeviceLogin } from "./device-auth.js";
 import { boundedSignal, readBoundedJson } from "./http.js";
-import { OidcError, assertOidcDestination, planRefresh, refreshWithBinding } from "./oidc.mjs";
+import { OidcError, assertOidcDestination, planRefresh, refreshVerdict, refreshWithBinding } from "./oidc.mjs";
 
 export const PLAN_PROVIDER_ID = "mistral-vibe";
 /**
@@ -201,26 +202,9 @@ function cacheFile(env: string | undefined, name: string, access: string, tenant
   return `${env?.trim() || join(profileDir(), name)}.${identity}.json`;
 }
 
-/**
- * OMP already guards a rotating grant: a per-row refresh lease, a re-read of the
- * row under that lease, compare-and-set persistence, a handback when another
- * refresher's lease lapsed, and a five-minute block on any non-definitive
- * failure. Its built-in providers therefore keep no local "maybe spent" state,
- * and neither does this one: an ambiguous outcome is simply retried, which is
- * how the grant's fate is learned (a spent grant then answers `invalid_grant`).
- *
- * What it does need is a memo for OMP's own double attempt: the usage prefetch
- * runs before the row's block is consulted, so without this the same grant is
- * exchanged twice, milliseconds apart, on a failing token endpoint.
- * shortcut: the memo is per process and lasts one block; another process sends
- * its own attempt, which is what its own block permits anyway.
- */
-const REFRESH_BACKOFF_MS = 60_000;
-const MAX_REFRESH_BACKOFF = 32;
-/** When the grant is free again, and whether the suppressed attempt may have spent it. */
-const refreshBackoff = new Map<string, { until: number; spent: boolean }>();
-/** The exchange running right now for a grant, so a second caller joins it. */
-const refreshInFlight = new Map<string, Promise<PlanCredentials>>();
+// Usage and request auth can each ask once before a row's block lands.
+const REFRESH_HANDOFF_MS = 5_000;
+const refreshFailures = new Map<string, { until: number; error: Error }>();
 
 /** Identity of the grant a POST would spend; neither token ever reaches a name. */
 function grantKey(credentials: PlanCredentials): string {
@@ -241,29 +225,8 @@ function refreshSpent(detail: string): Error {
   );
 }
 
-function assertFreshAttempt(credentials: PlanCredentials): void {
-  const key = grantKey(credentials);
-  const memo = refreshBackoff.get(key);
-  if (memo === undefined) return;
-  if (Date.now() < memo.until) {
-    throw memo.spent
-      ? refreshSpent("an exchange moments ago did not complete")
-      : refreshDeferred("the token endpoint refused an attempt moments ago");
-  }
-  refreshBackoff.delete(key);
-}
-
-/** Test hook: one process, one attempt per grant. */
 export function resetRefreshBackoff(): void {
-  refreshBackoff.clear();
-}
-
-function noteRefreshFailure(credentials: PlanCredentials, spent: boolean): void {
-  if (refreshBackoff.size >= MAX_REFRESH_BACKOFF) {
-    const oldest = refreshBackoff.keys().next().value;
-    if (oldest !== undefined) refreshBackoff.delete(oldest);
-  }
-  refreshBackoff.set(grantKey(credentials), { until: Date.now() + REFRESH_BACKOFF_MS, spent });
+  refreshFailures.clear();
 }
 
 /** Rotation mints a new bearer and with it a new cache file; keep a handful. */
@@ -300,44 +263,59 @@ export function pruneCacheSiblings(path: string): void {
   }
 }
 
-let cacheTempSequence = 0;
-const RENAME_RETRIES = 50;
-const RENAME_RETRY_MS = 1;
-const renameSleep = new Int32Array(new SharedArrayBuffer(4));
+const CACHE_TEMP_PATTERN = /^(.*)\.\d+\.(?:\d+|[0-9a-f-]{36})\.tmp$/;
+const CACHE_TEMP_MAX_AGE = 60 * 60 * 1_000;
 
-/**
- * Replace a cache file without ever exposing a half-written one. The target is
- * opened for truncation by `writeFileSync`, so readers racing that write could
- * parse an empty or partial file; a unique temp plus rename avoids it.
- */
-export function replaceCacheFile(path: string, content: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const temp = `${path}.${process.pid}.${++cacheTempSequence}.tmp`;
+export function discardCacheTemp(path: string): void {
   try {
-    writeFileSync(temp, content, { mode: 0o600 });
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        renameSync(temp, path);
-        return;
-      } catch (error) {
-        // Windows refuses to replace a file another process currently has
-        // open. Readers close quickly; retry rather than lose the update.
-        const code = (error as NodeJS.ErrnoException).code;
-        if (
-          (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") ||
-          attempt >= RENAME_RETRIES
-        ) {
-          throw error;
-        }
-        Atomics.wait(renameSleep, 0, 0, RENAME_RETRY_MS);
-      }
-    }
-  } finally {
+    unlinkSync(path);
+  } catch {
+    // Already renamed, missing, or locked by another process.
+  }
+}
+
+export async function stageCacheFile(path: string, content: string): Promise<string> {
+  const dir = dirname(path);
+  await mkdir(dir, { recursive: true });
+  const name = basename(path);
+  const family = CACHE_FILE_PATTERN.exec(name)?.[1];
+  const cutoff = Date.now() - CACHE_TEMP_MAX_AGE;
+  for (const sibling of readdirSync(dir)) {
+    const target = CACHE_TEMP_PATTERN.exec(sibling)?.[1];
+    if (target !== name && (!family || !target || CACHE_FILE_PATTERN.exec(target)?.[1] !== family)) continue;
+    const candidate = join(dir, sibling);
+    if ((statSync(candidate, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) < cutoff) discardCacheTemp(candidate);
+  }
+  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, content, { mode: 0o600, flag: "wx" });
+    return temp;
+  } catch (error) {
+    discardCacheTemp(temp);
+    throw error;
+  }
+}
+
+/** A Windows reader can briefly prevent replacing the target. Do not hold a lock between tries. */
+export async function retryCacheRename<T>(publish: () => T | Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    signal?.throwIfAborted();
     try {
-      unlinkSync(temp);
-    } catch {
-      // Renamed away, or never created.
+      return await publish();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 10 || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) throw error;
+      await delay(5, undefined, { signal });
     }
+  }
+}
+
+export async function replaceCacheFile(path: string, content: string): Promise<void> {
+  const temp = await stageCacheFile(path, content);
+  try {
+    await retryCacheRename(() => renameSync(temp, path));
+  } finally {
+    discardCacheTemp(temp);
   }
 }
 
@@ -592,6 +570,7 @@ async function requireCatalogueAccess(
   if (tenant) Object.assign(headers, planHeaders(tenant));
   const response = await doFetch(`${planBaseUrl()}/models`, {
     headers,
+    redirect: "error",
     signal: boundedSignal(signal),
   });
   await response.body?.cancel().catch(() => { });
@@ -635,8 +614,8 @@ async function loginWithBrowserOidc(
   const read = await requestQuota(credentials.access, tenant, doFetch, callbacks.signal);
   noteMeter(callbacks, read, "browser");
   callbacks.signal?.throwIfAborted();
-  writeTenant(tenant, credentials.access, credentials.audience);
-  rememberCredentialTenant(credentials.access, tenant);
+  await writeTenant(tenant, credentials.access, credentials.audience);
+  callbacks.signal?.throwIfAborted();
   return { ...credentials, tenant };
 }
 
@@ -746,8 +725,8 @@ async function loginWithDeviceCode(
   const read = await requestQuota(tokens.idToken, tenant, doFetch, callbacks.signal);
   noteMeter(callbacks, read, "device");
   callbacks.signal?.throwIfAborted();
-  writeTenant(tenant, tokens.idToken, tokens.audience);
-  rememberCredentialTenant(tokens.idToken, tenant);
+  await writeTenant(tenant, tokens.idToken, tokens.audience);
+  callbacks.signal?.throwIfAborted();
   const stored = {
     access: tokens.idToken,
     refresh: tokens.refreshToken,
@@ -806,7 +785,7 @@ function refreshNeedsLogin(): Error {
 export async function refreshPlan(
   credentials: PlanCredentials,
   signal?: AbortSignal,
-  doFetch?: typeof fetch,
+  doFetch: typeof fetch = fetch,
 ): Promise<PlanCredentials> {
   // A Vibe API key is long-lived; there is no refresh grant to spend it on.
   signal?.throwIfAborted();
@@ -814,9 +793,6 @@ export async function refreshPlan(
     rememberCredentialTenant(credentials.access, undefined);
     return { ...credentials, expires: Number.MAX_SAFE_INTEGER };
   }
-  // OMP passes its refresh context ("auth-recovery") in the third-argument
-  // slot; anything there that is not a function falls back to global fetch.
-  const send: typeof fetch = typeof doFetch === "function" ? doFetch : fetch;
   const plan = planRefresh(credentials);
   if (
     plan.mode !== "refresh" ||
@@ -834,28 +810,14 @@ export async function refreshPlan(
   // Standard org/project ids survive host refresh even without a custom tenant,
   // and win over the extension's shadow field: the host can update the selected
   // workspace while the shadow still names the previous one.
-  const hostTenant = typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
-    ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
-    : undefined;
-  const tenant =
-    hostTenant ??
-    credentials.tenant ??
-    readTenantBinding(credentials.access)?.tenant ??
-    (await tenantBeforeRefresh(credentials.access, send, signal));
-  assertFreshAttempt(credentials);
-  // Read convenience metadata before spending the single-use refresh token.
-  await refreshQuota(credentials.access, tenant, send, signal);
-  // OMP can ask twice at once — its usage prefetch and its key preflight use
-  // separate in-flight maps — and one grant must be exchanged once. The second
-  // caller joins the first attempt instead of spending the grant again.
+  const tenant = credentialTenant(credentials) ?? await tenantBeforeRefresh(credentials.access, doFetch, signal);
   const key = grantKey(credentials);
-  const joined = refreshInFlight.get(key);
-  if (joined) return joined;
-  const attempt = exchangeGrant(credentials, tenant, send, signal).finally(() => {
-    if (refreshInFlight.get(key) === attempt) refreshInFlight.delete(key);
-  });
-  refreshInFlight.set(key, attempt);
-  return attempt;
+  const prior = refreshFailures.get(key);
+  if (prior) {
+    refreshFailures.delete(key);
+    if (prior.until > Date.now()) throw prior.error;
+  }
+  return exchangeGrant(credentials, tenant, doFetch, signal, key);
 }
 
 async function exchangeGrant(
@@ -863,6 +825,7 @@ async function exchangeGrant(
   tenant: PlanTenant,
   send: typeof fetch,
   signal: AbortSignal | undefined,
+  grant: string,
 ): Promise<PlanCredentials> {
   let next;
   try {
@@ -882,19 +845,7 @@ async function exchangeGrant(
     if (!(error instanceof OidcError)) throw error;
     // A pre-POST cancellation keeps its host identity.
     if (error.code === "CALLBACK_ABORTED") signal?.throwIfAborted();
-    // Only a verdict that can never change disables the row: the issuer refused
-    // the grant, or the stored credential cannot address a grant at all. Every
-    // other failure keeps the grant, including an ambiguous POST, so OMP's next
-    // attempt decides it — a spent grant then answers invalid_grant.
-    if (
-      error.code === "REFRESH_INVALID_GRANT" ||
-      error.code === "MIGRATION_RELOGIN" ||
-      error.code === "JWT_SUBJECT"
-    ) {
-      throw new OAuthInvalidGrantError(
-        error.code === "REFRESH_INVALID_GRANT" ? "the token endpoint rejected the stored grant" : UNBOUND,
-      );
-    }
+    const verdict = refreshVerdict(error);
     // A refusal keeps the issuer's own code when it names one: `invalid_client`
     // and `unauthorized_client` say what a generic code cannot, and both are
     // short tokens rather than free text.
@@ -908,16 +859,16 @@ async function exchangeGrant(
           : error.code === "REFRESH_REJECTED" && typeof refusal === "string" && /^[a-z_]{1,40}$/.test(refusal)
             ? `REFRESH_REJECTED; ${refusal}`
             : error.code;
-    // Only an attempt the endpoint saw is suppressed: a discovery, key or
-    // transport failure before the POST must leave the next attempt free to
-    // try the issuer that may already be back.
-    const spent = (error as OidcError & { afterPost?: boolean }).afterPost === true;
-    if (spent || error.code === "REFRESH_REJECTED") noteRefreshFailure(credentials, spent);
-    throw spent ? refreshSpent(detail) : refreshDeferred(detail);
+    const failure = verdict === "dead"
+      ? new OAuthInvalidGrantError(error.code === "REFRESH_INVALID_GRANT" ? "the token endpoint rejected the stored grant" : UNBOUND)
+      : verdict === "ambiguous" ? refreshSpent(detail) : refreshDeferred(detail);
+    if (verdict !== "unspent" || error.code === "REFRESH_REJECTED") {
+      if (refreshFailures.size >= 32) refreshFailures.delete(refreshFailures.keys().next().value!);
+      refreshFailures.set(grant, { until: Date.now() + REFRESH_HANDOFF_MS, error: failure });
+    }
+    throw failure;
   }
-  refreshBackoff.delete(grantKey(credentials));
-  writeTenant(tenant, next.idToken, typeof next.audience === "string" ? next.audience : undefined);
-  rememberCredentialTenant(next.idToken, tenant);
+  await writeTenant(tenant, next.idToken, next.audience);
   // The host persists the rotation only after this hook returns, and its role
   // fields follow the row: a workspace in the credential keeps its own row.
   return {
@@ -974,6 +925,7 @@ async function readBudget(
     try {
       const response = await doFetch(`${planBaseUrl()}/billing/budget`, {
         headers,
+        redirect: "error",
         signal: readSignal,
       });
       if (response.status === 429 || response.status >= 500) {
@@ -1105,7 +1057,7 @@ export async function requestQuota(
   signal?.throwIfAborted();
   try {
     const path = quotaCache(idToken, tenant);
-    replaceCacheFile(path, JSON.stringify(quota));
+    await replaceCacheFile(path, JSON.stringify(quota));
     pruneCacheSiblings(path);
   } catch {
     // The meters are valid even when the convenience cache is unwritable.
@@ -1143,9 +1095,13 @@ async function planNameOf(
   try {
     const response = await doFetch(`${planBaseUrl()}/billing/subscription`, {
       headers,
+      redirect: "error",
       signal: boundedSignal(signal),
     });
-    if (!response.ok) return undefined;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => { });
+      return undefined;
+    }
     const body = (await readBoundedJson(response)) as { plan_name?: unknown };
     return typeof body.plan_name === "string" && body.plan_name.trim() !== ""
       ? body.plan_name.trim()
@@ -1189,7 +1145,7 @@ async function discoverTenant(idToken: string, doFetch: typeof fetch, signal?: A
     signal?.throwIfAborted();
     const response = await doFetch(
       `${planBaseUrl()}/users/me/workspaces?limit=100&offset=${page * 100}`,
-      { headers, signal: boundedSignal(signal) },
+      { headers, redirect: "error", signal: boundedSignal(signal) },
     );
     if (!response.ok) {
       throw new Error(`Vibe workspace discovery failed (HTTP ${response.status})`);
@@ -1232,31 +1188,54 @@ async function tenantBeforeRefresh(access: string, send: typeof fetch, signal?: 
   }
 }
 
-/** Request tenants come only from the selected credential, never a last-account memo. */
-const credentialTenants = new Map<string, PlanTenant>();
-/** A rotation mints a new identity; keep the memo bounded like its files. */
-const MAX_TENANT_MEMO = 32;
-
-export function rememberCredentialTenant(access: string, tenant: PlanTenant | undefined): void {
-  const identity = cacheFile(undefined, "tenant", access);
-  if (typeof tenant?.organizationId !== "string" || typeof tenant.workspaceId !== "string") {
-    credentialTenants.delete(identity);
-    return;
-  }
-  credentialTenants.set(identity, { organizationId: tenant.organizationId, workspaceId: tenant.workspaceId });
-  if (credentialTenants.size > MAX_TENANT_MEMO) {
-    const oldest = credentialTenants.keys().next().value;
-    if (oldest !== undefined) credentialTenants.delete(oldest);
-  }
+export function credentialTenant(credentials: PlanCredentials): PlanTenant | undefined {
+  if (credentials.mode === "api_key") return undefined;
+  return typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
+    ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
+    : credentials.tenant ?? readTenantBinding(credentials.access)?.tenant;
 }
 
-export function tenantForAccess(access: string): PlanTenant | undefined {
-  return credentialTenants.get(cacheFile(undefined, "tenant", access));
+type BindingIdentity = { accountId?: string; orgId?: string };
+const credentialBindings = new Map<string, { tenant?: PlanTenant; audience?: string }>();
+
+function bindingKey(path: string, identity: BindingIdentity | undefined): string {
+  return identity?.accountId || identity?.orgId
+    ? JSON.stringify([path, identity.accountId, identity.orgId])
+    : path;
+}
+
+function rememberBinding(key: string, binding: { tenant?: PlanTenant; audience?: string }): void {
+  credentialBindings.delete(key);
+  credentialBindings.set(key, binding);
+  if (credentialBindings.size > 64) credentialBindings.delete(credentialBindings.keys().next().value!);
+}
+
+export function rememberCredentialTenant(access: string, tenant: PlanTenant | undefined, audience?: string): void {
+  rememberBinding(tenantCache(access), { tenant, audience });
+}
+
+export function rememberPlanCredential(credential: PlanCredentials): void {
+  const path = tenantCache(credential.access);
+  const binding = { tenant: credentialTenant(credential), audience: credential.audience };
+  rememberBinding(path, binding);
+  const identity = {
+    accountId: typeof credential.accountId === "string" ? credential.accountId : undefined,
+    orgId: typeof credential.orgId === "string" ? credential.orgId : undefined,
+  };
+  const key = bindingKey(path, identity);
+  if (key !== path) rememberBinding(key, binding);
+}
+
+export function tenantForAccess(access: string, identity?: BindingIdentity): PlanTenant | undefined {
+  return credentialBindings.get(bindingKey(tenantCache(access), identity))?.tenant;
 }
 
 /** The selected credential's tenant, from this process's binding or its cache. */
-export function cachedTenantForAccess(access: string): PlanTenant | undefined {
-  return tenantForAccess(access) ?? readTenantBinding(access)?.tenant;
+export function cachedTenantForAccess(access: string, identity?: BindingIdentity): PlanTenant | undefined {
+  const path = tenantCache(access);
+  const key = bindingKey(path, identity);
+  const binding = credentialBindings.get(key);
+  return binding ? binding.tenant : key === path ? readTenantBinding(access)?.tenant : undefined;
 }
 
 /**
@@ -1264,8 +1243,9 @@ export function cachedTenantForAccess(access: string): PlanTenant | undefined {
  * recorded it. A reader that must not send a bound token to another origin
  * cannot recover it from the credential projection OMP hands a usage probe.
  */
-export function cachedAudienceForAccess(access: string): string | undefined {
-  return readTenantBinding(access)?.audience;
+export function cachedAudienceForAccess(access: string, identity?: BindingIdentity): string | undefined {
+  const path = tenantCache(access);
+  return credentialBindings.get(bindingKey(path, identity))?.audience ?? readTenantBinding(access)?.audience;
 }
 
 function readTenantBinding(access: string): { tenant: PlanTenant; audience?: string } | undefined {
@@ -1282,11 +1262,12 @@ function readTenantBinding(access: string): { tenant: PlanTenant; audience?: str
   }
 }
 
-function writeTenant(tenant: PlanTenant, access: string, audience?: string): void {
+async function writeTenant(tenant: PlanTenant, access: string, audience?: string): Promise<void> {
+  rememberCredentialTenant(access, tenant, audience);
   try {
     const path = tenantCache(access);
     const binding = typeof audience === "string" && audience !== "" ? { ...tenant, audience } : tenant;
-    replaceCacheFile(path, JSON.stringify(binding));
+    await replaceCacheFile(path, JSON.stringify(binding));
     pruneCacheSiblings(path);
   } catch {
     // Credentials carry the tenant even when the metadata cache is unwritable.

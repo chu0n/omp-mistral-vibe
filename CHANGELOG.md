@@ -25,20 +25,18 @@ counts and acceptance matrices are not repeated here.
 - A refresh failure that cannot change disables the credential; everything else
   keeps the grant for OMP's next attempt, so a lost rotation response costs one
   retry instead of a fresh sign-in.
-- A second exchange of the same grant within a process is refused, and a request
-  that arrives while one is running joins it, so a failing token endpoint is
-  POSTed once rather than once per OMP attempt.
-- A row written by an earlier build is migrated to the current identity (and a
-  pre-OAuth key row to the OAuth shape) at session start, so one sign-in is one
-  row.
+- OMP joins concurrent refreshes for a row. A failed exchange can hand its verdict
+  to one immediate caller for the same grant without another POST.
+- Only a single, positively identified legacy API key is migrated at session
+  start. Rotating credentials are never copied to a new row during startup.
 - Pasted and console-minted keys report their seat meter again: OMP hands a
   usage probe a projection that drops the credential mode.
 - A usage report no longer carries the workspace as `projectId`, which OMP uses
   to merge reports: two accounts in one workspace keep separate meters.
-- A stored bearer is not probed for usage once the API base leaves the audience
-  recorded at sign-in — the turn path already refused that origin.
-- A catalogue roster records the API origin that answered, and a projection
-  fallback only reads regular files from it.
+- Usage probes require an OIDC audience from the stored row or its bound metadata.
+  A missing audience or moved API origin sends no usage request.
+- The shared model picker no longer borrows another account's roster, even in the
+  same workspace. `status` reports the selected credential's discovery separately.
 - Refresh failures now say whether the grant was sent, instead of claiming it was
   not consumed when the exchange had already run.
 - Status-row preferences are saved per profile. A profile without its own file
@@ -65,6 +63,15 @@ counts and acceptance matrices are not repeated here.
   and a connection that never opened keep the refresh token usable, so OMP
   retries the row instead of asking for a sign-in.
 - The uninstall guide lists every local file the plugin writes.
+- An authoritative empty catalogue stays empty during an outage. Cache
+  publication no longer blocks OMP while retrying Windows rename failures, and
+  subsequent writes remove abandoned temporary files.
+- An expired device code is not displayed or polled. An unreadable successful
+  poll asks for a new sign-in without replaying the code.
+- The standalone proxy keeps unspent grants, removes rejected grants, and gives
+  ambiguous rotations one deciding retry.
+- Native requests discard supplied Authorization and tenant overrides so the
+  host's selected bearer and row determine authentication.
 
 ## [0.4.0] - 2026-12-13
 

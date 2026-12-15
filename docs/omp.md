@@ -73,14 +73,14 @@ pi.registerProvider("mistral-vibe", {
 | `stream` | Provider-scoped wrapper around prepared model/API-mapped options; delegates once to the public adapter |
 | `usage` | Selected-credential native usage reports consumed by OMP and the thin footer |
 
-`dynamicModelsCacheScope` appears in some host type definitions and is inert:
-stock `19.5.0` still has no consumer. The extension does not register it; its own roster
-cache is scoped regardless, so nothing depends on that hook.
+Stock `19.6.1` does not expose a cache scope for a custom provider.
+The account-aware `discoverModels` override wraps existing built-in managers,
+not the manager installed by the custom provider's `fetchDynamicModels`.
 
 Handler signatures are looser in practice than the types suggest. The host calls
 `login` as `(providerId, callbacks)`, and a host that passes only callbacks also
-works. The third argument of `refreshToken` can arrive as a context string such as
-`auth-recovery`; the extension ignores it unless it is a function.
+works. OMP can pass a refresh reason as the third argument of `refreshToken`;
+the plugin's hook only needs the credentials and signal.
 
 ## Model projection
 
@@ -114,12 +114,15 @@ only for a static `models` list, so a dynamic-only provider cannot use it.
 
 ## Catalogue limits on stock OMP
 
-The default uses live membership. `oauth.modifyModels` replaces the host's
-provider-keyed cached rows with the current credential's scoped roster and
-restores per-row pricing, supplied vendor context and unknown output limits after the host allowlist
-rebuild. It registers a bootstrap row so the modifier is installed, then discovery
-replaces the row set. `MISTRAL_VIBE_LIVE_MODELS=0` selects the deterministic
-reviewed table, which avoids discovery, host cache, and the cancellation signal.
+The default uses live membership. OMP builds one provider-wide picker.
+`oauth.modifyModels` receives the first stored OAuth row, not the session's
+selected row. It projects only that row's scoped roster or the reviewed table.
+Discovery can use a different row (the host peeks for a usable key), and its
+provider-wide cache cannot distinguish the two. Neither another workspace nor
+another account in the same workspace can supply the projected roster. When
+the projected row has no roster, models unique to a sibling or unavailable to
+the discovery row may be absent. Use another OMP profile when you need its
+separate picker. `MISTRAL_VIBE_LIVE_MODELS=0` uses the reviewed table directly.
 
 Live membership consequences:
 
@@ -136,10 +139,10 @@ Live membership consequences:
 | Corrupt or future-stamped stored row | Skipped or treated as expired; the snapshot is revalidated, not silently shrunk |
 | Unreviewed live id | Included with zero rates, the vendor context when present (else null), its vendor ladder, and null planning caps; no wire cap. The modifier stamps unknown pricing |
 
-`/mistral-vibe status` reports the host registry's active model count and the
-roster outcome (`live`, `live, cached`, `live, empty`, `cached live roster`,
-`reviewed fallback`, `reviewed default`, `catalogue auth rejected`,
-`no credential`, `discovery not run`), plus the discovery detail.
+`/mistral-vibe status` reports the session's resolved row under `Selected
+catalogue`, and the host model count under `Global picker`. The two can differ.
+An undiscovered session row says `discovery not run` even if a sibling's
+discovery populated the picker.
 
 Remaining limits:
 
@@ -149,11 +152,8 @@ Remaining limits:
   host does not expose still needs one re-login. The static opt-out labels the free
   row without that hook.
 - **Live cache/cancellation.** The host's discovery cache is provider-keyed for
-  roughly two hours and can suppress a network refresh, and it passes no abort
-  signal to `fetchDynamicModels`. The live projection replaces this provider's
-  cached rows with the current credential's scoped roster and passes other
-  providers through, so another account's ids are not shown; a stale scoped
-  roster is the remaining freshness risk. The extension aborts its own
+  roughly two hours and can suppress a network refresh. OMP passes no abort
+  signal to `fetchDynamicModels`. The extension aborts its own
   in-flight discovery on `session_switch` and `session_shutdown`; a pending
   credential lookup is generation-guarded so it cannot start a refresh for a
   session that already ended. This is plugin-local lifecycle cancellation, not
@@ -162,9 +162,9 @@ Remaining limits:
   dependencies.
 - **Vendor policy.** Seat attribution remains measured behavior, not a guarantee.
 
-The plugin-side safeguards remain: identity is captured before the first await;
-only the newest discovery attempt may publish status; the parser skips a malformed
-entry while a non-catalogue top level fails.
+Discovery captures its scope before the first await. An older discovery cannot
+overwrite a newer outcome for that same scope. A cached empty response remains
+authoritative during a transport failure.
 
 ## Native usage and the footer
 
@@ -172,6 +172,10 @@ The plugin registers `usage: UsageProvider`. The fetcher uses only the selected 
 key or OAuth access token with its own identity. Missing credentials, endpoint
 mismatch, or an OAuth credential without its tenant do not fetch another account's
 quota. The host supplies fetch, cancellation, cache freshness, and request sharing.
+An OIDC row with no established audience is not probed. OMP drops the audience
+from its usage projection, so the adapter reads the binding captured from the
+full stored row or its credential-bound metadata. An issuer's OIDC discovery
+document does not specify the Mistral API resource for a particular grant.
 
 Only explicit `payg === false` produces an enforced monthly seat limit. PAYG true,
 missing, or malformed values produce metadata/notes, not an invented spend cap. The
@@ -196,7 +200,7 @@ settings; see
 
 | Event | When | Used here |
 |---|---|---|
-| `session_start` | Session opens | Yes; reads host usage reports, paints the selected meter, and starts one credential-scoped online discovery |
+| `session_start` | Session opens | Yes; reads host usage reports, paints the selected meter, and requests online discovery for this provider only |
 | `turn_end` | Turn settles | Yes; repaints the footer from the host-owned usage cache |
 | `session_shutdown` | Session ends | Yes; aborts in-flight discovery and invalidates pending display work |
 | `session_switch` | Selected session changes (`19.4.9`) | Yes; aborts in-flight discovery, resets the footer identity and repaints, and starts the new session's refresh |
@@ -265,10 +269,11 @@ Provider headers carry the Vibe user agent and the request's host session id in
 organization/workspace copies from model and caller headers case-insensitively,
 then adds only the selected credential's tenant. Plain keys have no tenant.
 
-`oauth.getApiKey` registers that exact binding; OAuth login/refresh objects also
-carry standard account/org/project identity, and both the request bearer and
-refresh prefer the host's normalized `orgId`/`projectId` over the custom shadow
-tenant. Console-minted and manual keys use `mode: "api_key"`; their request bearers have no OIDC tenant.
+`oauth.getApiKey` registers the binding; the stream uses the account and
+organization from the native attempt to disambiguate rows even if their bearer
+strings match. Standard `orgId`/`projectId` take precedence over an older
+shadow tenant. Supplied Authorization and tenant headers cannot override the
+selected row. Console-minted and manual keys have no OIDC tenant.
 Doctor resolves only the selected key's explicit tenant. No ambient memo or unbound
 metadata file can supply another account's headers.
 

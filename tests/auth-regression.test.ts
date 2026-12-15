@@ -73,6 +73,7 @@ function abortingJson(controller: AbortController, body: unknown): Response {
 
 beforeEach(() => {
   saved = envKeys.map((key) => process.env[key]);
+  resetRefreshBackoff();
   root = mkdtempSync(join(import.meta.dir, "auth-fixture-"));
   for (const key of envKeys) delete process.env[key];
   process.env.HOME = root;
@@ -233,7 +234,7 @@ test("refresh pages workspace discovery and honors a pinned workspace", async ()
   expect(offsets).toEqual([0, 100]);
 });
 
-test("a failed attempt is not repeated for its grant, but a new grant is tried", async () => {
+test("one duplicate refresh inherits the failure without delaying the next attempt", async () => {
   let tokenCalls = 0;
   const failing = transport((url) => {
     if (!url.endsWith("/token")) return undefined;
@@ -243,14 +244,9 @@ test("a failed attempt is not repeated for its grant, but a new grant is tried",
   const first = await refreshPlan(credentials(), undefined, failing).catch((caught) => caught);
   expect(first.message).toContain("may already have been spent");
   expect(tokenCalls).toBe(1);
-  // OMP's usage prefetch runs before the row's block, so this is the same grant.
   const second = await refreshPlan(credentials(), undefined, failing).catch((caught) => caught);
-  expect(second.message).toContain("an exchange moments ago did not complete");
+  expect(second).toBe(first);
   expect(tokenCalls).toBe(1);
-
-  // After the window the same grant is tried again: the memo suppresses a
-  // repeat inside one block, it does not condemn the grant.
-  resetRefreshBackoff();
   const healed = await refreshPlan(
     credentials(),
     undefined,
@@ -262,24 +258,20 @@ test("a failed attempt is not repeated for its grant, but a new grant is tried",
   expect(tokenCalls).toBe(1);
 });
 
-test("two concurrent callers join one exchange", async () => {
-  let tokenCalls = 0;
-  const gate = Promise.withResolvers<void>();
-  const slow = transport((url) => {
-    if (!url.endsWith("/token")) return undefined;
-    tokenCalls += 1;
-    return (async () => {
-      await gate.promise;
-      return json(tokenBody({}, { refresh_token: "synthetic-next" }));
-    })() as unknown as Response;
-  });
-  // OMP's usage prefetch and key preflight can ask at the same moment.
-  const both = Promise.all([refreshPlan(credentials(), undefined, slow), refreshPlan(credentials(), undefined, slow)]);
-  gate.resolve();
-  const [first, second] = await both;
-  expect(tokenCalls).toBe(1);
-  expect(first.refresh).toBe("synthetic-next");
-  expect(second.refresh).toBe("synthetic-next");
+test("a missed failure handoff cannot delay a later attempt", async () => {
+  let posts = 0;
+  const send = transport((url) => url.endsWith("/token")
+    ? (++posts === 1 ? json({}, 503) : json(tokenBody({}, { refresh_token: "synthetic-next" })))
+    : undefined);
+  await expect(refreshPlan(credentials(), undefined, send)).rejects.toThrow("may already have been spent");
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 5_001;
+    expect((await refreshPlan(credentials(), undefined, send)).refresh).toBe("synthetic-next");
+    expect(posts).toBe(2);
+  } finally {
+    Date.now = now;
+  }
 });
 
 test("a pre-POST failure does not arm the retry memo", async () => {
@@ -500,11 +492,11 @@ for (const status of [400, 401, 403, 500]) {
   });
 }
 
-test("refresh cancellation during budget validation never spends rotating token", async () => {
+test("refresh cancellation during JWKS validation never spends rotating token", async () => {
   const controller = new AbortController();
   let tokenCalls = 0;
   const send = transport((url) => {
-    if (url.endsWith("/billing/budget")) return abortingJson(controller, budget);
+    if (url.endsWith("/jwks")) return abortingJson(controller, signer.jwks);
     if (url.endsWith("/token")) tokenCalls += 1;
     return undefined;
   });
@@ -582,7 +574,7 @@ test("a budget without a positive initial allowance is not a seat meter", async 
 
 test("usage reads a legacy OAuth row through its own tenant binding", async () => {
   const access = "synthetic-legacy-oauth-access";
-  rememberCredentialTenant(access, tenant);
+  createPlanProvider().oauth.getApiKey?.(credentials({ access, accountId: "synthetic-subject" }));
   const headers: Headers[] = [];
   const report = await planUsageProvider.fetchUsage({
     provider: PLAN_PROVIDER_ID,
@@ -625,6 +617,12 @@ test("a pasted key is probed without a workspace and reports no account grouping
 });
 
 test("a usage report names the account, never the workspace OMP groups by", async () => {
+  createPlanProvider().oauth.getApiKey?.(credentials({
+    access: "synthetic-grouped-access",
+    accountId: "synthetic-subject:workspace-a",
+    orgId: tenant.organizationId,
+    projectId: tenant.workspaceId,
+  }));
   const report = await planUsageProvider.fetchUsage({
     provider: PLAN_PROVIDER_ID,
     credential: {
@@ -641,6 +639,28 @@ test("a usage report names the account, never the workspace OMP groups by", asyn
   expect(report?.limits[0]?.scope?.projectId).toBeUndefined();
   expect(report?.metadata?.accountId).toBe("synthetic-subject:workspace-a");
   expect(report?.metadata?.workspaceId).toBe(tenant.workspaceId);
+});
+
+test("usage never sends a legacy bearer to an origin not established by its row", async () => {
+  const access = "synthetic-legacy-moved-access";
+  rememberCredentialTenant(access, tenant);
+  const probe = (send: typeof fetch) => planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID,
+    credential: { type: "oauth", accessToken: access, orgId: tenant.organizationId, projectId: tenant.workspaceId },
+  }, { fetch: send });
+  let calls = 0;
+  process.env.MISTRAL_VIBE_BASE = "https://elsewhere.invalid/v1";
+  const send = transport(() => { calls += 1; return undefined; });
+  expect(await probe(send)).toBeNull();
+  expect(calls).toBe(0);
+
+  process.env.MISTRAL_VIBE_BASE = "https://synthetic-api.test/v1";
+  createPlanProvider().oauth.getApiKey?.(credentials({ access, orgId: tenant.organizationId, projectId: tenant.workspaceId }));
+  expect((await probe(send))?.metadata?.vibeQuota).toMatchObject({ usedPercent: 12 });
+  expect(calls).toBe(2);
+  process.env.MISTRAL_VIBE_BASE = "https://elsewhere.invalid/v1";
+  expect(await probe(send)).toBeNull();
+  expect(calls).toBe(2);
 });
 
 test("a bound bearer is not probed once the API base leaves its audience", async () => {

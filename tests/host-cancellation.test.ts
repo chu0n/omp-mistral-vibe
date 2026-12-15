@@ -162,7 +162,7 @@ test("the provider closes the socket when the host supplies an abort signal", as
   await expect(pending).rejects.toThrow();
   await stub!.closed();
   expect(readScopedRoster("key-host-signal")).toBeUndefined();
-  expect(catalogueStatus().outcome).toBe("unavailable");
+  expect(catalogueStatus("key-host-signal").outcome).toBe("unavailable");
 });
 
 test("a session switch aborts discovery and leaves the roster and status alone", async () => {
@@ -186,14 +186,14 @@ test("a session switch aborts discovery and leaves the roster and status alone",
   await stub!.nextRequest();
   await hooks.session_switch!({}, {
     hasUI: false,
-    modelRegistry: { refreshRuntimeProviders: async () => {} },
+    modelRegistry: {},
   });
 
   await expect(pending).rejects.toThrow();
   await stub!.closed();
   // The aborted attempt wrote neither a fallback roster nor a fallback status.
   expect(readScopedRoster("key-switch")?.entries.map((entry) => entry.id)).toEqual(["kept-model"]);
-  expect(catalogueStatus()).toMatchObject({ outcome: "live", ids: ["kept-model"] });
+  expect(catalogueStatus("key-switch")).toMatchObject({ outcome: "live", ids: ["kept-model"] });
 });
 
 test("a session shutdown aborts discovery and writes nothing", async () => {
@@ -205,7 +205,7 @@ test("a session shutdown aborts discovery and writes nothing", async () => {
   await expect(pending).rejects.toThrow();
   await stub!.closed();
   expect(readScopedRoster("key-shutdown")).toBeUndefined();
-  expect(catalogueStatus().outcome).toBe("unavailable");
+  expect(catalogueStatus("key-shutdown").outcome).toBe("unavailable");
 });
 
 /** Let the scheduled credential-lookup continuations run without a timer. */
@@ -226,7 +226,7 @@ test("a credential lookup resolving after shutdown starts no refresh or socket",
         if (sessionId === "old") lookupStarted.resolve();
         return typeof key === "string" ? Promise.resolve(key) : key;
       },
-      refreshRuntimeProviders: async (strategy: string) => {
+      refreshDiscoverableProviders: async (_providers: string[], strategy: string) => {
         refreshes.push(strategy);
         void registered().fetchDynamicModels!("key-current").catch(() => {});
       },
@@ -260,7 +260,7 @@ test("a credential lookup resolving after switch starts only the new session's r
         if (sessionId === "old") lookupStarted.resolve();
         return typeof key === "string" ? Promise.resolve(key) : key;
       },
-      refreshRuntimeProviders: async (strategy: string) => {
+      refreshDiscoverableProviders: async (_providers: string[], strategy: string) => {
         refreshes.push(strategy);
         void registered().fetchDynamicModels!("key-current").catch(() => {});
       },

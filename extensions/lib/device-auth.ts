@@ -111,9 +111,9 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
     ) {
       return { status: "failed", detail: "device authorization returned no code" };
     }
-    // A non-positive lifetime cannot be polled. The 600s fallback is this
-    // client's own policy; RFC 8628 does not define one.
-    const expiresIn = Math.max(0, timingSeconds(started.expires_in, 600)) || 600;
+    // RFC 8628 does not specify a fallback when the issuer omits the lifetime.
+    const expiresIn = timingSeconds(started.expires_in, 600);
+    if (expiresIn <= 0) return { status: "timeout", detail: "device approval did not finish in time" };
     const intervalSeconds = Math.max(0, timingSeconds(started.interval, 5));
     options.onDeviceCode?.({
       userCode,
@@ -143,7 +143,7 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
       }
       if (options.signal?.aborted) return { status: "failed", detail: "sign-in cancelled" };
       if (Date.now() >= deadline) break;
-      let result: { response: Response; payload: Record<string, unknown> };
+      let result: { response: Response; payload?: Record<string, unknown> };
       try {
         // One poll per interval. RFC 8628 requires this spacing, so a retry
         // must not jump ahead of the server's requested interval.
@@ -159,13 +159,17 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
         intervalMs += 5_000;
         continue;
       }
-      const poll = result.payload;
       // The HTTP status decides transient transport failures before the body
       // can look like an OAuth error.
       if (result.response.status === 429 || result.response.status >= 500) {
         intervalMs = Math.max(intervalMs, retryAfterMs(result.response.headers));
         continue;
       }
+      if (result.response.ok && !result.payload) {
+        // A successful response may have consumed the code even though its grant was lost.
+        return { status: "failed", detail: "device token response was unreadable; start a new sign-in" };
+      }
+      const poll = result.payload ?? {};
       // Any other non-OK answer is definitive unless the body names one of
       // the two retryable OAuth errors; this stops 401/403 and detail-only 4xx.
       if (
@@ -206,7 +210,7 @@ async function postForm(
   fields: Record<string, string>,
   signal?: AbortSignal,
   deadline?: number,
-): Promise<{ response: Response; payload: Record<string, unknown> }> {
+): Promise<{ response: Response; payload?: Record<string, unknown> }> {
   signal?.throwIfAborted();
   const response = await doFetch(url, {
     method: "POST",
@@ -220,8 +224,11 @@ async function postForm(
         : Math.min(httpTimeoutMs(), Math.max(1, deadline - Date.now())),
     ),
   });
-  const payload = (await readBoundedJson(response).catch(() => ({}))) as Record<string, unknown>;
+  const body = await readBoundedJson(response).catch(() => undefined);
   signal?.throwIfAborted();
+  const payload = body && typeof body === "object" && !Array.isArray(body)
+    ? body as Record<string, unknown>
+    : undefined;
   return { response, payload };
 }
 
@@ -240,7 +247,8 @@ async function postFormRetry(
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (signal?.aborted) throw new Error("device sign-in cancelled");
     try {
-      last = await postForm(doFetch, url, fields, signal);
+      const { response, payload } = await postForm(doFetch, url, fields, signal);
+      last = { response, payload: payload ?? {} };
       if (last.response.status < 500 && last.response.status !== 429) return last;
     } catch (error) {
       if (signal?.aborted) throw error;

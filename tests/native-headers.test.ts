@@ -81,7 +81,10 @@ test("the native dispatch stamps live-row identity and request affinity", () => 
   createPlanStream(native, testStream)(row, { messages: [] } as never, {
     apiKey: credentials.access,
     sessionId: "host-session",
+    headers: { Authorization: "Bearer sibling", "X-Affinity": "stale" },
   } as never);
   expect(sent?.["user-agent"]).toMatch(/^mistral-client-python\/Mistral-Vibe\//);
   expect(sent?.["x-affinity"]).toBe("host-session");
+  expect(sent?.Authorization).toBeUndefined();
+  expect(sent?.["X-Affinity"]).toBeUndefined();
 });

@@ -12,8 +12,8 @@
  * unknown rather than free.
  */
 
-import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync, unlinkSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { closeSync, fstatSync, openSync, readSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   allocateGeneration,
   cacheStoreScope,
@@ -23,14 +23,14 @@ import {
 } from "./cache-store.js";
 import { boundedSignal } from "./http.js";
 import {
-  CACHE_FILE_PATTERN,
   cachedTenantForAccess,
+  discardCacheTemp,
   planBaseUrl,
   planHeaders,
   prunableCacheSiblings,
-  replaceCacheFile,
-  profileDir,
+  retryCacheRename,
   scopedCacheFile,
+  stageCacheFile,
   type PlanTenant,
 } from "./plan.js";
 
@@ -560,6 +560,7 @@ const MAX_CATALOGUE_SCOPES = 64;
  */
 interface ScopeState {
   written: number;
+  status?: { order: number; value: CatalogueStatus };
 }
 
 const catalogueScopes = new Map<string, ScopeState>();
@@ -576,6 +577,7 @@ const retiredScopes = new Map<string, { order: number }>();
  */
 const untrustedPaths = new Set<string>();
 let attemptOrder = 0;
+let resetOrder = 0;
 
 function boundScopes(): void {
   while (catalogueScopes.size > MAX_CATALOGUE_SCOPES) {
@@ -627,43 +629,31 @@ function storedGeneration(path: string): number {
 async function writeRoster(
   path: string,
   entries: readonly LiveCatalogueEntry[],
-  flags: { rejected?: boolean; empty?: boolean; generation: number },
+  flags: { rejected?: boolean; empty?: boolean; generation: number; baseUrl: string },
   signal?: AbortSignal,
 ): Promise<RosterWrite> {
+  let temp: string | undefined;
   try {
     const scope = cacheStoreScope(path);
-    const candidates: PruneCandidate[] = [];
-    const result = await withStoreLock(path, (tx): RosterWrite => {
-      // The stored JSON, the durable per-scope row, and the discarded floor
-      // are all evidence. The row survives sibling pruning; the JSON covers a
-      // store written before that row existed; the floor covers discarded rows.
-      const published = Math.max(
-        storedGeneration(path),
-        tx.published(scope),
-        tx.floor(),
-      );
+    const stored: StoredRoster = {
+      at: Date.now(),
+      entries: entries.slice(0, MAX_ROSTER_ENTRIES),
+      ...flags,
+    };
+    temp = await stageCacheFile(path, JSON.stringify(stored));
+    const prepared = temp;
+    const candidates: PruneCandidate[] = prunableCacheSiblings(path).map((sibling) => ({
+      path: sibling, scope: cacheStoreScope(sibling), generation: storedGeneration(sibling),
+    }));
+    const result = await retryCacheRename(() => withStoreLock(path, (tx): RosterWrite => {
+      const published = Math.max(storedGeneration(path), tx.published(scope), tx.floor());
       if (published > flags.generation) return "stale";
-      const stored: StoredRoster = {
-        at: Date.now(),
-        entries: entries.slice(0, MAX_ROSTER_ENTRIES),
-        generation: flags.generation,
-        baseUrl: planBaseUrl(),
-        ...(flags.rejected ? { rejected: true } : {}),
-        ...(flags.empty ? { empty: true } : {}),
-      };
-      // A reader in another process may open this file at any moment; replace
-      // it atomically rather than truncating the live path.
-      replaceCacheFile(path, JSON.stringify(stored));
+      renameSync(prepared, path);
       tx.record(scope, flags.generation);
-      // Record every sibling generation before any unlink. The destructive
-      // pass runs in its own transaction so rollback cannot erase evidence.
-      for (const sibling of prunableCacheSiblings(path)) {
-        const generation = storedGeneration(sibling);
-        candidates.push({ path: sibling, scope: cacheStoreScope(sibling), generation });
-        tx.record(cacheStoreScope(sibling), generation);
-      }
+      // Commit discard evidence before a separate transaction can unlink files.
+      for (const candidate of candidates) tx.record(candidate.scope, candidate.generation);
       return "written";
-    }, signal);
+    }, signal), signal);
     if (result !== "written") return result ?? "busy";
     try {
       await discardPrunedRosters(path, candidates, storedGeneration, signal);
@@ -677,6 +667,8 @@ async function writeRoster(
     signal?.throwIfAborted();
     // A live roster is valid even when the convenience cache is unwritable.
     return "failed";
+  } finally {
+    if (temp) discardCacheTemp(temp);
   }
 }
 
@@ -689,6 +681,7 @@ async function publishRoster(
   order: number,
   entries: readonly LiveCatalogueEntry[],
   generation: number | undefined,
+  baseUrl: string,
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
@@ -705,7 +698,7 @@ async function publishRoster(
   const result = await writeRoster(
     path,
     entries,
-    { empty: entries.length === 0, generation },
+    { empty: entries.length === 0, generation, baseUrl },
     signal,
   );
   if (result === "written") retiredScopes.delete(path);
@@ -719,6 +712,7 @@ async function retireRoster(
   path: string,
   order: number,
   generation: number | undefined,
+  baseUrl: string,
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
@@ -734,68 +728,37 @@ async function retireRoster(
     retireScope(path, order);
     return;
   }
-  const result = await writeRoster(path, [], { rejected: true, generation }, signal);
+  const result = await writeRoster(path, [], { rejected: true, generation, baseUrl }, signal);
   if (result === "written") retiredScopes.delete(path);
   else if (result !== "stale") retireScope(path, order);
   // "stale": a later stored generation is proof enough; that file wins.
 }
 
-/**
- * The live roster for one credential and tenant, if a successful fetch has
- * already written it. The host projection uses this to replace its
- * provider-keyed cache with the current credential's own rows. A legacy file
- * with an empty list and no `empty` marker is not membership: `0.3.0` wrote
- * those on a transient rejection.
- */
+function rosterPath(apiKey: string, tenant: PlanTenant | undefined): string {
+  return resolve(scopedCacheFile(process.env.MISTRAL_VIBE_CATALOG, "mistral-vibe-catalog", apiKey, tenant));
+}
+
 export function readScopedRoster(
   apiKey: string,
   tenant: PlanTenant | undefined = cachedTenantForAccess(apiKey),
 ): StoredRoster | undefined {
-  return readRoster(scopedCacheFile(process.env.MISTRAL_VIBE_CATALOG, "mistral-vibe-catalog", apiKey, tenant));
+  const roster = readRoster(rosterPath(apiKey, tenant));
+  return roster?.entries.length || roster?.empty === true ? roster : undefined;
 }
 
-/**
- * Any fresh roster of this provider. OMP discovers with one row's key and
- * projects the catalogue for another, and the host cache is provider-keyed, so
- * a per-credential miss must fall back to the provider's newest fetched
- * membership instead of the reviewed floor.
- */
-export function readNewestRoster(): StoredRoster | undefined {
-  // Same spelling the scoped paths use, so a retirement recorded for one is
-  // honoured by the other.
-  const base = resolve(process.env.MISTRAL_VIBE_CATALOG?.trim() || join(profileDir(), "mistral-vibe-catalog"));
-  const dir = dirname(base);
-  const prefix = `${basename(base)}.`;
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return undefined;
+export function catalogueStatus(apiKey?: string, tenant = apiKey ? cachedTenantForAccess(apiKey) : undefined): CatalogueStatus {
+  if (!apiKey) return { outcome: "missing-credential", at: 0, ids: [] };
+  const path = rosterPath(apiKey, tenant);
+  const status = catalogueScopes.get(path)?.status?.value;
+  if (status) return status;
+  const stored = readRoster(path);
+  if (stored && (stored.entries.length || stored.empty === true)) {
+    return { outcome: "fallback-live", at: stored.at, rosterAt: stored.at, ids: stored.entries.map((entry) => entry.id) };
   }
-  const newest: Array<{ path: string; at: number }> = [];
-  for (const name of names) {
-    if (!name.startsWith(prefix) || !CACHE_FILE_PATTERN.test(name)) continue;
-    try {
-      newest.push({ path: join(dir, name), at: statSync(join(dir, name)).mtimeMs });
-    } catch {
-      // Vanished between the listing and the stat.
-    }
+  if (retiredScopes.has(path) || readRosterFile(path)?.rejected === true) {
+    return { outcome: "auth-rejected", at: 0, ids: [] };
   }
-  newest.sort((a, b) => b.at - a.at);
-  for (const candidate of newest) {
-    const roster = readRoster(candidate.path);
-    if (roster !== undefined) return roster;
-  }
-  return undefined;
-}
-
-let lastStatus: CatalogueStatus = { outcome: "unavailable", at: 0, ids: [] };
-/** Only the newest discovery attempt may publish status; older replies still return. */
-let statusGeneration = 0;
-
-/** The last discovery attempt, for `/mistral-vibe status`; no credentials. */
-export function catalogueStatus(): CatalogueStatus {
-  return lastStatus;
+  return { outcome: "unavailable", at: 0, ids: [] };
 }
 
 /** Tests and diagnostics only; never printed with a credential value. */
@@ -805,28 +768,32 @@ export function catalogueBookkeepingSize(): number {
 }
 
 export function resetCatalogueState(): void {
-  ++statusGeneration;
-  lastStatus = { outcome: "unavailable", at: 0, ids: [] };
+  resetOrder = attemptOrder;
   catalogueScopes.clear();
   retiredScopes.clear();
   untrustedPaths.clear();
-  attemptOrder = 0;
 }
 
 function setStatus(
-  generation: number,
+  path: string,
+  order: number,
   outcome: CatalogueOutcome,
   snapshot: CatalogueSnapshot,
   detail?: string,
   rosterAt?: number,
 ): void {
-  if (generation !== statusGeneration) return;
-  lastStatus = {
-    outcome,
-    at: Date.now(),
-    ids: snapshot.ids,
-    ...(detail ? { detail } : {}),
-    ...(rosterAt ? { rosterAt } : {}),
+  if (order <= resetOrder || order < (retiredScopes.get(path)?.order ?? 0)) return;
+  const state = scopeState(path);
+  if (order < state.written || order < (state.status?.order ?? 0)) return;
+  state.status = {
+    order,
+    value: {
+      outcome,
+      at: Date.now(),
+      ids: snapshot.ids,
+      ...(detail ? { detail } : {}),
+      ...(rosterAt ? { rosterAt } : {}),
+    },
   };
 }
 
@@ -869,22 +836,13 @@ export async function fetchLiveCatalogue(
   doFetch: typeof fetch = fetch,
   signal?: AbortSignal,
 ): Promise<PlanModelConfig[]> {
-  const generation = ++statusGeneration;
-  if (typeof apiKey !== "string" || apiKey === "") {
-    setStatus(generation, "missing-credential", { models: [], ids: [] }, "no credential");
-    return [];
-  }
+  if (!apiKey) return [];
   signal?.throwIfAborted();
   // Capture identity and cache path before any await: a login or tenant change
   // that lands mid-flight must not redirect this reply to another scope.
   const baseUrl = planBaseUrl();
   const tenant = cachedTenantForAccess(apiKey);
-  const cachePath = scopedCacheFile(
-    process.env.MISTRAL_VIBE_CATALOG,
-    "mistral-vibe-catalog",
-    apiKey,
-    tenant,
-  );
+  const cachePath = rosterPath(apiKey, tenant);
   const headers: Record<string, string> = {
     authorization: `Bearer ${apiKey}`,
     accept: "application/json",
@@ -908,25 +866,26 @@ export async function fetchLiveCatalogue(
   try {
     response = await doFetch(`${baseUrl}/model-catalog?surface=vibe-code`, {
       headers,
+      redirect: "error",
       signal: boundedSignal(signal, DISCOVERY_BUDGET_MS),
     });
   } catch {
     signal?.throwIfAborted();
-    return failureRoster(cachePath, extraBody, "unreachable", signal, generation);
+    return failureRoster(cachePath, extraBody, "unreachable", signal, rosterOrder);
   }
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel().catch(() => { });
     signal?.throwIfAborted();
-    await retireRoster(cachePath, rosterOrder, rosterGeneration, signal);
+    await retireRoster(cachePath, rosterOrder, rosterGeneration, baseUrl, signal);
     signal?.throwIfAborted();
     const empty: CatalogueSnapshot = { models: [], ids: [] };
-    setStatus(generation, "auth-rejected", empty, `HTTP ${response.status}`);
+    setStatus(cachePath, rosterOrder, "auth-rejected", empty, `HTTP ${response.status}`);
     return [];
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => { });
     signal?.throwIfAborted();
-    return failureRoster(cachePath, extraBody, `HTTP ${response.status}`, signal, generation);
+    return failureRoster(cachePath, extraBody, `HTTP ${response.status}`, signal, rosterOrder);
   }
 
   let text: string;
@@ -939,7 +898,7 @@ export async function fetchLiveCatalogue(
       extraBody,
       error instanceof Error && error.message === "oversized" ? "oversized response" : "invalid body",
       signal,
-      generation,
+      rosterOrder,
     );
   }
   signal?.throwIfAborted();
@@ -947,16 +906,16 @@ export async function fetchLiveCatalogue(
   try {
     payload = JSON.parse(text);
   } catch {
-    return failureRoster(cachePath, extraBody, "invalid JSON", signal, generation);
+    return failureRoster(cachePath, extraBody, "invalid JSON", signal, rosterOrder);
   }
   const entries = parseCataloguePayload(payload);
-  if (entries === null) return failureRoster(cachePath, extraBody, "not a catalogue", signal, generation);
+  if (entries === null) return failureRoster(cachePath, extraBody, "not a catalogue", signal, rosterOrder);
 
   const snapshot = catalogueFromLive(entries, extraBody);
   signal?.throwIfAborted();
-  await publishRoster(cachePath, rosterOrder, entries, rosterGeneration, signal);
+  await publishRoster(cachePath, rosterOrder, entries, rosterGeneration, baseUrl, signal);
   signal?.throwIfAborted();
-  setStatus(generation, snapshot.models.length > 0 ? "live" : "empty", snapshot, undefined, Date.now());
+  setStatus(cachePath, rosterOrder, snapshot.models.length > 0 ? "live" : "empty", snapshot, undefined, Date.now());
   return snapshot.models;
 }
 
@@ -966,20 +925,16 @@ function failureRoster(
   extraBody: Record<string, unknown>,
   detail: string,
   signal: AbortSignal | undefined,
-  generation: number,
+  order: number,
 ): PlanModelConfig[] {
   signal?.throwIfAborted();
   const stored = readRoster(cachePath);
-  // An empty roster answers the moment it was fetched; on a later failure the
-  // reviewed floor is better membership than a zero-row live fallback.
-  if (stored && stored.entries.length > 0) {
+  if (stored && (stored.entries.length > 0 || stored.empty === true)) {
     const snapshot = catalogueFromLive(stored.entries, extraBody);
-    signal?.throwIfAborted();
-    setStatus(generation, "fallback-live", snapshot, detail, stored.at);
+    setStatus(cachePath, order, "fallback-live", snapshot, detail, stored.at);
     return snapshot.models;
   }
   const snapshot = reviewedSnapshot(extraBody);
-  signal?.throwIfAborted();
-  setStatus(generation, "fallback-reviewed", snapshot, detail);
+  setStatus(cachePath, order, "fallback-reviewed", snapshot, detail);
   return snapshot.models;
 }

@@ -21,9 +21,10 @@ import {
   PLAN_BASE_URL,
   PLAN_PROVIDER_ID,
   assertPlanCredentialDestination,
+  credentialTenant,
   loginPlan,
   planBaseUrl,
-  rememberCredentialTenant,
+  rememberPlanCredential,
   refreshPlan,
   type PlanCredentials,
   type PlanLoginCallbacks,
@@ -34,12 +35,10 @@ import {
   REVIEWED_CATALOG,
   catalogueFromLive,
   fetchLiveCatalogue,
-  readNewestRoster,
   readScopedRoster,
   reviewedCatalogue,
   type PlanModelConfig,
 } from "./catalog.js";
-import { cachedTenantForAccess } from "./plan.js";
 
 /** Discovery context a newer host may supply; stock 19.4.9 calls the hook with only the key. */
 export interface CatalogueDiscoveryContext {
@@ -175,31 +174,17 @@ export function projectPlanModels<T extends ModelRow>(models: T[]): T[] {
 }
 
 /**
- * Replace the host's provider-keyed cached rows with the current credential's
- * own scoped roster. The host discovery cache cannot be keyed by credential,
- * but this projection runs after that cache and can discard rows that belong
- * to another account. A cold or offline scope falls back to reviewed rows, and
- * so does a rejection tombstone: a revoked credential keeps the reviewed floor
- * while `/mistral-vibe status` still reports `auth-rejected`.
+ * OMP projects one shared picker against its first OAuth row, not the session's
+ * row. Its cached or freshly fetched models can belong to a different account.
  */
 export function projectLiveModels<T extends ModelRow>(models: T[], credentials: PlanCredentials): T[] {
   const template = models.find(
     (model) => model.provider === PLAN_PROVIDER_ID && model.id === BOOTSTRAP_MODEL_ID,
   ) ?? models.find((model) => model.provider === PLAN_PROVIDER_ID);
   if (!template) return models;
-  // Use the same tenant resolution as discovery; otherwise the projection can
-  // read a different cache file than the fetch just wrote.
-  const scoped = readScopedRoster(credentials.access, cachedTenantForAccess(credentials.access)) ??
-    readNewestRoster();
-  // A missing roster of any kind uses the reviewed floor, not the host's fresh
-  // rows: the host cache is provider-keyed, so those rows may be another
-  // account's. A marked empty answer is membership (none). An unmarked empty
-  // file is not: 0.3.0 wrote one on a transient rejection, and 0.3.1 wrote one
-  // on a real empty answer, so an upgrade cannot tell them apart and uses the
-  // reviewed floor until the next fetch rewrites the file.
-  const usable = scoped !== undefined && (scoped.entries.length > 0 || scoped.empty === true);
-  const configs = usable
-    ? catalogueFromLive(scoped!.entries, vibeMetadata()).models
+  const scoped = readScopedRoster(credentials.access, credentialTenant(credentials));
+  const configs = scoped
+    ? catalogueFromLive(scoped.entries, vibeMetadata()).models
     : reviewedCatalogue(vibeMetadata()).models;
   // The template is the host-built bootstrap row. Its per-model planning state
   // belongs to that row, so a copy must not carry another model's tokenizer,
@@ -373,20 +358,17 @@ export function createPlanProvider(stream?: NonNullable<ProviderHooks["stream"]>
       refreshToken: async (credentials, signal) =>
         credentials.mode === "api_key"
           ? credentials
-          : identifyCredential(await refreshPlan(credentials, signal)) as PlanCredentials,
-      modifyModels: (models, credentials) =>
-        live ? projectLiveModels(models, credentials) : projectPlanModels(models),
+          : identifyCredential(await refreshPlan(credentials, signal)),
+      modifyModels: (models, credentials) => {
+        rememberPlanCredential(credentials);
+        return live ? projectLiveModels(models, credentials) : projectPlanModels(models);
+      },
       // Record only this selected access token's tenant; never ambient state.
       // Standard org/project ids win over the custom shadow, so a host-updated
       // workspace cannot disagree with the stream's request headers.
       getApiKey: (credentials) => {
         assertPlanCredentialDestination(credentials);
-        const tenant = credentials.mode === "api_key"
-          ? undefined
-          : typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
-            ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
-            : credentials.tenant;
-        rememberCredentialTenant(credentials.access, tenant);
+        rememberPlanCredential(credentials);
         return credentials.access;
       },
     },

@@ -888,6 +888,25 @@ try {
   assert.equal((await pooledRows()).length, 2, "a turn must leave both rows in place");
   console.log("PASS pooled rows: two workspaces keep two credentials and the turn names one");
 
+  // The first stored OAuth row cannot serve discovery, so the host peeks its
+  // sibling in the same workspace. The shared picker must not copy that roster.
+  const first = workspaceRow("workspace-a");
+  first.credential.expires = 1;
+  const sibling = workspaceRow("workspace-a");
+  sibling.credential.accountId = "smoke-sibling:workspace-a";
+  sibling.credential.access = "smoke-sibling-bearer";
+  writeFileSync(pooledFile, JSON.stringify({ version: 1, credentials: [first] }));
+  const separate = await prepareProfile("catalogue-pool", packedDir, pooledFile);
+  separate.env = { ...separate.env, MISTRAL_VIBE_BASE: baseUrl };
+  writeFileSync(pooledFile, JSON.stringify({ version: 1, credentials: [sibling] }));
+  await ompRun(separate.profile, ["auth", "import", pooledFile], separate.env);
+  const catalogueStart = stub.requests.length;
+  const sharedPicker = await modelsOf(separate);
+  assert.ok(stub.requests.slice(catalogueStart).some(({ url, headers }) =>
+    String(url).includes("/model-catalog") && headers.authorization === "Bearer smoke-sibling-bearer"));
+  assert.deepEqual(sharedPicker.map((model) => model.id).sort(), [...MODEL_IDS].sort());
+  console.log("PASS shared picker uses the reviewed table rather than a same-workspace sibling's roster");
+
   // A decline is a real terminal choice: no request and no stored credential.
   const decline = await preparePluginProfile("login-decline", packedDir);
   decline.env = { ...decline.env, MISTRAL_VIBE_BASE: baseUrl };

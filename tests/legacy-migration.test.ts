@@ -44,11 +44,14 @@ function store(rows: Row[]): FixtureStore {
   return api;
 }
 
-function context(fake: FixtureStore, key: string | (() => Promise<string | undefined>) = "fixture-key") {
+function context(fake: FixtureStore, key: string | (() => Promise<string | undefined>) = "fixture-key", id = 1) {
   return {
     modelRegistry: {
       authStorage: { credentials: fake },
-      getApiKeyForProvider: async () => (typeof key === "function" ? key() : key),
+      getApiKeyWithCredentialForProvider: async () => ({
+        apiKey: typeof key === "function" ? await key() : key,
+        credentialId: id,
+      }),
     },
   } as never;
 }
@@ -74,7 +77,7 @@ test("keeps the source and email of the migrated key row", async () => {
   expect(fake.calls.upserted[0]).toMatchObject({ source: "login", email: "a@b.c" });
 });
 
-test("rekeys a row whose account id predates the workspace", async () => {
+test("does not move an older rotating grant outside the host refresh lease", async () => {
   const fake = store([{
     id: 3,
     credential: {
@@ -88,32 +91,19 @@ test("rekeys a row whose account id predates the workspace", async () => {
     },
   }]);
   await migrateLegacyKey(context(fake));
-  expect(fake.calls.upserted).toHaveLength(1);
-  expect(fake.calls.upserted[0]).toMatchObject({
-    accountId: "subject-1:ws",
-    access: "id-token",
-    refresh: "grant",
-    orgId: "org",
-    projectId: "ws",
-  });
-  expect(fake.calls.removed).toEqual([3]);
+  expect(fake.calls).toEqual({ upserted: [], removed: [] });
+  expect(fake.rows[0]?.credential).toMatchObject({ accountId: "subject-1", refresh: "grant" });
 });
 
-test("uses the standard ids when a row carries no tenant shadow", async () => {
-  const fake = store([{
-    id: 4,
-    credential: {
-      type: "oauth",
-      access: "id-token",
-      refresh: "grant",
-      subject: "subject-1",
-      orgId: "org",
-      projectId: "ws",
-      accountId: "subject-1",
-    },
-  }]);
-  await migrateLegacyKey(context(fake));
-  expect(fake.calls.upserted[0]).toMatchObject({ accountId: "subject-1:ws" });
+test("migration never copies an override or another pool row into the stored key", async () => {
+  const first = { id: 1, credential: { type: "api_key", key: "legacy" } };
+  const lone = store([first]);
+  await migrateLegacyKey(context(lone, "override", 9));
+  expect(lone.calls).toEqual({ upserted: [], removed: [] });
+
+  const pool = store([first, { id: 2, credential: { type: "api_key", key: "other" } }]);
+  await migrateLegacyKey(context(pool, "legacy"));
+  expect(pool.calls).toEqual({ upserted: [], removed: [] });
 });
 
 test("leaves an up-to-date row alone", async () => {
@@ -172,10 +162,10 @@ test("swallows an upsert rejection and keeps the legacy row", async () => {
 test("a row another writer replaced during the key read is left alone", async () => {
   const fake = store([{ id: 1, credential: { type: "api_key", key: "legacy" } }]);
   await migrateLegacyKey(context(fake, async () => {
-    fake.rows = [{ id: 1, credential: { type: "oauth", access: "fresh", refresh: "r", mode: "api_key" } }];
+    fake.rows = [{ id: 1, credential: { type: "api_key", key: "replacement" } }];
     return "legacy";
   }));
   expect(fake.calls.upserted).toEqual([]);
   expect(fake.calls.removed).toEqual([]);
-  expect(fake.rows[0]?.credential).toMatchObject({ type: "oauth", access: "fresh" });
+  expect(fake.rows[0]?.credential).toMatchObject({ type: "api_key", key: "replacement" });
 });

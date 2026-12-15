@@ -11,7 +11,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { accessSync, constants as fsConstants } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { OidcError, assertOidcDestination, discover, isOAuthErrorCode, prefetchJwks, validateIdToken } from '../extensions/lib/oidc.mjs';
+import { OidcError, assertOidcDestination, discover, isOAuthErrorCode, refreshVerdict, refreshWithBinding, validateIdToken } from '../extensions/lib/oidc.mjs';
 import { assertOutsideRepository, credentialPath, lockPath, readJson, removeFile, tenantPath, withLock, writeJsonAtomic } from './store.mjs';
 
 const REFRESH_SKEW_MS = 120_000;
@@ -451,101 +451,41 @@ export async function browserSignIn({
   return exchanged.payload.api_key;
 }
 
-/**
- * Trade the refresh token for a fresh id token. The refresh grant is single-use
- * and rotation is not transactional: a dropped reply or 5xx may already have
- * spent it, so this makes exactly one attempt. A replay would trip reuse
- * detection, so an ambiguous result is reported as unresolved and needs a new
- * login. Discovery and device polling keep their own retries.
- */
 export async function refreshCredential(current, { fetchImpl = fetch, now = Date.now, signal, beforePost } = {}) {
-  if (!current?.refreshToken) throw new AuthError('credential_expired', 'The stored credential has no refresh token. Run `mistral-vibe-proxy login` again.');
-  if (
-    typeof current.issuer !== 'string' ||
-    current.issuer === '' ||
-    typeof current.clientId !== 'string' ||
-    current.clientId === '' ||
-    typeof current.audience !== 'string' ||
-    current.audience === '' ||
-    typeof current.subject !== 'string' ||
-    current.subject === ''
-  ) {
-    throw new AuthError('credential_unbound', 'The stored credential predates issuer binding. Run `mistral-vibe-proxy login` again; the refresh token was not used.', { status: 401 });
-  }
-  const binding = { issuer: current.issuer, clientId: current.clientId, audience: current.audience, nonce: current.nonce };
-  let meta;
+  let next;
   try {
-    meta = await discover(binding.issuer, { fetch: fetchImpl, signal });
-    // Prefetch before the single-use POST: an unreachable JWKS must not spend it.
-    await prefetchJwks({ jwksUri: meta.jwksUri, fetch: fetchImpl, signal });
+    next = await refreshWithBinding({ stored: current, fetch: fetchImpl, now, signal, beforePost });
   } catch (error) {
+    if (!(error instanceof OidcError)) throw error;
+    const verdict = refreshVerdict(error);
+    if (verdict === 'dead') {
+      if (error.code === 'REFRESH_INVALID_GRANT') {
+        throw new AuthError('refresh_rejected', 'The refresh token was rejected (invalid_grant). Run `mistral-vibe-proxy login` again.');
+      }
+      throw new AuthError('credential_unbound', 'The stored credential has no usable refresh binding. Run `mistral-vibe-proxy login` again; the refresh token was not used.');
+    }
+    if (verdict === 'ambiguous') {
+      const code = error.code === 'REFRESH_UNKNOWN' ? 'refresh_unresolved' : 'refresh_incomplete';
+      throw new AuthError(code, 'The token endpoint gave no usable refresh response; the grant may have been consumed.', { status: 502 });
+    }
     if (signal?.aborted) throw new AuthError('refresh_cancelled', 'Sign-in was cancelled.');
-    throw new AuthError('refresh_unresolved', 'OIDC discovery or the JWKS could not be read; the refresh token was not used.', { status: 502, retryable: true });
-  }
-  if (signal?.aborted) throw new AuthError('refresh_cancelled', 'Sign-in was cancelled.');
-  beforePost?.();
-
-  const body = new URLSearchParams({
-    grant_type: 'refresh_token',
-    client_id: binding.clientId,
-    refresh_token: current.refreshToken,
-  }).toString();
-
-  let response;
-  try {
-    // Once sent, finish the bounded rotation even if the caller cancels.
-    response = await fetchImpl(meta.tokenEndpoint, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-      body,
-      redirect: 'error',
-      signal: AbortSignal.timeout(20_000),
-    });
-  } catch {
-    throw new AuthError('refresh_unresolved', 'The token endpoint did not answer; the refresh grant may have been consumed. Run `mistral-vibe-proxy login` again.', { status: 401 });
-  }
-
-  const payload = (await readBoundedJson(response)) ?? {};
-  if (response.status >= 500 || response.status === 429) {
-    throw new AuthError('refresh_unresolved', `The token endpoint answered HTTP ${response.status}; the refresh grant may have been consumed. Run \`mistral-vibe-proxy login\` again.`, { status: 401 });
-  }
-  if (payload?.error === 'invalid_grant') {
-    throw new AuthError('refresh_rejected', 'The refresh token was rejected. Run `mistral-vibe-proxy login` again.', { status: 401 });
-  }
-  if (!response.ok) throw new AuthError('refresh_rejected', `The token endpoint rejected the refresh (HTTP ${response.status}).`, { status: 401 });
-  if (typeof payload?.id_token !== 'string' || payload.id_token === '') {
-    throw new AuthError('refresh_incomplete', 'The refresh response carried no id token.', { status: 401 });
-  }
-
-  let claims;
-  try {
-    ({ claims } = await validateIdToken({
-      idToken: payload.id_token,
-      issuer: binding.issuer,
-      clientId: binding.clientId,
-      nonce: binding.nonce,
-      nonceRequired: false,
-      accessToken: typeof payload.access_token === 'string' ? payload.access_token : undefined,
-      jwksUri: meta.jwksUri,
-      fetch: fetchImpl,
-      signal: AbortSignal.timeout(20_000),
-      expectedSubject: current.subject,
-      now,
-    }));
-  } catch {
-    throw new AuthError('refresh_incomplete', 'The refresh response carried an ID token that failed validation.', { status: 401 });
+    const refused = error.code === 'REFRESH_REJECTED';
+    const detail = error.oauthError ? ` (${error.oauthError})` : '';
+    throw new AuthError(
+      refused ? 'refresh_refused' : 'refresh_unavailable',
+      refused
+        ? `The token endpoint refused the refresh${detail}; the refresh token was not spent.`
+        : 'The refresh endpoint or a prerequisite could not be reached; the refresh token was not sent.',
+      { status: 503, retryable: true },
+    );
   }
   return {
     ...current,
-    issuer: binding.issuer,
-    clientId: binding.clientId,
-    audience: binding.audience,
-    subject: claims.sub,
-    idToken: payload.id_token,
-    refreshToken: typeof payload.refresh_token === 'string' && payload.refresh_token !== ''
-      ? payload.refresh_token
-      : current.refreshToken,
-    expiresAt: claims.exp * 1000,
+    refreshPending: undefined,
+    subject: next.subject,
+    idToken: next.idToken,
+    refreshToken: next.refreshToken,
+    expiresAt: next.idTokenExpiresAt,
     refreshGeneration: (Number(current.refreshGeneration) || 0) + 1,
     updatedAt: new Date(now()).toISOString(),
   };
@@ -650,13 +590,15 @@ export class CredentialManager {
 
   #write(record) {
     writeJsonAtomic(this.paths.credentials, record);
-    if (record.tenant) {
-      writeJsonAtomic(this.paths.tenant, {
-        organizationId: record.tenant.organizationId,
-        workspaceId: record.tenant.workspaceId,
-        discoveredAt: new Date(this.#now()).toISOString(),
-      });
-    }
+    if (record.tenant) this.#writeTenant(record.tenant);
+  }
+
+  #writeTenant(tenant) {
+    writeJsonAtomic(this.paths.tenant, {
+      organizationId: tenant.organizationId,
+      workspaceId: tenant.workspaceId,
+      discoveredAt: new Date(this.#now()).toISOString(),
+    });
   }
 
   #assertBound(record) {
@@ -670,16 +612,10 @@ export class CredentialManager {
     }
   }
 
-  #quarantineReason(record) {
-    if (typeof record.refreshQuarantineReason === 'string') return record.refreshQuarantineReason;
-    return record.refreshPending === true ? 'refresh_pending' : undefined;
-  }
-
-  #isQuarantined(record) {
-    // A pending flag that is present but not exactly false is malformed and
-    // must fail closed rather than let a torn record replay the grant.
-    if (record.refreshPending !== undefined && record.refreshPending !== false) return true;
-    return record.refreshQuarantined === true;
+  #pendingAttempts(record) {
+    if (record.refreshQuarantined === true) return 2;
+    if (record.refreshPending === true || record.refreshPending === 1) return 1;
+    return record.refreshPending === undefined || record.refreshPending === false ? 0 : 2;
   }
 
   #assertStoreWritable() {
@@ -694,51 +630,23 @@ export class CredentialManager {
     }
   }
 
-  #markRefreshPending(record) {
+  #markRefreshPending(record, attempts) {
     try {
-      writeJsonAtomic(this.paths.credentials, {
-        ...record,
-        refreshPending: true,
-        refreshPendingAt: new Date(this.#now()).toISOString(),
-      });
+      writeJsonAtomic(this.paths.credentials, { ...record, refreshPending: attempts || undefined });
     } catch {
-      this.#needsLogin = true;
       throw new AuthError(
-        'credential_expired',
-        'The refresh attempt could not be recorded safely; the refresh token was not used. Make the data directory writable, then run `mistral-vibe-proxy login` again.',
-        { status: 401 },
+        'refresh_store_unwritable',
+        'The refresh state could not be saved safely. Make the proxy data directory writable.',
+        { status: 503, retryable: true },
       );
     }
   }
 
-  #quarantine(record, reason) {
-    try {
-      this.#write({
-        ...record,
-        refreshPending: true,
-        refreshQuarantined: true,
-        refreshQuarantineReason: reason,
-        quarantinedAt: new Date(this.#now()).toISOString(),
-      });
-    } catch {
-      // The durable pending marker was written before the POST; it already
-      // blocks replay if this best-effort reason update fails.
-    }
-  }
-
-  #quarantineError(record) {
-    const reason = this.#quarantineReason(record);
-    const detail = reason === 'refresh_rejected'
-      ? 'the refresh token was rejected'
-      : reason === 'refresh_incomplete'
-        ? 'the refresh response was incomplete'
-        : reason === 'refresh_pending'
-          ? 'the refresh attempt was interrupted'
-          : 'the refresh outcome was ambiguous';
+  #unresolvedRefresh() {
+    this.#needsLogin = true;
     return new AuthError(
-      'credential_expired',
-      `The credential could not be refreshed safely (${detail}) and was not retried. Run \`mistral-vibe-proxy login\` again.`,
-      { status: 401 },
+      'refresh_unresolved',
+      'The refresh grant could not be resolved after one retry. Run `mistral-vibe-proxy login` again.',
     );
   }
 
@@ -761,11 +669,9 @@ export class CredentialManager {
         this.#needsLogin = true;
         throw new AuthError('credential_invalid', 'The stored credential has no expiry. Run `mistral-vibe-proxy login` again.', { status: 401 });
       }
-      if (this.#isQuarantined(current)) {
-        this.#needsLogin = true;
-        throw this.#quarantineError(current);
-      }
-      if (current.expiresAt - this.#now() <= REFRESH_SKEW_MS) return { refresh: true };
+      const pending = this.#pendingAttempts(current);
+      if (pending >= 2) throw this.#unresolvedRefresh();
+      if (pending || current.expiresAt - this.#now() <= REFRESH_SKEW_MS) return { refresh: true };
       let tenant = current.tenant;
       if (!tenant) {
         tenant = await discoverTenant(current.idToken, {
@@ -793,7 +699,7 @@ export class CredentialManager {
       Number.isFinite(record.expiresAt) &&
       record.expiresAt - this.#now() > REFRESH_SKEW_MS &&
       record.tenant &&
-      !this.#isQuarantined(record)
+      !this.#pendingAttempts(record)
     ) {
       assertUpstream(this.#config.upstream, record.audience);
       this.#needsLogin = false;
@@ -827,11 +733,9 @@ export class CredentialManager {
         this.#needsLogin = true;
         throw new AuthError('credential_invalid', 'The stored credential has no expiry. Run `mistral-vibe-proxy login` again.', { status: 401 });
       }
-      if (this.#isQuarantined(current)) {
-        this.#needsLogin = true;
-        throw this.#quarantineError(current);
-      }
-      if (current.expiresAt - this.#now() > REFRESH_SKEW_MS) {
+      let attempts = this.#pendingAttempts(current);
+      if (attempts >= 2) throw this.#unresolvedRefresh();
+      if (!attempts && current.expiresAt - this.#now() > REFRESH_SKEW_MS) {
         let tenant = current.tenant;
         if (!tenant) {
           tenant = await discoverTenant(current.idToken, {
@@ -845,35 +749,40 @@ export class CredentialManager {
         this.#needsLogin = false;
         return { kind: 'oidc', bearer: current.idToken, tenant };
       }
-      if (!current.refreshToken) {
-        this.#needsLogin = true;
-        throw new AuthError('credential_expired', 'The credential has expired. Run `mistral-vibe-proxy login` again.', { status: 401 });
-      }
       this.#assertStoreWritable();
 
       let next;
-      try {
-        next = await refreshCredential(current, {
-          fetchImpl: this.#fetch,
-          now: this.#now,
-          beforePost: () => this.#markRefreshPending(current),
-        });
-      } catch (error) {
-        // A discovery failure retries before the POST; anything else may have
-        // spent the single-use grant, so quarantine it before returning.
-        if (error instanceof AuthError && error.retryable) throw error;
-        this.#needsLogin = true;
-        if (
-          error instanceof AuthError &&
-          ['refresh_unresolved', 'refresh_incomplete', 'refresh_rejected'].includes(error.code)
-        ) {
-          this.#quarantine(current, error.code);
+      for (;;) {
+        let marked = false;
+        try {
+          next = await refreshCredential(current, {
+            fetchImpl: this.#fetch,
+            now: this.#now,
+            beforePost: () => {
+              this.#markRefreshPending(current, attempts + 1);
+              marked = true;
+            },
+          });
+          break;
+        } catch (error) {
+          if (!(error instanceof AuthError)) throw error;
+          if (error.code === 'refresh_rejected' || error.code === 'credential_unbound') {
+            this.#needsLogin = true;
+            removeFile(this.paths.credentials);
+            removeFile(this.paths.tenant);
+          } else if (marked) {
+            if (error.code === 'refresh_unavailable' || (!attempts && error.code === 'refresh_refused')) {
+              this.#markRefreshPending(current, attempts);
+            } else if (attempts) {
+              // A refused retry cannot tell us whether the first request spent the grant.
+              throw this.#unresolvedRefresh();
+            } else {
+              attempts += 1;
+              continue;
+            }
+          }
+          throw error;
         }
-        if (
-          error instanceof AuthError &&
-          ['refresh_unresolved', 'refresh_incomplete', 'refresh_rejected', 'credential_unbound', 'refresh_cancelled', 'credential_expired'].includes(error.code)
-        ) throw error;
-        throw new AuthError('credential_expired', 'The credential could not be refreshed. Run `mistral-vibe-proxy login` again.', { status: 401 });
       }
 
       const tenant = next.tenant ?? current.tenant;
@@ -881,11 +790,9 @@ export class CredentialManager {
       // The refresh token is single-use: persist the rotation before any
       // tenant lookup that could fail.
       try {
-        this.#write(stored);
+        writeJsonAtomic(this.paths.credentials, stored);
       } catch {
-        this.#needsLogin = true;
-        this.#quarantine(current, 'refresh_unresolved');
-        throw new AuthError('credential_expired', 'The rotated credential could not be stored safely and was not retried. Run `mistral-vibe-proxy login` again.', { status: 401 });
+        throw this.#unresolvedRefresh();
       }
       const resolved = tenant ?? (await discoverTenant(next.idToken, {
         fetchImpl: this.#fetch,
@@ -894,6 +801,7 @@ export class CredentialManager {
         organizationId: this.#config.organizationId,
       }));
       if (resolved !== tenant) this.#write({ ...stored, tenant: resolved });
+      else this.#writeTenant(resolved);
 
       this.#needsLogin = false;
       this.#logger?.info?.('credential.refreshed', { generation: stored.refreshGeneration });
@@ -984,10 +892,9 @@ export class CredentialManager {
     }
     if (!record) return { kind: 'none', needsLogin: true };
     if (record.kind === 'api_key') return { kind: 'key', needsLogin: this.#needsLogin };
-    const quarantined = this.#isQuarantined(record);
     return {
       kind: 'oidc',
-      needsLogin: this.#needsLogin || quarantined,
+      needsLogin: this.#needsLogin || this.#pendingAttempts(record) >= 2,
       subject: typeof record.subject === 'string' ? record.subject.slice(0, 8) : undefined,
       expiresInSeconds: Math.max(0, Math.round((record.expiresAt - this.#now()) / 1000)),
       tenantPrefix: tenantPrefix(record.tenant),

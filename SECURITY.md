@@ -89,8 +89,8 @@ with compare-and-set, hands the lease back when another refresher's lease lapsed
 and blocks the row for five minutes after any failure it cannot read as
 definitive. Its built-in providers keep no local "maybe spent" state, and neither
 does this plugin: nothing about a refresh attempt is written beside the
-credential. The proxy still marks its existing credential pending under its own
-lock and clears that flag only when it saves the new pair.
+credential. The standalone proxy records how many ambiguous attempts can have
+reached the issuer under its own lock, so a process restart does not add retries.
 
 What the plugin decides is the verdict OMP acts on. Only a failure that cannot
 change disables the row: the token endpoint refused the grant (`invalid_grant`),
@@ -101,14 +101,13 @@ unreadable answer, a rotated token that failed validation — keeps the grant, a
 OMP retries the row after its block. A spent grant then answers `invalid_grant`,
 which is the only way the plugin learns the grant is dead.
 
-Two in-process guards keep that retry honest rather than eager: a second request
-for a grant whose exchange is still running joins that exchange, and an exchange
-the endpoint saw is not repeated for one minute. Both are per process and touch
-no file, so another process makes its own attempt, which is what its own block
-allows.
+OMP joins concurrent row refreshes. One serial caller can inherit a failed
+exchange's verdict within five seconds, so usage and request auth do not both
+send the same grant. The handoff is per process, bounded, and never written to disk.
 
-A lost rotation response therefore needs one retry rather than a fresh sign-in;
-only a genuinely dead grant asks for `/login`. An old grant whose
+A lost rotation response therefore gets a retry before the plugin asks for
+`/login`. If the issuer spent the token and the replacement was lost, the retry
+confirms the grant is dead. An old grant whose
 issuer/client binding cannot be established safely needs a fresh sign-in: the
 plugin does not send it to a guessed issuer.
 
@@ -254,10 +253,11 @@ OMP profile rather than relying on strict mode.
   PKCE approval and phish the account holder. Leave them unset, or point them only
   at a console you trust.
 - **API base.** `MISTRAL_VIBE_BASE` replaces the default API base for the
-  extension. Every credential-bearing request follows it: turns, the budget read,
-  model discovery, and workspace discovery. A host that receives it receives the
-  bearer, the tenant headers, and the prompt. Use it only for a local capture proxy
-  or a host you control.
+  extension. OIDC requests require the bound HTTPS origin or an explicit loopback
+  capture override. Usage refuses to send a bearer whose audience cannot be
+  established; an issuer's discovery document does not prove the bearer belongs
+  to a particular API resource. API keys follow the configured base. Use a
+  loopback capture proxy only if you trust it with the bearer and prompts.
 - **OIDC issuer.** `VIBE_CLI_OIDC_ISSUER` and its siblings choose the issuer for
   a new browser/device sign-in. Stored grants retain their binding, so an
   environment change cannot redirect their refresh traffic. Leave overrides unset

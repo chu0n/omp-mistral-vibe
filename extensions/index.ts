@@ -17,11 +17,12 @@ import {
 } from "./lib/provider.js";
 import { catalogueStatus, type CatalogueStatus } from "./lib/catalog.js";
 import {
+  cachedTenantForAccess,
   planBaseUrl,
   planHeaders,
-  readQuota,
-  cachedTenantForAccess,
   profileDir,
+  readQuota,
+  rememberPlanCredential,
   replaceCacheFile,
   type PlanCredentials,
   type PlanQuota,
@@ -53,16 +54,14 @@ interface CommandContext {
     authStorage?: {
       usage: { reports: (options: { provider: string }) => Promise<UsageReport[] | null> };
       credentials?: {
-        getOAuth?: (provider: string) => unknown;
-        list?: (provider: string) => Array<{ id?: number; credential?: { type?: string } }>;
+        list?: (provider: string) => Array<{ id?: number; credential?: Record<string, unknown> & { type?: string } }>;
         upsert?: (provider: string, credential: unknown) => Promise<unknown>;
         removeById?: (provider: string, credentialId: number) => Promise<boolean>;
       };
     };
     getApiKeyForProvider?: (provider: string, sessionId?: string, options?: { modelId?: string }) => Promise<string | undefined>;
     getApiKeyWithCredentialForProvider?: (provider: string, sessionId?: string, options?: { modelId?: string }) => Promise<ResolvedApiKey | undefined>;
-    refreshRuntimeProviders?: (strategy: "online" | "offline" | "online-if-uncached") => Promise<void>;
-    getProviderDiscoveryState?: (provider: string) => { status?: string; stale?: boolean } | undefined;
+    refreshDiscoverableProviders?: (providers: string[], strategy: "online" | "offline" | "online-if-uncached") => Promise<void>;
   };
   models?: { list?: () => Array<{ provider?: string; id?: string }> };
   sessionManager?: { getSessionId?: () => string };
@@ -77,70 +76,32 @@ interface StatusContext {
   model?: { contextWindow?: number };
 }
 
-/**
- * One-time, supported-API migration for rows earlier builds wrote. OMP runs
- * `oauth.modifyModels` only for OAuth-shaped rows, and it keys a row by its
- * account id, so an old row either misses the pricing projection or counts as a
- * different account from the same sign-in made now. Each case is rewritten with
- * the store's upsert and then removed by id, because a new identity is a new
- * row. A row that already matches is left alone, so this is a no-op after the
- * first session.
- */
 export async function migrateLegacyKey(ctx: CommandContext): Promise<void> {
   try {
     const storage = ctx.modelRegistry?.authStorage?.credentials;
     if (!storage?.list || !storage.upsert || !storage.removeById) return;
-    for (const row of storage.list(PLAN_PROVIDER_ID)) {
-      const stored = row.credential as Record<string, unknown> | undefined;
-      if (!stored || typeof row.id !== "number") continue;
-      const migrated = stored.type === "api_key"
-        ? await oauthShapedKeyRow(ctx, stored)
-        : rekeyedRow(stored);
-      if (!migrated) continue;
-      // A login or another process may have rewritten this row meanwhile; only
-      // the exact row this migration read may be replaced.
-      const current = storage.list(PLAN_PROVIDER_ID).find((entry) => entry.id === row.id);
-      if (!current || current.credential?.type !== stored.type) continue;
-      await storage.upsert(PLAN_PROVIDER_ID, migrated);
-      await storage.removeById(PLAN_PROVIDER_ID, row.id);
-    }
+    const rows = storage.list(PLAN_PROVIDER_ID);
+    if (rows.length !== 1) return;
+    const [{ id, credential }] = rows;
+    if (typeof id !== "number" || credential?.type !== "api_key") return;
+    // Resolved keys may come from overrides or other rows, not the stored slot.
+    const selected = await resolveSelectedKey(ctx);
+    if (!selected?.apiKey || selected.credentialId !== id) return;
+    const [current] = storage.list(PLAN_PROVIDER_ID);
+    if (current?.id !== id || current.credential?.type !== "api_key" || current.credential.key !== credential.key) return;
+    const { key: _key, ...identity } = current.credential;
+    await storage.upsert(PLAN_PROVIDER_ID, identifyCredential({
+      ...identity,
+      type: "oauth",
+      access: selected.apiKey,
+      refresh: "",
+      expires: Number.MAX_SAFE_INTEGER,
+      mode: "api_key",
+    } as PlanCredentials));
+    await storage.removeById(PLAN_PROVIDER_ID, id);
   } catch {
-    // A host without this API keeps the row; login and refresh still work.
+    // An unsuccessful migration must not prevent the legacy credential serving.
   }
-}
-
-/** A pre-OAuth key row becomes the OAuth-shaped row the model projection reads. */
-async function oauthShapedKeyRow(
-  ctx: CommandContext,
-  stored: Record<string, unknown>,
-): Promise<PlanCredentials | undefined> {
-  // An api_key row's `key` may be a reference ("env:VAR", "!command"); the
-  // host's own read resolves it, and it is the only reader that should.
-  const access = await ctx.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID, sessionOf(ctx));
-  if (typeof access !== "string" || access === "") return undefined;
-  // Keep source/email and everything else; the old key field must not survive
-  // as a second copy of the secret.
-  const { key: _key, type: _type, ...identity } = stored;
-  return identifyCredential({
-    ...identity,
-    type: "oauth",
-    access,
-    refresh: "",
-    expires: Number.MAX_SAFE_INTEGER,
-    mode: "api_key",
-  } as PlanCredentials);
-}
-
-/** A stored row whose account id predates the workspace-bearing id. */
-function rekeyedRow(stored: Record<string, unknown>): PlanCredentials | undefined {
-  const tenant = stored.tenant && typeof stored.tenant === "object"
-    ? stored.tenant as PlanTenant
-    : typeof stored.orgId === "string" && typeof stored.projectId === "string"
-      ? { organizationId: stored.orgId, workspaceId: stored.projectId }
-      : undefined;
-  const current = { ...stored, ...(tenant ? { tenant } : {}) } as PlanCredentials;
-  const next = identifyCredential(current);
-  return next.accountId !== undefined && next.accountId !== stored.accountId ? next : undefined;
 }
 
 /** One model provider and one login entry, no child process. */
@@ -165,11 +126,13 @@ export default function(pi: ExtensionAPI): void {
   let sessionRevision = 0;
   let discoveryRefresh: Promise<void> | undefined;
   let displayContext: StatusContext | undefined;
-  const liveQuota = async (ctx: CommandContext) => {
+  const liveQuota = async (ctx: CommandContext, selected?: (credential: ResolvedApiKey | undefined) => void) => {
     const revision = ++displayRevision;
     displayContext = ctx;
-    const quota = await nativeQuota(ctx, (id) => {
-      if (revision === displayRevision) displayCredentialId = id;
+    const quota = await nativeQuota(ctx, (credential) => {
+      if (revision !== displayRevision) return;
+      displayCredentialId = credential?.credentialId;
+      selected?.(credential);
     });
     if (revision !== displayRevision) return undefined;
     if (!quota) clearStatus(ctx);
@@ -189,15 +152,21 @@ export default function(pi: ExtensionAPI): void {
     const revision = ++sessionRevision;
     await migrateLegacyKey(host);
     if (revision !== sessionRevision) return;
-    // The host's discovery cache is keyed by provider only. Fetch online once
-    // per session so a different account never inherits the previous roster.
-    discoveryRefresh = Promise.resolve()
-      .then(() => resolveSelectedKey(host))
-      .then((resolved) => {
-        if (revision !== sessionRevision) return undefined;
-        return resolved?.apiKey ? host.modelRegistry?.refreshRuntimeProviders?.("online") : undefined;
-      })
-      .catch(() => { });
+    for (const row of host.modelRegistry?.authStorage?.credentials?.list?.(PLAN_PROVIDER_ID) ?? []) {
+      const credential = row.credential as PlanCredentials | undefined;
+      if (credential?.type === "oauth" && typeof credential.access === "string") {
+        rememberPlanCredential(credential);
+      }
+    }
+    discoveryRefresh = liveModelsEnabled()
+      ? Promise.resolve()
+          .then(() => resolveSelectedKey(host))
+          .then((resolved) => {
+            if (revision !== sessionRevision || !resolved?.apiKey) return;
+            return host.modelRegistry?.refreshDiscoverableProviders?.([PLAN_PROVIDER_ID], "online");
+          })
+          .catch(() => { })
+      : undefined;
     if (ctx.hasUI) await paint(host);
   };
   pi.on("session_start", async (_event, ctx) => {
@@ -266,8 +235,9 @@ export default function(pi: ExtensionAPI): void {
       const reply = (text: string) => withLogo(text);
       if (verb === "" || verb === "status") {
         await withDeadline(Promise.resolve(discoveryRefresh), 2_000, undefined);
-        const quota = await liveQuota(ctx);
-        const text = reply(statusText(quota, sessionOf(ctx), ctx));
+        let credential: ResolvedApiKey | undefined;
+        const quota = await liveQuota(ctx, (selected) => { credential = selected; });
+        const text = reply(statusText(quota, sessionOf(ctx), ctx, credential));
         if (ctx.hasUI) {
           ctx.ui.notify?.(text);
           if (quota) paintStatus(ctx, quota);
@@ -321,7 +291,7 @@ export default function(pi: ExtensionAPI): void {
             if (ctx.hasUI) ctx.ui.notify?.(text);
             return text;
           }
-          saveDisplayPrefs({ context: enabled });
+          await saveDisplayPrefs({ context: enabled });
           const cached = await liveQuota(ctx);
           if (cached) paintStatus(ctx, cached);
           const notes = [
@@ -335,7 +305,7 @@ export default function(pi: ExtensionAPI): void {
           return text;
         }
         if (action === "text" || action === "bar" || action === "off") {
-          saveDisplayPrefs({ mode: action });
+          await saveDisplayPrefs({ mode: action });
           if (action === "off" && !process.env[DISPLAY_ENV]) {
             clearStatus(ctx);
           } else {
@@ -412,7 +382,7 @@ function reportMatches(
 /** Read the host's credential-scoped usage cache; never start a second meter poller. */
 async function nativeQuota(
   ctx: CommandContext,
-  selected: (id: number | undefined) => void,
+  selected: (credential: ResolvedApiKey | undefined) => void,
 ): Promise<PlanQuota | undefined> {
   try {
     // One display budget for the whole read: a fresh 2s per step could keep
@@ -421,10 +391,10 @@ async function nativeQuota(
     const resolved = await withDeadline(resolveSelectedKey(ctx), Math.max(0, deadline - Date.now()), undefined);
     if (!resolved?.apiKey) { selected(undefined); return undefined; }
     const key = resolved.apiKey;
-    const tenant = cachedTenantForAccess(key);
+    const tenant = cachedTenantForAccess(key, resolved.oauthIdentity);
     const usage = ctx.modelRegistry?.authStorage?.usage;
     if (!usage) {
-      selected(resolved.credentialId);
+      selected(resolved);
       return readQuota(key, tenant);
     }
     const credentialKey = usageCredentialKey(key, tenant);
@@ -434,19 +404,23 @@ async function nativeQuota(
       Math.max(0, deadline - Date.now()),
       undefined,
     );
-    const report = reports?.find((entry) =>
-      reportMatches(entry.metadata, resolved, credentialKey, credentialScope)
-    );
-    if (!report) { selected(undefined); return undefined; }
-    // A credential row can keep its id while moving to another workspace.
+    if (!reports) {
+      selected(resolved);
+      return undefined;
+    }
     const current = await withDeadline(resolveSelectedKey(ctx), Math.max(0, deadline - Date.now()), undefined);
-    if (!current?.apiKey || !sameSelection(resolved, current) ||
-      usageCredentialKey("", cachedTenantForAccess(current.apiKey)) !== credentialScope) {
-      selected(undefined);
+    const report = current?.apiKey && sameSelection(resolved, current) &&
+      usageCredentialKey("", cachedTenantForAccess(current.apiKey, current.oauthIdentity)) === credentialScope
+      ? reports?.find((entry) => reportMatches(entry.metadata, resolved, credentialKey, credentialScope))
+      : undefined;
+    if (!report || !current) {
+      selected(current);
       return undefined;
     }
     const reportId = typeof report.metadata?.credentialId === "number" ? report.metadata.credentialId : undefined;
-    selected(resolved.credentialId ?? reportId);
+    selected(current.credentialId === undefined && reportId !== undefined
+      ? { ...current, credentialId: reportId }
+      : current);
     return report.metadata?.vibeQuota as PlanQuota | undefined;
   } catch {
     selected(undefined);
@@ -562,8 +536,8 @@ function displayPrefs(): DisplayPrefs {
   return { mode, context };
 }
 
-function saveDisplayPrefs(patch: Partial<DisplayPrefs>): void {
-  replaceCacheFile(displayFile(), `${JSON.stringify({ ...savedDisplay(), ...patch })}\n`);
+function saveDisplayPrefs(patch: Partial<DisplayPrefs>): Promise<void> {
+  return replaceCacheFile(displayFile(), `${JSON.stringify({ ...savedDisplay(), ...patch })}\n`);
 }
 
 /** Full bar below this width; Vibe collapses to one battery cell on narrow terminals. */
@@ -716,12 +690,11 @@ function sessionOf(ctx: CommandContext): string {
   }
 }
 
-/** Actual active membership and its source; never the enrichment length alone. */
-function membershipText(ctx: CommandContext): string {
-  const catalogue: CatalogueStatus = catalogueStatus();
-  const active = ctx.models?.list?.().filter((model) => model.provider === PLAN_PROVIDER_ID);
-  const count = active ? active.length : catalogue.ids.length;
-  const hostStatus = ctx.modelRegistry?.getProviderDiscoveryState?.(PLAN_PROVIDER_ID)?.status;
+function membershipText(credential: ResolvedApiKey | undefined): string {
+  if (!liveModelsEnabled()) return "reviewed default";
+  const access = credential?.apiKey;
+  const tenant = access ? cachedTenantForAccess(access, credential?.oauthIdentity) : undefined;
+  const catalogue = catalogueStatus(access, tenant);
   const source: Record<CatalogueStatus["outcome"], string> = {
     live: "live",
     empty: "live, empty",
@@ -731,17 +704,14 @@ function membershipText(ctx: CommandContext): string {
     "missing-credential": "no credential",
     unavailable: "discovery not run",
   };
-  let label = source[catalogue.outcome];
-  if (catalogue.outcome === "unavailable" && hostStatus === "cached") label = "cached live roster";
-  if (catalogue.outcome === "unavailable" && hostStatus === "unavailable") label = "unavailable";
-  if (catalogue.outcome === "unavailable" && !liveModelsEnabled()) label = "reviewed default";
-  if (catalogue.outcome === "live" && hostStatus === "cached") label = "live, cached";
-  const notes = [catalogue.detail ? catalogue.detail : ""].filter(Boolean);
-  const suffix = notes.length > 0 ? ` · ${notes.join(" · ")}` : "";
-  return `${count} models · ${label}${suffix}`;
+  const label = source[catalogue.outcome];
+  const detail = catalogue.detail ? ` · ${catalogue.detail}` : "";
+  return catalogue.outcome === "unavailable" || catalogue.outcome === "missing-credential"
+    ? label
+    : `${catalogue.ids.length} models · ${label}${detail}`;
 }
 
-function statusText(quota: PlanQuota | undefined, session: string, ctx: CommandContext): string {
+function statusText(quota: PlanQuota | undefined, session: string, ctx: CommandContext, credential: ResolvedApiKey | undefined): string {
   const privacy =
     privacyMode() === "strict" ? "strict (no machine fields)" : "CLI parity (os, arch, terminal)";
   const format = quota ? quotaFormatter(quota) : undefined;
@@ -754,8 +724,11 @@ function statusText(quota: PlanQuota | undefined, session: string, ctx: CommandC
       ? "unknown"
       : `${quota.apiUsedPercent.toFixed(2)}% used${quota.apiBudget ? ` · ${format!.format(quota.apiBudget)} cap` : ""}`;
   const reset = quota?.resetAt ? quota.resetAt.slice(0, 10).replaceAll("-", "/") : "unknown";
+  const picker = ctx.models?.list?.().filter((model) => model.provider === PLAN_PROVIDER_ID).length;
   return table([
-    ["Provider", `${PLAN_PROVIDER_ID} · ${membershipText(ctx)}`],
+    ["Provider", PLAN_PROVIDER_ID],
+    ["Selected catalogue", membershipText(credential)],
+    ...(picker === undefined ? [] : [["Global picker", `${picker} models`] as [string, string]]),
     ["Endpoint", planBaseUrl()],
     ["Subscription", planTag(quota) || "unknown"],
     ["Billing", billing],
@@ -796,16 +769,12 @@ function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<
 /** A one-shot connectivity check that never prints the credential itself. */
 async function doctorText(ctx: CommandContext): Promise<string> {
   try {
-    let key: string | undefined;
-    try {
-      // Probe as the session's selected account, not the provider default.
-      key = (await withDeadline(resolveSelectedKey(ctx), 2_000, undefined))?.apiKey;
-    } catch {
-      key = undefined;
-    }
+    const credential = await withDeadline(resolveSelectedKey(ctx).catch(() => undefined), 2_000, undefined);
+    const key = credential?.apiKey;
+    const tenant = key ? cachedTenantForAccess(key, credential?.oauthIdentity) : undefined;
     const [billing, models] = await Promise.all([
-      withDeadline(probe(`${planBaseUrl()}/billing/budget`, key), httpTimeoutMs() + 1_000, "timeout"),
-      withDeadline(probe(`${planBaseUrl()}/models`, key), httpTimeoutMs() + 1_000, "timeout"),
+      withDeadline(probe(`${planBaseUrl()}/billing/budget`, key, tenant), httpTimeoutMs() + 1_000, "timeout"),
+      withDeadline(probe(`${planBaseUrl()}/models`, key, tenant), httpTimeoutMs() + 1_000, "timeout"),
     ]);
     return [
       `Endpoint ${planBaseUrl()}`,
@@ -818,14 +787,15 @@ async function doctorText(ctx: CommandContext): Promise<string> {
   }
 }
 
-async function probe(url: string, key: string | undefined): Promise<string> {
+async function probe(url: string, key: string | undefined, tenant: PlanTenant | undefined): Promise<string> {
   try {
     const response = await fetch(url, {
       headers: {
         accept: "application/json",
         ...(key ? { authorization: `Bearer ${key}` } : {}),
-        ...planHeaders(key ? cachedTenantForAccess(key) : undefined),
+        ...planHeaders(tenant),
       },
+      redirect: "error",
       signal: boundedSignal(),
     });
     await response.body?.cancel().catch(() => { });

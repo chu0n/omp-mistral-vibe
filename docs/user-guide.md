@@ -93,7 +93,9 @@ Control verbs stay plain so the art does not interfere.
 
 | Field | Meaning |
 |---|---|
-| `Provider` | `mistral-vibe`, the active roster count, the roster source (`live`, `live, cached`, `live, empty`, `cached live roster`, `reviewed fallback`, `reviewed default`, `catalogue auth rejected`, `no credential`, `discovery not run`), and the discovery detail |
+| `Provider` | `mistral-vibe` |
+| `Selected catalogue` | Discovery outcome, count when known, and any error detail for the session's selected credential |
+| `Global picker` | Number of rows OMP offers for this provider. OMP shares the picker across the pool, so it can differ from the selected catalogue |
 | `Endpoint` | The active API base |
 | `Billing` | The Vibe seat: percentage used, amount used, and budget |
 | `API budget` | The API allowance and its cap. A guard, not a target |
@@ -234,14 +236,14 @@ omp models mistral-vibe
 | `mistral-vibe/zai-glm-5-3-flash-vibe-free` | low, high, max | No field |
 | `mistral-vibe/deepseek-v4-1-flash-1017` | low, high, xhigh, max | `none` |
 
-Membership is live by default. An id the seat returns outside the reviewed table
-is listed with the vendor context and ladder, zero rates, null planning caps when
-the vendor supplies none, and no wire cap. The projection replaces provider-keyed
-cached rows with the current credential's scoped roster and labels the reviewed
-free row `free`; a legacy API-key credential needs one re-login first. A `401` or
-a successful empty live roster leaves no models; a network or parse failure falls
-back to the last roster for the same identity, or to the reviewed rows labelled as
-fallback. `MISTRAL_VIBE_LIVE_MODELS=0` uses the reviewed table instead.
+Membership is live by default. An id outside the reviewed table is listed with
+the vendor context and ladder, unknown prices, and no wire cap. OMP gives this
+provider one picker. It projects the first stored OAuth row's roster, never a
+sibling's, even if the session uses a sibling. Use a separate OMP profile for an
+independent picker. A successful empty roster stays empty during an outage.
+Authentication rejection retires the cached roster. If the projected row has no
+usable roster, the picker uses the reviewed table.
+`MISTRAL_VIBE_LIVE_MODELS=0` uses that table without discovery.
 [models.md](models.md) owns the rules, and
 [docs/omp.md](omp.md#catalogue-limits-on-stock-omp) owns the display limits.
 

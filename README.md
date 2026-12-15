@@ -108,8 +108,8 @@ OMP hiding an unauthenticated OAuth provider, not an install failure.
   behind a typed risk gate.
 - Uses the seat's live `/model-catalog` membership by default, enriched with
   exact reviewed prices, context, and reasoning policy. The supported
-  `oauth.modifyModels` projection replaces the host's provider-keyed cached rows
-  with the current credential's scoped roster and restores per-row price state.
+  `oauth.modifyModels` projects the first stored OAuth row's roster into OMP's
+  shared picker. It never uses another account's roster as a fallback.
   Set `MISTRAL_VIBE_LIVE_MODELS=0` for the deterministic reviewed table when you
   do not want discovery.
 - Paints the seat meter from OMP's native usage cache and shapes every request to

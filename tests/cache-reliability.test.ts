@@ -14,6 +14,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -142,7 +143,7 @@ test("a rejection after eviction still tombstones an older stored roster", async
 
   const fallback = await fetchLiveCatalogue(key, {}, down);
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+  expect(catalogueStatus(key).outcome).toBe("fallback-reviewed");
 }, ROTATION_TEST_TIMEOUT_MS);
 
 test("an older reply never replaces the newer roster for one scope", async () => {
@@ -894,7 +895,7 @@ test("cache replacement never exposes a partial file to a concurrent reader", as
       "const [target] = process.argv.slice(2);",
       `const big = "x".repeat(${big.length});`,
       "for (let marker = 0; marker < 60; marker += 1) {",
-      "  replaceCacheFile(target, JSON.stringify({ marker, big }));",
+      "  await replaceCacheFile(target, JSON.stringify({ marker, big }));",
       "}",
     ].join("\n"),
   );
@@ -921,6 +922,20 @@ test("cache replacement never exposes a partial file to a concurrent reader", as
   }
   expect(await exited, stderr).toBe(0);
   expect(reads).toBeGreaterThan(0);
+});
+
+test("cache publication reaps only old temporary files in its cache family", async () => {
+  const target = join(cacheDir, "quota.json");
+  const orphan = `${target}.3141.1.tmp`;
+  const active = `${target}.3141.2.tmp`;
+  const unrelated = join(cacheDir, "unrelated.json.3141.1.tmp");
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  for (const path of [orphan, active, unrelated]) writeFileSync(path, "unfinished");
+  for (const path of [orphan, unrelated]) utimesSync(path, old, old);
+  await replaceCacheFile(target, "{}");
+  expect(existsSync(orphan)).toBe(false);
+  expect(existsSync(active)).toBe(true);
+  expect(existsSync(unrelated)).toBe(true);
 });
 
 test("an unwritable quota cache still returns the live meters", async () => {
@@ -951,6 +966,6 @@ test("quota and tenant caches stay scoped to their credential", async () => {
   await refreshQuota("scope-key-a", undefined, send);
   expect(readQuota("scope-key-a")?.usedPercent).toBe(3);
   expect(readQuota("scope-key-b")).toBeUndefined();
-  replaceCacheFile(join(cacheDir, "unrelated.json"), "{}");
+  await replaceCacheFile(join(cacheDir, "unrelated.json"), "{}");
   expect(readQuota("scope-key-a")?.usedPercent).toBe(3);
 });

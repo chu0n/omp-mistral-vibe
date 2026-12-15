@@ -6,7 +6,8 @@ import type {
   RawSseEvent,
 } from "@oh-my-pi/pi-ai";
 import type { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/register-builtins";
-import { planHeaders, tenantForAccess } from "./plan.js";
+import { cachedAudienceForAccess, planHeaders, tenantForAccess } from "./plan.js";
+import { assertOidcDestination } from "./oidc.mjs";
 import { planSessionId } from "./provider.js";
 import { billingMetadataOf, shapeRequestBody, userTurnId } from "./request.js";
 
@@ -145,7 +146,9 @@ export function createPlanStream(
   readFlag: () => boolean | string | undefined = () => undefined,
 ): NonNullable<ProviderHooks["stream"]> {
   return (model, context, options) => {
-    const tenant = options.apiKey ? tenantForAccess(options.apiKey) : undefined;
+    const tenant = options.apiKey ? tenantForAccess(options.apiKey, options.oauthIdentity) : undefined;
+    const audience = options.apiKey ? cachedAudienceForAccess(options.apiKey, options.oauthIdentity) : undefined;
+    if (audience) assertOidcDestination(model.baseUrl, audience);
     // The row's own ladder: discovery for another credential must not change
     // an in-flight request's effort clamp.
     const compat = model.compatConfig;
@@ -171,8 +174,15 @@ export function createPlanStream(
     // Once per request: a transport retry replays this body and keeps the id.
     const messageId = userTurnId(context.messages, requestSessionId);
     const headers: Record<string, string> = { ...model.headers, ...options.headers };
-    for (const name of Object.keys(headers)) {
-      if (["x-external-organization-id", "x-external-workspace-id"].includes(name.toLowerCase())) delete headers[name];
+    for (const name in headers) {
+      switch (name.toLowerCase()) {
+        case "authorization":
+        case "x-external-organization-id":
+        case "x-external-workspace-id":
+        case "x-affinity":
+          delete headers[name];
+          break;
+      }
     }
     if (tenant) Object.assign(headers, planHeaders(tenant));
     // Vibe's affinity is the session id, so a resumed session keeps its cache

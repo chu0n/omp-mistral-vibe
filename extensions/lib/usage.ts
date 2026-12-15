@@ -9,23 +9,19 @@ import {
   planBaseUrl,
   profileDir,
   refreshQuota,
-  tenantForAccess,
   type PlanTenant,
 } from "./plan.js";
 
 /** Match a native cached report to the selected bearer without exposing the bearer. */
-export function usageCredentialKey(access: string, tenant: PlanTenant | undefined = tenantForAccess(access)): string {
+export function usageCredentialKey(access: string, tenant?: PlanTenant): string {
   return createHash("sha256").update(JSON.stringify([
     profileDir(), planBaseUrl(), access, tenant?.organizationId, tenant?.workspaceId,
   ])).digest("hex");
 }
 
 /** A bound bearer may only be spent where its recorded audience allows. */
-function audienceAllows(access: string): boolean {
-  const audience = cachedAudienceForAccess(access);
-  // A row signed in before the audience was recorded keeps its old latitude;
-  // the turn path still refuses a moved origin for the same credential.
-  if (audience === undefined) return true;
+function audienceAllows(access: string, identity: { accountId?: string; orgId?: string }): boolean {
+  const audience = cachedAudienceForAccess(access, identity);
   try {
     assertOidcDestination(planBaseUrl(), audience);
     return true;
@@ -42,7 +38,7 @@ function audienceAllows(access: string): boolean {
 export const planUsageProvider: UsageProvider = {
   id: PLAN_PROVIDER_ID,
   // The report shape gained the workspace-bearing account id.
-  cacheVersion: 3,
+  cacheVersion: 4,
   retainLastGoodOnFailure: true,
   supports: ({ provider, credential }) => provider === PLAN_PROVIDER_ID && Boolean(credential.type === "oauth" ? credential.accessToken : credential.apiKey),
   async fetchUsage({ provider, credential, baseUrl, signal }, ctx) {
@@ -59,12 +55,12 @@ export const planUsageProvider: UsageProvider = {
       ? undefined
       : credential.orgId && credential.projectId
         ? { organizationId: credential.orgId, workspaceId: credential.projectId }
-        : cachedTenantForAccess(access);
+        : cachedTenantForAccess(access, credential);
     // An OIDC bearer needs its selected workspace, and may only be spent where
     // its audience allows: the turn path refuses a moved API origin, and this
     // probe must not be the one place that still sends it there.
     if (!longLived && !tenant) return null;
-    if (!longLived && !audienceAllows(access)) return null;
+    if (!longLived && !audienceAllows(access, credential)) return null;
     const quota = await refreshQuota(access, tenant, ctx.fetch as typeof fetch, signal);
     if (!quota) return null;
     // The plan name is a secondary read; keep the one this credential already had.

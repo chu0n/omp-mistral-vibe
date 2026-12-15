@@ -117,16 +117,12 @@ Mistral does not document the device grant for third-party clients. The bearer i
 the OIDC id token, accepted only when the request also names the organization and
 workspace. The proxy discovers them at login, caches the choice, and lets
 `--workspace` or `--organization` pin it. The id token lives about fifteen minutes.
-Refresh tokens are single-use and rotate on every successful refresh. Under its
-lock, the proxy records a pending attempt before the POST and clears that flag
-only when the replacement pair is saved. An interrupted process therefore leaves
-the old grant blocked on restart. The data directory must be writable; clearing
-pending state to retry the old grant is not recovery. Sign in afresh instead.
-The replacement is stored before its bearer is used. The rotating refresh POST is single-attempt: a `5xx`, `429`, or
-dropped socket reports `refresh_unresolved` because the grant may already have been
-consumed, and the client is asked to log in again. A rejected grant answers `401`
-with the same remedy. The device poll, sign-in exchange, and OIDC discovery keep
-their separate bounded retries.
+Refresh tokens are single-use. Under its lock, the proxy records an attempt
+before sending it and saves the replacement before using its bearer. A 4xx
+refusal without `invalid_grant` keeps the grant. `invalid_grant` removes it.
+A dropped socket, 5xx, or unusable success gets one deciding retry, including
+after restart. Two ambiguous attempts stop automatic retries and require a new
+login. Do not edit the pending state to force more attempts.
 
 ### Static Vibe key
 
@@ -573,11 +569,11 @@ consumed the old token.
 
 `/v1/messages` rewrites the same status and message into
 `{type:"error", error:{type, message}}`. A model route that reached the upstream
-carries `x-mistral-vibe-proxy-upstream-status`. A failed refresh is not retried:
-`refresh_unresolved` (a `5xx`, `429`, or dropped socket) and `refresh_rejected`
-(bad grant) both surface as an authentication error that asks for a new login,
-because the grant may already have been consumed. The credential is not blocked;
-the next request tries again with whatever is stored.
+carries `x-mistral-vibe-proxy-upstream-status`. An unspent refusal or connection
+failure returns `503` with `Retry-After` and retains the credential.
+`refresh_rejected` (`invalid_grant`) removes the stored grant and returns `401`.
+`refresh_unresolved` returns `401` after an ambiguous exchange and one
+inconclusive retry; it does not claim the grant was spent.
 
 Streaming writes `200` with `text/event-stream`, `cache-control: no-cache,
 no-transform`, and `x-accel-buffering: no`, flushes headers, disables Nagle, and

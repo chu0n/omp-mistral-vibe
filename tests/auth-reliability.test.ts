@@ -152,9 +152,9 @@ test("device login aborts a pending wait promptly", async () => {
   }
 });
 
-test("a nonsensical device expiry keeps the local fallback window instead of ending at once", async () => {
+test("an unreadable device expiry keeps the local fallback window", async () => {
   const transport = deviceTransport({
-    device: { expires_in: 0, interval: 0 },
+    device: { expires_in: "unknown", interval: 0 },
     onToken: () => json({ id_token: token("rfc"), refresh_token: "synthetic-refresh" }),
   });
   const prompts: Array<{ expiresInSeconds: number }> = [];
@@ -293,6 +293,29 @@ test("token polls keep the interval and back off after a connection timeout", as
   } finally {
     jest.useRealTimers();
   }
+});
+
+test("an unreadable successful device poll requires fresh approval without replay", async () => {
+  const transport = deviceTransport({
+    device: { expires_in: 60, interval: 1 },
+    onToken: () => new Response("truncated{", { status: 200 }),
+  });
+  expect(await startDeviceLogin({ fetch: transport.send })).toEqual({
+    status: "failed", detail: "device token response was unreadable; start a new sign-in",
+  });
+  expect(transport.counts().polls).toBe(1);
+});
+
+test("an expired device code is never shown or polled", async () => {
+  const transport = deviceTransport({
+    device: { expires_in: 0, interval: 1 },
+    onToken: () => json({}),
+  });
+  let shown = false;
+  const result = await startDeviceLogin({ fetch: transport.send, onDeviceCode: () => { shown = true; } });
+  expect(result.status).toBe("timeout");
+  expect(shown).toBe(false);
+  expect(transport.counts().polls).toBe(0);
 });
 
 test("a hanging poll is bounded by the request timeout, not the grant window", async () => {
@@ -538,12 +561,10 @@ test("an ambiguous refresh reply names the spent-token risk without replaying", 
   expect(error.message).toContain("may already have been spent");
   expect(error.message).not.toContain("invalid_grant");
   expect(tokenCalls).toBe(1);
-  expect(readdirSync(join(root, "profile")).filter((name) => name.startsWith("mistral-vibe-refresh-quarantine."))).toHaveLength(0);
+  expect(readdirSync(root)).toEqual([]);
 
-  // The same grant is not exchanged twice; OMP decides on its next attempt.
   const retried = await refreshPlan(before, undefined, send).catch((caught) => caught);
-  expect(retried).toBeInstanceOf(Error);
-  expect(retried.message).toContain("an exchange moments ago did not complete");
+  expect(retried).toBe(error);
   expect(tokenCalls).toBe(1);
 });
 

@@ -423,7 +423,7 @@ test("a reset mid-body falls back to the exact cached roster and keeps it", asyn
   expect(first.map((row) => row.id)).toEqual(["cached-a"]);
   const fallback = await fetchLiveCatalogue("catalog-reset-key");
   expect(fallback.map((row) => row.id)).toEqual(["cached-a"]);
-  expect(catalogueStatus()).toMatchObject({
+  expect(catalogueStatus("catalog-reset-key")).toMatchObject({
     outcome: "fallback-live",
     detail: "invalid body",
     ids: ["cached-a"],
@@ -454,8 +454,8 @@ test("an interleaved account switch returns each account's own rows", async () =
   ]);
   expect(slowRows.map((row) => row.id)).toEqual(["slow-model"]);
   expect(fastRows.map((row) => row.id)).toEqual(["fast-model"]);
-  // The newest attempt owns the status; the older reply must not paint over it.
-  expect(catalogueStatus()).toMatchObject({ outcome: "live", ids: ["fast-model"] });
+  expect(catalogueStatus("slow-key")).toMatchObject({ outcome: "live", ids: ["slow-model"] });
+  expect(catalogueStatus("fast-key")).toMatchObject({ outcome: "live", ids: ["fast-model"] });
   expect(ids("slow-key")).toEqual(["slow-model"]);
   expect(ids("fast-key")).toEqual(["fast-model"]);
   await expectSocketsReleased(loop);
@@ -518,6 +518,7 @@ test("rotating identities keep every cache family bounded and leave no temp file
     const rotated = await refreshPlan(credentials);
     expect(rotated.refresh).toBe("next-refresh");
     expect(rotated.access).toBe(issued[index]);
+    await requestQuota(rotated.access, tenant);
     await fetchLiveCatalogue(`catalog-${index}`);
   }
   const wallMs = Date.now() - started;
@@ -587,8 +588,7 @@ test("a reset on the rotating POST is attempted once and never replayed", async 
   expect(error.message).not.toContain("127.0.0.1");
   expect(tokenCalls).toBe(1);
   expect(loop.requests.filter((line) => line.endsWith("/token"))).toHaveLength(1);
-  // The pre-refresh meter read is real; no rotated identity was stored.
-  expect(readQuota("old-access", tenant)?.usedPercent).toBe(5);
+  expect(readQuota("old-access", tenant)).toBeUndefined();
   expect(readQuota("never-issued", tenant)).toBeUndefined();
   await expectSocketsReleased(loop);
 });

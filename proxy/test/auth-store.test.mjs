@@ -423,7 +423,7 @@ test('refresh never replays a rotating grant: 5xx is unresolved, 4xx is rejected
   };
   await assert.rejects(
     () => refreshCredential(credential, { fetchImpl: oidc(ambiguous), settings: SETTINGS, now: () => Date.now() }),
-    (error) => error instanceof AuthError && error.code === 'refresh_unresolved' && /login/.test(error.message),
+    (error) => error instanceof AuthError && error.code === 'refresh_unresolved' && error.status === 502,
   );
   assert.equal(ambiguousAttempts, 1);
 
@@ -442,7 +442,7 @@ test('refresh never replays a rotating grant: 5xx is unresolved, 4xx is rejected
   assert.equal(rejectedAttempts, 1);
 });
 
-test('a dropped refresh reply after the server consumed the grant is not replayed', async (t) => {
+test('a dropped refresh reply is retried once, then invalid_grant deletes the record', async (t) => {
   const dir = tempDir(t);
   writeJsonAtomic(credentialPath(dir), {
     kind: 'oidc',
@@ -472,29 +472,21 @@ test('a dropped refresh reply after the server consumed the grant is not replaye
   const manager = new CredentialManager({ config: managerConfig(dir), fetchImpl: oidc(fetchImpl), logger: nullLogger(), now: () => 1_100_000 });
   await assert.rejects(
     () => manager.ensure(),
-    (error) => error instanceof AuthError && error.code === 'refresh_unresolved' && error.status === 401,
+    (error) => error instanceof AuthError && error.code === 'refresh_rejected' && error.status === 401,
   );
-  assert.equal(posts, 1);
-  assert.equal(bodies.length, 1);
-  assert.equal(readJson(credentialPath(dir)).refreshToken, 'refresh-single-use');
-  assert.equal(readJson(credentialPath(dir)).refreshQuarantined, true);
+  assert.equal(posts, 2);
+  assert.equal(bodies[0], bodies[1]);
+  assert.equal(readJson(credentialPath(dir)), undefined);
   assert.equal((await manager.status()).needsLogin, true);
 
   await assert.rejects(
     () => manager.ensure(),
-    (error) => error instanceof AuthError && error.code === 'credential_expired' && /not retried/.test(error.message),
+    (error) => error instanceof AuthError && error.code === 'credential_missing',
   );
-  assert.equal(posts, 1);
-
-  const restarted = new CredentialManager({ config: managerConfig(dir), fetchImpl: oidc(fetchImpl), logger: nullLogger(), now: () => 1_100_000 });
-  await assert.rejects(
-    () => restarted.ensure(),
-    (error) => error instanceof AuthError && error.code === 'credential_expired' && /not retried/.test(error.message),
-  );
-  assert.equal(posts, 1);
+  assert.equal(posts, 2);
 });
 
-test('an interrupted token POST leaves a durable pending marker for another manager', async (t) => {
+test('two ambiguous answers stop retries durably, including after restart', async (t) => {
   const dir = tempDir(t);
   writeJsonAtomic(credentialPath(dir), {
     kind: 'oidc',
@@ -524,7 +516,7 @@ test('an interrupted token POST leaves a durable pending marker for another mana
   const pending = manager.ensure();
   await reached.promise;
   const record = readJson(credentialPath(dir));
-  assert.equal(record.refreshPending, true);
+  assert.equal(record.refreshPending, 1);
   assert.equal(record.refreshToken, 'refresh-killed');
   release.resolve();
   await assert.rejects(
@@ -543,9 +535,42 @@ test('an interrupted token POST leaves a durable pending marker for another mana
   });
   await assert.rejects(
     () => restarted.ensure(),
-    (error) => error instanceof AuthError && error.code === 'credential_expired' && /not retried/.test(error.message),
+    (error) => error instanceof AuthError && error.code === 'refresh_unresolved' && /after one retry/.test(error.message),
   );
+  assert.equal(posts, 2);
+  assert.equal(readJson(credentialPath(dir)).refreshPending, 2);
+});
+
+test('a 4xx refusal clears the pending marker and the same grant can later succeed', async (t) => {
+  const dir = tempDir(t);
+  writeJsonAtomic(credentialPath(dir), {
+    kind: 'oidc',
+    idToken: idToken({ sub: 'user-1', exp: 1_000 }),
+    refreshToken: 'refresh-old',
+    expiresAt: 1_000_000,
+    subject: 'user-1',
+    issuer: SETTINGS.issuer,
+    clientId: SETTINGS.clientId,
+    audience: SETTINGS.audience,
+    tenant: { organizationId: 'org-1', workspaceId: 'ws-1' },
+  });
+  let posts = 0;
+  const manager = new CredentialManager({
+    config: managerConfig(dir),
+    fetchImpl: oidc(async () => {
+      if (++posts === 1) return json({ error: 'invalid_client' }, 401);
+      return json({ id_token: idToken({ sub: 'user-1' }), refresh_token: 'refresh-new' });
+    }),
+    now: Date.now,
+  });
+  await assert.rejects(() => manager.ensure(), (error) =>
+    error.code === 'refresh_refused' && error.status === 503 && error.retryable);
   assert.equal(posts, 1);
+  assert.equal(readJson(credentialPath(dir)).refreshPending, undefined);
+  assert.equal((await manager.status()).needsLogin, false);
+  await manager.ensure();
+  assert.equal(readJson(credentialPath(dir)).refreshToken, 'refresh-new');
+  assert.equal(posts, 2);
 });
 
 function managerConfig(dir, overrides = {}) {
@@ -1037,6 +1062,7 @@ test('a dead refresh token needs a new login and is not retried forever', async 
   );
   const status = await manager.status();
   assert.equal(status.needsLogin, true);
+  assert.equal(readJson(credentialPath(dir)), undefined);
 });
 
 test('browser sign-in reads Retry-After seconds and dates, and falls back for junk', async () => {

@@ -95,7 +95,7 @@ async function requestJson(
   options.signal?.throwIfAborted();
   let response: Response;
   try {
-    response = await send(url, { ...init, signal });
+    response = await send(url, { ...init, redirect: "error", signal });
   } catch (error) {
     if (options.signal?.aborted) cancelled(options.signal);
     throw error;
@@ -211,9 +211,9 @@ async function pollOnce(
     case "denied":
       throw new Error("Mistral sign-in was denied");
     case "error":
-      throw new Error(typeof data.message === "string" && data.message ? data.message : "Mistral sign-in failed");
+      throw new Error("Mistral sign-in failed");
     default:
-      throw new Error(`Mistral sign-in returned unknown state "${data.status}"`);
+      throw new Error("Mistral sign-in returned an unknown state");
   }
 }
 

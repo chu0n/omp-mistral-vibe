@@ -395,6 +395,24 @@ test("browser sign-in rides out transient polls, honors Retry-After, and explain
   })).rejects.toThrow("workspace can't be used for Mistral Vibe");
 });
 
+test("browser sign-in does not print a vendor-provided failure body", async () => {
+  const marker = "synthetic-private-response";
+  for (const error of [{ status: "error", message: marker }, { status: marker }]) {
+    const send = (async (input: string | URL | Request) =>
+      String(input).endsWith("/proc-1") ? json(error) : json({
+        process_id: "proc-1",
+        sign_in_url: "https://console.mistral.ai/approve",
+        poll_url: "https://console.mistral.ai/api/proc-1",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      })) as unknown as typeof fetch;
+    const failure = await browserSignIn({
+      fetch: send, onAuth: () => {}, sleep: async () => {},
+    }).catch((error) => error);
+    expect(failure.message).toMatch(/^Mistral sign-in/);
+    expect(failure.message).not.toContain(marker);
+  }
+});
+
 test("browser sign-in parses Retry-After seconds and dates, ignoring absent or invalid headers", async () => {
   const now = Date.now();
   const cases: Array<{ headers: Record<string, string>; wait: number }> = [
@@ -1167,7 +1185,7 @@ test("refresh ignores an unbound legacy tenant cache", async () => {
   expect(after.tenant).toEqual({ organizationId: "org-selected", workspaceId: "ws-selected" });
 });
 
-test("refresh reads the quota before spending the single-use refresh token", async () => {
+test("refresh does not probe the budget of the expired bearer", async () => {
   const calls: string[] = [];
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input);
@@ -1185,22 +1203,8 @@ test("refresh reads the quota before spending the single-use refresh token", asy
 
   await refreshPlan(oidcCredentials());
 
-  const budget = calls.findIndex((url) => url.includes("/billing/budget"));
-  const token = calls.findIndex((url) => url === "https://auth.mistral.ai/token");
-  expect(budget).toBeGreaterThanOrEqual(0);
-  expect(token).toBeGreaterThan(budget);
-});
-
-test("refresh survives OMP's refresh context in the fetch slot", async () => {
-  const token = idToken("sub-1", 2_000_100_000);
-  globalThis.fetch = scriptFetch({
-    tokens: () => ({ id_token: token, token_type: "Bearer" }),
-  }) as unknown as typeof fetch;
-  const before = oidcCredentials();
-
-  const after = await refreshPlan(before, undefined, "auth-recovery" as never);
-
-  expect(after.access).toBe(token);
+  expect(calls).toContain("https://auth.mistral.ai/token");
+  expect(calls.some((url) => url.includes("/billing/"))).toBe(false);
 });
 
 test("refresh never replays an ambiguous token-endpoint failure", async () => {
@@ -1300,7 +1304,7 @@ test("the command reports the cached seat meters", async () => {
 
     expect(text).toStartWith(logoText());
     expect(text).toContain("Mistral Vibe · status");
-    expect(text).toContain("mistral-vibe · 0 models · reviewed default");
+    expect(text).toContain("reviewed default");
     expect(text).toContain("Vibe plan · 9.05% used · $13.58 / $150.00");
     expect(text).toContain("100.00% used · $15.00 cap");
     expect(text).toContain("2027/01/01");
@@ -2258,7 +2262,7 @@ test("a body read aborted mid-stream publishes nothing", async () => {
   await expect(
     fetchLiveCatalogue("key-body-abort", {}, async () => new Response(stream), controller.signal),
   ).rejects.toThrow();
-  expect(catalogueStatus().outcome).toBe("unavailable");
+  expect(catalogueStatus("key-body-abort").outcome).toBe("unavailable");
 });
 
 test("an oversized body is cut off before it is buffered whole", async () => {
@@ -2274,7 +2278,7 @@ test("an oversized body is cut off before it is buffered whole", async () => {
   });
   const rows = await fetchLiveCatalogue("key-oversize", {}, async () => new Response(stream));
   expect(rows.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus().detail).toBe("oversized response");
+  expect(catalogueStatus("key-oversize").detail).toBe("oversized response");
 });
 
 test("a reply is cached under the scope captured before the request", async () => {
@@ -2322,7 +2326,7 @@ test("a cancelled rejection retires nothing", async () => {
       controller.signal,
     ),
   ).rejects.toThrow();
-  expect(catalogueStatus()).toMatchObject({ outcome: "live", ids: ["mistral-large-4-0"] });
+  expect(catalogueStatus("key-cancel-retire")).toMatchObject({ outcome: "live", ids: ["mistral-large-4-0"] });
   const fallback = await fetchLiveCatalogue(
     "key-cancel-retire",
     {},
@@ -2470,7 +2474,7 @@ test("the modifier restamps zero-rate pricing and drops the bootstrap sentinel",
   expect(rows[1]?.pricingStatus).toBeUndefined();
 });
 
-test("a late discovery cannot publish status over a newer one", async () => {
+test("interleaved discoveries report only their own credential outcomes", async () => {
   resetCatalogueState();
   const pending: Array<(response: Response) => void> = [];
   const fetchImpl = (() =>
@@ -2488,12 +2492,11 @@ test("a late discovery cannot publish status over a newer one", async () => {
   await untilFetches(pending, 2);
   pending[1]!(live());
   await b;
-  expect(catalogueStatus().outcome).toBe("live");
-  expect(catalogueStatus().detail).toBeUndefined();
+  expect(catalogueStatus("status-key-a").outcome).toBe("unavailable");
   pending[0]!(new Response(JSON.stringify({ error: "down" }), { status: 500 }));
   await a;
-  expect(catalogueStatus().outcome).toBe("live");
-  expect(catalogueStatus().detail).toBeUndefined();
+  expect(catalogueStatus("status-key-a")).toMatchObject({ outcome: "fallback-reviewed", detail: "HTTP 500" });
+  expect(catalogueStatus("status-key-b")).toMatchObject({ outcome: "live", ids: ["mistral-large-4-0"] });
 });
 
 test("a slower older discovery cannot overwrite the newer roster", async () => {
@@ -2516,11 +2519,11 @@ test("a slower older discovery cannot overwrite the newer roster", async () => {
   expect((await newer).map((row) => row.id)).toEqual(["newer-model"]);
   pending[0]!(roster("older-model", "Older"));
   expect((await older).map((row) => row.id)).toEqual(["older-model"]);
-  expect(catalogueStatus()).toMatchObject({ outcome: "live", ids: ["newer-model"] });
+  expect(catalogueStatus("key-order")).toMatchObject({ outcome: "live", ids: ["newer-model"] });
 
   const fallback = await fetchLiveCatalogue("key-order", {}, catalogueResponse({ error: "down" }, 500));
   expect(fallback.map((row) => row.id)).toEqual(["newer-model"]);
-  expect(catalogueStatus().outcome).toBe("fallback-live");
+  expect(catalogueStatus("key-order").outcome).toBe("fallback-live");
 });
 
 test("a rejection retires rosters an older attempt could still publish", async () => {
@@ -2536,7 +2539,7 @@ test("a rejection retires rosters an older attempt could still publish", async (
   await untilFetches(pending, 2);
   pending[1]!(new Response(JSON.stringify({ detail: "no" }), { status: 401 }));
   expect(await newer).toEqual([]);
-  expect(catalogueStatus().outcome).toBe("auth-rejected");
+  expect(catalogueStatus("key-order-reject").outcome).toBe("auth-rejected");
   pending[0]!(
     new Response(JSON.stringify({ models: [liveEntry({ id: "older-model", label: "Older" })] }), {
       status: 200,
@@ -2545,7 +2548,7 @@ test("a rejection retires rosters an older attempt could still publish", async (
   // The older reply may still answer its own caller, but it cannot resurrect
   // ids the newer rejection retired.
   expect((await older).map((row) => row.id)).toEqual(["older-model"]);
-  expect(catalogueStatus().outcome).toBe("auth-rejected");
+  expect(catalogueStatus("key-order-reject").outcome).toBe("auth-rejected");
 
   // The rejection is a persisted tombstone, not a healthy empty roster.
   const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json.") && name.endsWith(".json"))!;
@@ -2553,7 +2556,7 @@ test("a rejection retires rosters an older attempt could still publish", async (
 
   const fallback = await fetchLiveCatalogue("key-order-reject", {}, catalogueResponse({ error: "down" }, 500));
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+  expect(catalogueStatus("key-order-reject").outcome).toBe("fallback-reviewed");
 });
 
 test("a stale rejection keeps a newer success and its roster", async () => {
@@ -2578,7 +2581,7 @@ test("a stale rejection keeps a newer success and its roster", async () => {
   // The newer success is authoritative, so the older rejection must not undo it.
   expect((await fetchLiveCatalogue("key-stale-reject", {}, catalogueResponse({ error: "down" }, 500)))
     .map((row) => row.id)).toEqual(["newer-model"]);
-  expect(catalogueStatus().outcome).toBe("fallback-live");
+  expect(catalogueStatus("key-stale-reject").outcome).toBe("fallback-live");
 });
 
 test("a stored roster entry is revalidated at the boundary", async () => {
@@ -2591,7 +2594,7 @@ test("a stored roster entry is revalidated at the boundary", async () => {
 
   const fallback = await fetchLiveCatalogue("key-tamper", {}, catalogueResponse({ error: "down" }, 500));
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+  expect(catalogueStatus("key-tamper").outcome).toBe("fallback-reviewed");
 });
 
 test("a stored roster older than Vibe's 30-day cache is ignored", async () => {
@@ -2604,7 +2607,7 @@ test("a stored roster older than Vibe's 30-day cache is ignored", async () => {
 
   const fallback = await fetchLiveCatalogue("key-stale", {}, catalogueResponse({ error: "down" }, 500));
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+  expect(catalogueStatus("key-stale").outcome).toBe("fallback-reviewed");
 });
 
 test("a stored roster stamped in the future is ignored", async () => {
@@ -2617,16 +2620,16 @@ test("a stored roster stamped in the future is ignored", async () => {
 
   const fallback = await fetchLiveCatalogue("key-future", {}, catalogueResponse({ error: "down" }, 500));
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+  expect(catalogueStatus("key-future").outcome).toBe("fallback-reviewed");
 });
 
-test("an empty stored roster answers now but is not a transport fallback", async () => {
+test("an authoritative empty roster remains empty during a transport failure", async () => {
   await fetchLiveCatalogue("key-empty-cache", {}, catalogueResponse({ models: [] }));
-  expect(catalogueStatus()).toMatchObject({ outcome: "empty", ids: [] });
+  expect(catalogueStatus("key-empty-cache")).toMatchObject({ outcome: "empty", ids: [] });
 
   const fallback = await fetchLiveCatalogue("key-empty-cache", {}, catalogueResponse({ error: "down" }, 500));
-  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus()).toMatchObject({ outcome: "fallback-reviewed", detail: "HTTP 500" });
+  expect(fallback).toEqual([]);
+  expect(catalogueStatus("key-empty-cache")).toMatchObject({ outcome: "fallback-live", detail: "HTTP 500", ids: [] });
 });
 
 test("a successful empty roster is membership; a legacy empty file is not", async () => {
@@ -2659,7 +2662,7 @@ test("a catalogue whose rows are all unreadable is a failure, not an empty answe
   expect(parseCataloguePayload({ models: [null, { id: "" }] })).toBeNull();
   const fallback = await fetchLiveCatalogue("key-schema-drift", {}, catalogueResponse({ models: [null] }));
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+  expect(catalogueStatus("key-schema-drift").outcome).toBe("fallback-reviewed");
 });
 
 test("a projected row does not inherit the template's planning state", async () => {
@@ -2781,11 +2784,11 @@ test("a live fetch reports success, empty, and failure distinctly", async () => 
   const rows = await fetchLiveCatalogue("key-a", {}, ok);
   expect(rows.map((row) => row.id)).toEqual(["mistral-large-4-0"]);
   expect(seen[0]).toEqual({ url, authorization: "Bearer key-a" });
-  expect(catalogueStatus().outcome).toBe("live");
+  expect(catalogueStatus("key-a").outcome).toBe("live");
 
   const empty = await fetchLiveCatalogue("key-a", {}, catalogueResponse({ models: [] }));
   expect(empty).toEqual([]);
-  expect(catalogueStatus().outcome).toBe("empty");
+  expect(catalogueStatus("key-a").outcome).toBe("empty");
 
   const missing = await fetchLiveCatalogue(undefined, {}, catalogueResponse({ models: [] }));
   expect(missing).toEqual([]);
@@ -2793,35 +2796,35 @@ test("a live fetch reports success, empty, and failure distinctly", async () => 
 
   const rejected = await fetchLiveCatalogue("key-a", {}, catalogueResponse({ detail: "no" }, 401));
   expect(rejected).toEqual([]);
-  expect(catalogueStatus().outcome).toBe("auth-rejected");
+  expect(catalogueStatus("key-a").outcome).toBe("auth-rejected");
 });
 
 test("a failed refresh keeps this credential's last live roster", async () => {
   const live = catalogueResponse({ models: [liveEntry()] });
   await fetchLiveCatalogue("key-a", {}, live);
-  expect(catalogueStatus().outcome).toBe("live");
+  expect(catalogueStatus("key-a").outcome).toBe("live");
 
   const fallback = await fetchLiveCatalogue("key-a", {}, catalogueResponse({ error: "boom" }, 500));
   expect(fallback.map((row) => row.id)).toEqual(["mistral-large-4-0"]);
-  expect(catalogueStatus()).toMatchObject({ outcome: "fallback-live", detail: "HTTP 500" });
+  expect(catalogueStatus("key-a")).toMatchObject({ outcome: "fallback-live", detail: "HTTP 500" });
 
   // Another credential never inherits the first credential's roster.
   const switched = await fetchLiveCatalogue("key-b", {}, catalogueResponse({ error: "boom" }, 500));
   expect(switched.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+  expect(catalogueStatus("key-b").outcome).toBe("fallback-reviewed");
 
   const malformed = await fetchLiveCatalogue("key-b", {}, catalogueResponse({ nope: true }));
   expect(malformed.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus().detail).toBe("not a catalogue");
+  expect(catalogueStatus("key-b").detail).toBe("not a catalogue");
 });
 
 test("a rejected credential retires its stored roster", async () => {
   await fetchLiveCatalogue("key-revoked", {}, catalogueResponse({ models: [liveEntry()] }));
-  expect(catalogueStatus().outcome).toBe("live");
+  expect(catalogueStatus("key-revoked").outcome).toBe("live");
 
   const rejected = await fetchLiveCatalogue("key-revoked", {}, catalogueResponse({ detail: "no" }, 401));
   expect(rejected).toEqual([]);
-  expect(catalogueStatus().outcome).toBe("auth-rejected");
+  expect(catalogueStatus("key-revoked").outcome).toBe("auth-rejected");
 
   // The tombstone is not membership: the picker gets the reviewed floor.
   const provider = await withLiveModels("1", () => createPlanProvider());
@@ -2832,7 +2835,7 @@ test("a rejected credential retires its stored roster", async () => {
   // tombstone is not membership, so the reviewed floor stands in.
   const fallback = await fetchLiveCatalogue("key-revoked", {}, catalogueResponse({ error: "down" }, 500));
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-  expect(catalogueStatus().outcome).toBe("fallback-reviewed");
+  expect(catalogueStatus("key-revoked").outcome).toBe("fallback-reviewed");
 });
 
 test("catalogue requests carry only the selected credential's tenant", async () => {
@@ -2854,8 +2857,18 @@ test("catalogue requests carry only the selected credential's tenant", async () 
   expect(seen[1]).not.toHaveProperty("x-external-workspace-id");
 });
 
-test("status reports active membership, not the enrichment length", async () => {
+test("the picker never borrows a sibling roster in the same workspace", async () => {
+  const tenant = { organizationId: "same-org", workspaceId: "same-workspace" };
+  rememberCredentialTenant("seat-b", tenant);
+  await fetchLiveCatalogue("seat-b", {}, catalogueResponse({ models: [liveEntry({ id: "seat-b-only" })] }));
+  const provider = await withLiveModels("1", () => createPlanProvider());
+  const rows = provider.oauth.modifyModels!([bootstrapRow()], { access: "seat-a", refresh: "grant-a", expires: 1, tenant });
+  expect(rows.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+});
+
+test("status distinguishes the session's selected roster from the global picker", async () => {
   await fetchLiveCatalogue("key-a", {}, catalogueResponse({ models: [liveEntry()] }));
+  await fetchLiveCatalogue("key-uncached", {}, catalogueResponse({ error: "boom" }, 503));
   const registered: Record<string, { handler: (args: string, ctx: unknown) => Promise<string> }> = {};
   const plugin = await loadPlugin();
   plugin({
@@ -2869,16 +2882,17 @@ test("status reports active membership, not the enrichment length", async () => 
   const live = await registered["mistral-vibe"].handler("status", {
     hasUI: false,
     ui: {},
-    models: { list: () => [{ provider: PLAN_PROVIDER_ID, id: "mistral-large-4-0" }] },
+    modelRegistry: { getApiKeyWithCredentialForProvider: async () => ({ apiKey: "key-a", credentialId: 1 }) },
+    models: { list: () => REVIEWED_CATALOG.map((row) => ({ provider: PLAN_PROVIDER_ID, id: row.id })) },
   });
   expect(live).toContain("1 models · live");
-
-  resetCatalogueState();
-  await fetchLiveCatalogue("key-uncached", {}, catalogueResponse({ error: "boom" }, 503));
+  expect(live).toMatch(/Global picker\s*│ 6 models/);
+  expect(live).not.toContain("HTTP 503");
   const fallback = await registered["mistral-vibe"].handler("status", {
     hasUI: false,
     ui: {},
-    models: { list: () => REVIEWED_CATALOG.map((row) => ({ provider: PLAN_PROVIDER_ID, id: row.id })) },
+    modelRegistry: { getApiKeyWithCredentialForProvider: async () => ({ apiKey: "key-uncached", credentialId: 2 }) },
+    models: { list: () => [{ provider: PLAN_PROVIDER_ID, id: "mistral-large-4-0" }] },
   });
   expect(fallback).toContain("6 models · reviewed fallback");
   expect(fallback).toContain("HTTP 503");
