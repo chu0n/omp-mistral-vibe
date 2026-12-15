@@ -111,7 +111,7 @@ controlled comparison below and keep `inconclusive` as a valid result.
 | `Vibe plan sign-in timeout: device approval did not finish in time` | The code expired before approval | Run `/login` again |
 | `Vibe plan sign-in failed: <detail>` | The issuer returned an OAuth error | Read the detail; a denied approval is final, a `5xx` is worth one retry |
 | `Mistral Vibe sign-in cancelled: risk not accepted` | The account-risk gate was left blank or answered `no` | Nothing was sent; answer `yes` to continue |
-| Sign-in method not recognized | The prompt answer names no available method | Select the displayed browser OIDC, API-key, device-code or legacy console-key method |
+| Sign-in method not recognized | The prompt answer names no available method | Select 1 (Mistral account) or 2 (API key); device code is `MISTRAL_VIBE_METHOD=device_code` |
 
 All methods use the `mistral-vibe` provider and the same request contract.
 Browser OIDC follows Vibe 3.2.4's default; device code is the explicit headless
@@ -246,8 +246,8 @@ block is written. A successful sign-in replaces the credential and clears the
 block early, which is the only action that fixes the cause rather than the symptom.
 Clear a block to test whether the block was the whole problem, not as a repair.
 
-Browser OIDC and device OIDC both rotate refresh tokens. Explicit API-key and
-legacy console-key sign-ins have no token refresh step.
+Browser OIDC and device OIDC both rotate refresh tokens. An explicit API key
+has no token refresh step.
 
 An OIDC refresh is not host-independent. It needs the OIDC issuer for
 discovery and the token POST, and the API base for workspace discovery when neither

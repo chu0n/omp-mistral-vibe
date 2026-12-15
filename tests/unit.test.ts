@@ -30,7 +30,6 @@ import {
   effortForLadder,
   thinkingFor,
 } from "../extensions/lib/catalog.js";
-import { browserSignIn, resolveConsoleOrigin } from "../extensions/lib/browser-signin.js";
 import { shapeRequestBody } from "../extensions/lib/request.js";
 import { startDeviceLogin, timingSeconds } from "../extensions/lib/device-auth.js";
 import { discover, resetOidcCaches } from "../extensions/lib/oidc.mjs";
@@ -293,202 +292,6 @@ function scriptFetch(options: {
   };
 }
 
-test("the browser sign-in exchanges PKCE for the console's minted key", async () => {
-  const seen: Array<{ url: string; body?: Record<string, unknown> }> = [];
-  let startChallenge = "";
-  const expiresAt = new Date(Date.now() + 60_000).toISOString();
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input);
-    const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
-    seen.push({ url, body });
-    if (url === "https://console.mistral.ai/api/vibe/sign-in") {
-      startChallenge = String(body?.code_challenge);
-      return json({
-        process_id: "proc-1",
-        sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
-        poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
-        expires_at: expiresAt,
-      });
-    }
-    if (url === "https://console.mistral.ai/api/vibe/sign-in/proc-1") {
-      return json({ status: "completed", exchange_token: "xt-1" });
-    }
-    if (url === "https://console.mistral.ai/api/vibe/sign-in/proc-1/exchange") {
-      return json({ api_key: "minted-vibe-key" });
-    }
-    throw new Error(`unexpected request: ${url}`);
-  }) as unknown as typeof fetch;
-
-  const auth: Array<{ url: string; instructions?: string }> = [];
-  const key = await browserSignIn({ onAuth: (info) => auth.push(info) });
-
-  expect(key).toBe("minted-vibe-key");
-  expect(auth[0].url).toBe("https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1");
-  const exchange = seen.find((entry) => entry.url.endsWith("/exchange"))!;
-  const verifier = String(exchange.body?.code_verifier);
-  expect(createHash("sha256").update(verifier).digest("base64url")).toBe(startChallenge);
-  expect(exchange.body?.exchange_token).toBe("xt-1");
-});
-
-test("browser sign-in follows a configured console origin", async () => {
-  const seen: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input);
-    seen.push(url);
-    if (url === "https://console.example.com/api/vibe/sign-in") {
-      return json({
-        process_id: "proc-1",
-        sign_in_url: "https://console.example.com/codestral/cli/authenticate?process_id=proc-1",
-        poll_url: "https://console.example.com/api/vibe/sign-in/proc-1",
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
-      });
-    }
-    if (url === "https://console.example.com/api/vibe/sign-in/proc-1") {
-      return json({ status: "completed", exchange_token: "xt-1" });
-    }
-    if (url === "https://console.example.com/api/vibe/sign-in/proc-1/exchange") {
-      return json({ api_key: "custom-console-key" });
-    }
-    throw new Error(`unexpected request: ${url}`);
-  }) as unknown as typeof fetch;
-
-  await expect(browserSignIn({ onAuth: () => { }, consoleOrigin: "https://console.example.com/" }))
-    .resolves.toBe("custom-console-key");
-  expect(seen[0]).toBe("https://console.example.com/api/vibe/sign-in");
-  expect(resolveConsoleOrigin(undefined)).toBe("https://console.mistral.ai");
-  expect(() => resolveConsoleOrigin("https://console.example.com/base")).toThrow("without a path");
-});
-
-test("browser sign-in rejects a poll URL that only shares the /api prefix", async () => {
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    if (String(input) === "https://console.mistral.ai/api/vibe/sign-in") {
-      return json({
-        process_id: "proc-1",
-        sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
-        poll_url: "https://console.mistral.ai/api-evil/proc-1",
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
-      });
-    }
-    throw new Error("the malicious poll URL must never be requested");
-  }) as unknown as typeof fetch;
-
-  let opened = false;
-  await expect(browserSignIn({ onAuth: () => { opened = true; } })).rejects.toThrow(
-    "unexpected poll URL",
-  );
-  expect(opened).toBe(false);
-});
-
-test("browser sign-in rides out transient polls, honors Retry-After, and explains a denied workspace", async () => {
-  const waits: number[] = [];
-  const now = Date.now();
-  const start = () => json({
-    process_id: "proc-1",
-    sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
-    poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
-    expires_at: new Date(now + 60_000).toISOString(),
-  });
-  let polls: Array<Response | Error> = [
-    new TypeError("fetch failed"),
-    json({}, 502),
-    json({}, 429),
-    json({ status: "completed", exchange_token: "xt-1" }),
-  ];
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input);
-    if (url.endsWith("/vibe/sign-in")) return start();
-    if (url.endsWith("/proc-1")) {
-      const next = polls.shift()!;
-      if (next instanceof Error) throw next;
-      return next;
-    }
-    if (url.endsWith("/exchange")) return json({ api_key: "key-1" });
-    throw new Error(`unexpected request: ${url}`);
-  }) as unknown as typeof fetch;
-
-  await expect(browserSignIn({
-    onAuth: () => { },
-    now: () => now,
-    sleep: async (milliseconds) => { waits.push(milliseconds); },
-  })).resolves.toBe("key-1");
-  expect(waits).toEqual([3_000, 3_000, 3_000]);
-
-  polls = [json({ status: "completed", exchange_token: "xt-2" })];
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input);
-    if (url.endsWith("/vibe/sign-in")) return start();
-    if (url.endsWith("/proc-1")) return polls.shift()!;
-    if (url.endsWith("/exchange")) return json({ error_code: 9004 }, 403);
-    throw new Error(`unexpected request: ${url}`);
-  }) as unknown as typeof fetch;
-  await expect(browserSignIn({
-    onAuth: () => { },
-    now: () => now,
-    sleep: async () => { },
-  })).rejects.toThrow("workspace can't be used for Mistral Vibe");
-});
-
-test("browser sign-in does not print a vendor-provided failure body", async () => {
-  const marker = "synthetic-private-response";
-  for (const error of [{ status: "error", message: marker }, { status: marker }]) {
-    const send = (async (input: string | URL | Request) =>
-      String(input).endsWith("/proc-1") ? json(error) : json({
-        process_id: "proc-1",
-        sign_in_url: "https://console.mistral.ai/approve",
-        poll_url: "https://console.mistral.ai/api/proc-1",
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
-      })) as unknown as typeof fetch;
-    const failure = await browserSignIn({
-      fetch: send, onAuth: () => { }, sleep: async () => { },
-    }).catch((error) => error);
-    expect(failure.message).toMatch(/^Mistral sign-in/);
-    expect(failure.message).not.toContain(marker);
-  }
-});
-
-test("browser sign-in parses Retry-After seconds and dates, ignoring absent or invalid headers", async () => {
-  const now = Date.now();
-  const cases: Array<{ headers: Record<string, string>; wait: number }> = [
-    { headers: { "retry-after": "20" }, wait: 20_000 },
-    { headers: { "retry-after": new Date(now + 3_600_000).toUTCString() }, wait: 30_000 },
-    { headers: { "retry-after-ms": "5000", "retry-after": "20" }, wait: 5_000 },
-    { headers: { "retry-after-ms": "", "retry-after": "20" }, wait: 20_000 },
-    { headers: { "retry-after": "0" }, wait: 3_000 },
-    { headers: {}, wait: 3_000 },
-    { headers: { "retry-after": "later" }, wait: 3_000 },
-  ];
-  for (const { headers, wait } of cases) {
-    let polls = 0;
-    const waits: number[] = [];
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = String(input);
-      if (url.endsWith("/vibe/sign-in")) {
-        return json({
-          process_id: "proc-1",
-          sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
-          poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
-          expires_at: new Date(now + 60_000).toISOString(),
-        });
-      }
-      if (url.endsWith("/proc-1")) {
-        polls += 1;
-        return polls === 1
-          ? new Response("{}", { status: 429, headers })
-          : json({ status: "completed", exchange_token: "xt-1" });
-      }
-      if (url.endsWith("/exchange")) return json({ api_key: "key-1" });
-      throw new Error(`unexpected request: ${url}`);
-    }) as unknown as typeof fetch;
-
-    await browserSignIn({
-      onAuth: () => { },
-      now: () => now,
-      sleep: async (milliseconds) => { waits.push(milliseconds); },
-    });
-    expect(waits).toEqual([wait]);
-  }
-});
-
 test("a 5xx during the device poll is retried instead of ending the grant", async () => {
   const token = idToken("user-1", 2_000_000_000);
   let polls = 0;
@@ -571,314 +374,6 @@ test("device timing falls back to its documented defaults on junk values", () =>
   expect(timingSeconds(undefined, 5)).toBe(5);
   expect(timingSeconds(0, 5)).toBe(0);
   expect(timingSeconds("120", 5)).toBe(120);
-});
-
-test("the browser exchange retries a 5xx instead of losing the approval", async () => {
-  let exchanges = 0;
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input);
-    if (url.endsWith("/vibe/sign-in")) {
-      return json({
-        process_id: "proc-1",
-        sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
-        poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
-      });
-    }
-    if (url.endsWith("/proc-1")) return json({ status: "completed", exchange_token: "xt-1" });
-    if (url.endsWith("/exchange")) {
-      exchanges += 1;
-      if (exchanges === 1) {
-        return new Response("<html>bad gateway</html>", { status: 520, headers: { "content-type": "text/html" } });
-      }
-      return json({ api_key: "key-1" });
-    }
-    throw new Error(`unexpected request: ${url}`);
-  }) as unknown as typeof fetch;
-
-  const key = await browserSignIn({ onAuth: () => { }, sleep: async () => { } });
-
-  expect(key).toBe("key-1");
-  expect(exchanges).toBe(2);
-});
-
-test("browser sign-in cancellation ends the poll wait", async () => {
-  const controller = new AbortController();
-  const now = Date.now();
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input);
-    if (url.endsWith("/vibe/sign-in")) {
-      return json({
-        process_id: "proc-1",
-        sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
-        poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
-        expires_at: new Date(now + 60_000).toISOString(),
-      });
-    }
-    if (url.endsWith("/proc-1")) return json({ status: "pending" });
-    throw new Error(`unexpected request: ${url}`);
-  }) as unknown as typeof fetch;
-
-  await expect(browserSignIn({
-    onAuth: () => { },
-    signal: controller.signal,
-    now: () => now,
-    sleep: async () => {
-      controller.abort();
-      throw new Error("aborted");
-    },
-  })).rejects.toThrow("cancelled");
-});
-
-test("browser login stores only the minted key and clears an old tenant", async () => {
-  writeFileSync(
-    process.env.MISTRAL_VIBE_TENANT!,
-    JSON.stringify({ organizationId: "org-old", workspaceId: "ws-old" }),
-  );
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input);
-    if (url.endsWith("/vibe/sign-in")) {
-      return json({
-        process_id: "proc-1",
-        sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
-        poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
-      });
-    }
-    if (url.endsWith("/proc-1")) return json({ status: "completed", exchange_token: "xt-1" });
-    if (url.endsWith("/exchange")) return json({ api_key: "browser-key" });
-    if (url.endsWith("/models")) return json({ object: "list", data: [] });
-    if (url.includes("/billing/budget")) {
-      return json({ vibe_budget: { usage_percentage: 4, initial_budget: 150 } });
-    }
-    throw new Error(`unexpected request: ${url}`);
-  }) as unknown as typeof fetch;
-
-  const credentials = await loginPlan(
-    {
-      onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "1"),
-      onAuth: () => { },
-    },
-    "browser",
-  );
-
-  expectApiKey(credentials, "browser-key");
-  expect(planHeaders()).toEqual({});
-  expect(readQuota("browser-key")).toMatchObject({ usedPercent: 4, budget: 150 });
-});
-
-test("browser login uses the host's injected fetch", async () => {
-  globalThis.fetch = (async () => {
-    throw new Error("global fetch must not be used");
-  }) as unknown as typeof fetch;
-  const hostFetch = (async (input: string | URL | Request) => {
-    const url = String(input);
-    if (url.endsWith("/vibe/sign-in")) {
-      return json({
-        process_id: "proc-1",
-        sign_in_url: "https://console.mistral.ai/codestral/cli/authenticate?process_id=proc-1",
-        poll_url: "https://console.mistral.ai/api/vibe/sign-in/proc-1",
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
-      });
-    }
-    if (url.endsWith("/proc-1")) return json({ status: "completed", exchange_token: "xt-1" });
-    if (url.endsWith("/exchange")) return json({ api_key: "host-key" });
-    if (url.endsWith("/models")) return json({ object: "list", data: [] });
-    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 1, initial_budget: 150 } });
-    throw new Error(`unexpected request: ${url}`);
-  }) as unknown as typeof fetch;
-
-  const credentials = await loginPlan(
-    {
-      onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "1"),
-      onAuth: () => { },
-      fetch: hostFetch,
-    },
-    "browser",
-  );
-
-  expectApiKey(credentials, "host-key");
-});
-
-/** A console that completes sign-in for whatever origin it is asked about. */
-function consoleFetch(seen: string[]): typeof fetch {
-  return (async (input: string | URL | Request) => {
-    const url = String(input);
-    seen.push(url);
-    if (url.endsWith("/models")) return json({ object: "list", data: [] });
-    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 2, initial_budget: 150 } });
-    const origin = new URL(url).origin;
-    if (url === `${origin}/api/vibe/sign-in`) {
-      return json({
-        process_id: "proc-1",
-        sign_in_url: `${origin}/codestral/cli/authenticate?process_id=proc-1`,
-        poll_url: `${origin}/api/vibe/sign-in/proc-1`,
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
-      });
-    }
-    if (url === `${origin}/api/vibe/sign-in/proc-1`) {
-      return json({ status: "completed", exchange_token: "xt-1" });
-    }
-    if (url === `${origin}/api/vibe/sign-in/proc-1/exchange`) {
-      return json({ api_key: `${origin}-key` });
-    }
-    throw new Error(`unexpected request: ${url}`);
-  }) as unknown as typeof fetch;
-}
-
-test("the browser row asks where to sign in before any request or browser action", async () => {
-  const seen: string[] = [];
-  globalThis.fetch = consoleFetch(seen);
-  const answers = ["yes", "2", "https://console.example.com"];
-  const prompts: string[] = [];
-  let opened = "";
-
-  const credentials = await loginPlan(
-    {
-      onPrompt: async (prompt) => {
-        prompts.push(prompt.message);
-        return answers.shift()!;
-      },
-      onAuth: (info) => {
-        opened = info.url;
-      },
-    },
-    "browser",
-  );
-
-  expectApiKey(credentials, "https://console.example.com-key");
-  expect(prompts[1]).toContain(LOGIN_TEXT.targetMistral);
-  expect(prompts[1]).toContain(LOGIN_TEXT.targetOther);
-  expect(prompts[2]).toContain(LOGIN_TEXT.targetOrigin);
-  expect(seen[0]).toBe("https://console.example.com/api/vibe/sign-in");
-  expect(opened).toBe("https://console.example.com/codestral/cli/authenticate?process_id=proc-1");
-});
-
-test("a host that cannot ask keeps the default console; a bad answer stops before the network", async () => {
-  const seen: string[] = [];
-  globalThis.fetch = consoleFetch(seen);
-
-  const key = await loginPlan(
-    {
-      onPrompt: async (prompt) => {
-        if (prompt.riskAcknowledgement) return "yes";
-        throw new Error("Provider 'mistral-vibe' requires interactive prompts which are not supported in RPC mode.");
-      },
-      onAuth: () => { },
-    },
-    "browser",
-  );
-  expectApiKey(key, "https://console.mistral.ai-key");
-  expect(seen[0]).toBe("https://console.mistral.ai/api/vibe/sign-in");
-
-  seen.length = 0;
-  await expect(
-    loginPlan(
-      { onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "4"), onAuth: () => { } },
-      "browser",
-    ),
-  ).rejects.toThrow("is not 1 (Mistral AI) or 2");
-  const leftovers = ["yes", "2", "https://console.example.com/base"];
-  await expect(
-    loginPlan({ onPrompt: async () => leftovers.shift()!, onAuth: () => { } }, "browser"),
-  ).rejects.toThrow("without a path");
-  expect(seen).toEqual([]);
-});
-
-test("a configured console is preselected, Enter keeps it, and 1 resets to Mistral AI", async () => {
-  process.env.MISTRAL_VIBE_CONSOLE = "https://console.example.com";
-  const seen: string[] = [];
-  globalThis.fetch = consoleFetch(seen);
-  const prompts: string[] = [];
-  const ask = (answers: string[]) =>
-    async (prompt: { message: string; riskAcknowledgement?: boolean }) => {
-      prompts.push(prompt.message);
-      return prompt.riskAcknowledgement ? "yes" : answers.shift()!;
-    };
-
-  const kept = await loginPlan(
-    { onPrompt: ask([""]), onAuth: () => { } },
-    "browser",
-  );
-  expectApiKey(kept, "https://console.example.com-key");
-  expect(prompts[1]).toContain("https://console.example.com (configured)");
-  expect(seen[0]).toBe("https://console.example.com/api/vibe/sign-in");
-
-  const reset = await loginPlan(
-    { onPrompt: ask(["1"]), onAuth: () => { } },
-    "browser",
-  );
-  expectApiKey(reset, "https://console.mistral.ai-key");
-  expect(seen.filter((url) => url.endsWith("/api/vibe/sign-in")).at(-1)).toBe(
-    "https://console.mistral.ai/api/vibe/sign-in",
-  );
-
-  const alias = await loginPlan(
-    { onPrompt: ask(["mistral ai"]), onAuth: () => { } },
-    "browser",
-  );
-  expectApiKey(alias, "https://console.mistral.ai-key");
-
-  const before = seen.length;
-  process.env.MISTRAL_VIBE_CONSOLE = "https://console.example.com/base";
-  await expect(
-    loginPlan(
-      { onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : ""), onAuth: () => { } },
-      "browser",
-    ),
-  ).rejects.toThrow("without a path");
-  expect(seen.length).toBe(before);
-});
-
-test("a custom console completes sign-in over real HTTP", async () => {
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    async fetch(request) {
-      const url = new URL(request.url);
-      if (request.method === "POST" && url.pathname === "/api/vibe/sign-in") {
-        return Response.json({
-          process_id: "proc-http",
-          sign_in_url: `${url.origin}/codestral/cli/authenticate?process_id=proc-http`,
-          poll_url: `${url.origin}/api/vibe/sign-in/proc-http`,
-          expires_at: new Date(Date.now() + 60_000).toISOString(),
-        });
-      }
-      if (request.method === "GET" && url.pathname === "/api/vibe/sign-in/proc-http") {
-        return Response.json({ status: "completed", exchange_token: "xt-http" });
-      }
-      if (request.method === "POST" && url.pathname === "/api/vibe/sign-in/proc-http/exchange") {
-        return Response.json({ api_key: "http-key" });
-      }
-      if (request.method === "GET" && url.pathname === "/v1/models") {
-        return Response.json({ object: "list", data: [] });
-      }
-      if (request.method === "GET" && url.pathname === "/v1/billing/budget") {
-        return Response.json({ vibe_budget: { usage_percentage: 3, initial_budget: 150 } });
-      }
-      return new Response("not found", { status: 404 });
-    },
-  });
-  try {
-    const origin = `http://127.0.0.1:${server.port}`;
-    process.env.MISTRAL_VIBE_CONSOLE = origin;
-    process.env.MISTRAL_VIBE_BASE = `${origin}/v1`;
-    let opened = "";
-    const key = await loginPlan(
-      {
-        onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : ""),
-        onAuth: (info) => {
-          opened = info.url;
-        },
-      },
-      "browser",
-    );
-    expectApiKey(key, "http-key");
-    expect(opened).toBe(`${origin}/codestral/cli/authenticate?process_id=proc-http`);
-    expect(readQuota("http-key")).toMatchObject({ usedPercent: 3, budget: 150 });
-  } finally {
-    server.stop(true);
-  }
 });
 
 test("device-code login keeps the id token as the API key and caches the tenant", async () => {
@@ -1817,14 +1312,14 @@ test("control-plane JSON is rejected past the byte cap before parsing", async ()
   }), { headers: { "content-type": "application/json" } });
 
   await expect(readBoundedJson(oversized())).rejects.toThrow("exceeds");
-
-  let opened = false;
+  // A sign-in page that answers with an oversized body must not be parsed: the
+  // control-plane reader stops at the cap before any JSON work.
+  const issuer = `https://issuer-${Math.random().toString(16).slice(2)}.test`;
   globalThis.fetch = (async (input: string | URL | Request) => {
-    if (String(input).endsWith("/vibe/sign-in")) return oversized();
+    if (String(input).includes("/.well-known/openid-configuration")) return oversized();
     throw new Error(`unexpected request: ${String(input)}`);
   }) as unknown as typeof fetch;
-  await expect(browserSignIn({ onAuth: () => { opened = true; } })).rejects.toThrow("no process id");
-  expect(opened).toBe(false);
+  await expect(discover(issuer, { fetch: globalThis.fetch })).rejects.toThrow("too large");
 });
 
 test("a rate-limited refresh is not retried in-call, stays usable for OMP, and still caches discovery", async () => {
@@ -2941,40 +2436,41 @@ test("status distinguishes the session's selected roster from the global picker"
   expect(fallback).not.toContain("6 models · live");
 });
 
-test("the risk gate is its own prompt, then the method menu, browser first", async () => {
-  globalThis.fetch = consoleFetch([]);
+test("the risk gate is its own prompt, then a two-row method menu with the account first", async () => {
   const prompts: string[] = [];
-
-  const key = await loginPlan({
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/models")) return json({ object: "list", data: [] });
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 3, initial_budget: 150 } });
+    if (url.includes("/billing/subscription")) return json({ plan_name: "EDU" });
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+  // The API-key row: it needs no loopback, so the menu can be read in isolation.
+  const credentials = await loginPlan({
     onPrompt: async (prompt) => {
       prompts.push(prompt.message);
-      return prompt.riskAcknowledgement ? "yes" : prompts.length === 2 ? "4" : "";
+      if (prompt.riskAcknowledgement) return "yes";
+      return prompts.length === 2 ? "2" : "menu-key";
     },
     onAuth: () => { },
   });
 
-  expectApiKey(key, "https://console.mistral.ai-key");
-  expect(prompts).toHaveLength(3);
+  expectApiKey(credentials, "menu-key");
   expect(prompts[0]).toContain("use at your own risk");
   expect(prompts[0]).toContain("Type \"yes\" to accept the risk");
   const menu = prompts[1]!;
   expect(menu).toContain(LOGIN_TEXT.methodTitle);
   const lines = menu.split("\n");
   expect(lines.filter((line) => /^─+$/.test(line))).toHaveLength(2);
-  expect(lines[0]).toMatch(/^─+$/);
-  const browserOidc = menu.indexOf(LOGIN_TEXT.browserOidc);
-  const api = menu.indexOf(LOGIN_TEXT.apiKey);
-  const device = menu.indexOf(LOGIN_TEXT.deviceCode);
-  const legacy = menu.indexOf(LOGIN_TEXT.browser);
-  expect(browserOidc).toBeGreaterThan(-1);
-  expect(browserOidc).toBeLessThan(api);
-  expect(api).toBeLessThan(device);
-  expect(device).toBeLessThan(legacy);
+  // Vibe 3.2.4 offers the account (recommended) and an API key; the console-key
+  // and device-code rows are gone from the menu.
+  expect(menu).toContain(`1. ${LOGIN_TEXT.browserOidc}`);
+  expect(menu).toContain(`2. ${LOGIN_TEXT.apiKey}`);
+  expect(menu).not.toContain("3.");
   expect(menu).toContain("(recommended)");
-  expect(prompts[2]!).toContain(LOGIN_TEXT.targetTitle);
 });
 
-test("method 2 runs the API-key login and method 3 the device grant", async () => {
+test("method 2 runs the API-key login; the device grant is env-only", async () => {
   let calls = 0;
   globalThis.fetch = (async (input: string | URL | Request) => {
     calls += 1;
@@ -2997,27 +2493,14 @@ test("method 2 runs the API-key login and method 3 the device grant", async () =
   globalThis.fetch = scriptFetch({
     tokens: () => ({ id_token: token, refresh_token: "refresh-1", expires_in: 3_600, token_type: "Bearer" }),
   }) as unknown as typeof fetch;
-  const deviceAnswers = ["yes", "3"];
+  process.env.MISTRAL_VIBE_METHOD = "device_code";
   const credentials = await loginPlan({
-    onPrompt: async () => deviceAnswers.shift()!,
+    onPrompt: async () => "yes",
     onDeviceCode: () => { },
     onAuth: () => { },
   });
   expect(typeof credentials).toBe("object");
   expect((credentials as PlanCredentials).access).toBe(token);
-});
-
-test("a host that refuses the method prompt keeps the configured legacy flow", async () => {
-  process.env.MISTRAL_VIBE_METHOD = "browser";
-  globalThis.fetch = consoleFetch([]);
-  const key = await loginPlan({
-    onPrompt: async (prompt) => {
-      if (prompt.riskAcknowledgement) return "yes";
-      throw new Error("Provider 'mistral-vibe' requires interactive prompts which are not supported in RPC mode.");
-    },
-    onAuth: () => { },
-  });
-  expectApiKey(key, "https://console.mistral.ai-key");
 });
 
 test("a cancelled prompt stops the sign-in instead of picking a flow", async () => {
@@ -3058,9 +2541,7 @@ test("a mistyped answer is not echoed back", async () => {
     onAuth: () => { },
   }).catch((caught: Error) => caught);
 
-  expect((error as Error).message).toBe(
-    "Sign-in method is not 1 (browser OIDC), 2 (API key), 3 (device code) or 4 (legacy console)",
-  );
+  expect((error as Error).message).toBe("Sign-in method is not 1 (Mistral account) or 2 (API key)");
   expect((error as Error).message).not.toContain(secret);
 });
 
@@ -3079,36 +2560,19 @@ test("the method prompt accepts the documented env spellings", async () => {
     "spelled-key-123456",
   );
 
+  // The device grant is reachable by spelling it in the env, not by a menu row.
   const token = idToken("sub-1", 2_000_000_000);
   globalThis.fetch = scriptFetch({
     tokens: () => ({ id_token: token, refresh_token: "refresh-1", expires_in: 3_600, token_type: "Bearer" }),
   }) as unknown as typeof fetch;
-  const deviceAnswers = ["yes", "device_code"];
+  process.env.MISTRAL_VIBE_METHOD = "device_code";
   const credentials = await loginPlan({
-    onPrompt: async () => deviceAnswers.shift()!,
+    onPrompt: async () => "yes",
     onDeviceCode: () => { },
     onAuth: () => { },
   });
   expect((credentials as PlanCredentials).access).toBe(token);
 });
-
-for (const value of ["0", "false", "no", "off"]) {
-  test(`VIBE_CLI_OIDC_ENABLED=${value} keeps the legacy console flow`, async () => {
-    process.env.VIBE_CLI_OIDC_ENABLED = value;
-    globalThis.fetch = consoleFetch([]);
-    const prompts: string[] = [];
-    const credentials = await loginPlan({
-      onPrompt: async (prompt) => {
-        prompts.push(prompt.message);
-        return prompt.riskAcknowledgement ? "yes" : "";
-      },
-      onAuth: () => { },
-    });
-    expectApiKey(credentials, "https://console.mistral.ai-key");
-    expect(prompts).toHaveLength(2);
-    expect(prompts[1]).toContain(LOGIN_TEXT.targetTitle);
-  });
-}
 
 test("VIBE_CLI_OIDC_FLOW=device selects the device grant without a method prompt", async () => {
   process.env.VIBE_CLI_OIDC_FLOW = "device";
@@ -3150,7 +2614,7 @@ test("MISTRAL_VIBE_METHOD picks the method without a prompt and rejects junk", a
   process.env.MISTRAL_VIBE_METHOD = "bogus";
   await expect(
     loginPlan({ onPrompt: async () => "yes", onAuth: () => { } }),
-  ).rejects.toThrow("MISTRAL_VIBE_METHOD must be browser_oidc, api_key, device_code, or browser");
+  ).rejects.toThrow("MISTRAL_VIBE_METHOD must be browser_oidc, api_key or device_code");
 });
 
 test("the plugin registers one provider with one login entry", async () => {

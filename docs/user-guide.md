@@ -13,10 +13,18 @@ then an explicit sign-in method. OMP owns the resulting `mistral-vibe` credentia
 
 | Method | What it does | Stored credential |
 |---|---|---|
-| **Browser OIDC** (default) | Authorization code with PKCE at Mistral's issuer; returns to `127.0.0.1:8766/callback` | Validated ID token, rotating refresh token, expiry, tenant and issuer/client binding |
+| **Mistral account** (default) | Authorization code with PKCE at Mistral's issuer; returns to `127.0.0.1:8766/callback`, then asks which organization and workspace to bill | Validated ID token, rotating refresh token, expiry, tenant and issuer/client binding |
 | **Use an API key** | Validates a key you already own against the coding API | The key, stored as an OAuth-shaped credential with `mode: "api_key"` |
-| **Device code** | Explicit OIDC alternative for headless or remote hosts | The same bound OIDC credential shape |
-| **Console key sign-in** | Legacy console PKCE flow that mints a long-lived API key | OAuth-shaped credential with `mode: "api_key"` |
+
+The menu has two rows, as Vibe 3.2.4 does. The device-code grant is still there for
+headless hosts, selected with `MISTRAL_VIBE_METHOD=device_code`; it is not a menu
+row, and the older console-key flow is gone.
+
+After the browser returns, the terminal names the account that was approved and
+asks which organization and workspace to bill. Nothing is stored until that
+answer arrives: a link click alone never adopts whichever account the browser
+happens to hold. `VIBE_CLI_OIDC_ORGANIZATION_ID` and `VIBE_CLI_OIDC_WORKSPACE_ID`
+skip the question for automated hosts.
 
 A failed browser OIDC attempt does not silently mint a key or switch methods.
 
@@ -27,8 +35,7 @@ alone:
 omp login mistral-vibe                                  # asks for the method
 MISTRAL_VIBE_METHOD=browser_oidc omp login mistral-vibe  # browser OIDC
 MISTRAL_VIBE_METHOD=api_key omp login mistral-vibe       # pasted key
-MISTRAL_VIBE_METHOD=device_code omp login mistral-vibe  # headless OIDC
-MISTRAL_VIBE_METHOD=browser omp login mistral-vibe      # legacy console key
+MISTRAL_VIBE_METHOD=device_code omp login mistral-vibe   # headless OIDC
 ```
 
 Create a key by hand at Code › Vibe CLI; the sign-in screen prints
@@ -36,13 +43,8 @@ Create a key by hand at Code › Vibe CLI; the sign-in screen prints
 field. The terminal command does not mask, so its scrollback can retain the line;
 prefer the TUI on a shared screen, and rotate the key if it may have been retained.
 
-The legacy console-key method then asks where to sign in: **1. Mistral AI** for the public
-console, **2. Other** for a self-hosted origin. Enter keeps `MISTRAL_VIBE_CONSOLE`,
-else `https://console.mistral.ai`; the answer comes before any request. OMP's RPC
-login refuses a prompt that is not the risk gate, so it keeps the configured origin
-and never waits for this choice. A self-hosted console works at sign-in; the turn
-API base is separate and fixed at registration (see
-[Configuration](#configuration)).
+OMP's RPC login refuses prompts that are not the risk gate, so it keeps the
+previously configured workspace instead of asking.
 
 | Result | Message |
 |---|---|
@@ -176,7 +178,6 @@ and the public CLI client.
 | Variable | Default | Effect |
 |---|---|---|
 | `MISTRAL_VIBE_BASE` | `https://api.mistral.ai/v1` | API base. Read when the provider registers, so a change needs a restart |
-| `MISTRAL_VIBE_CONSOLE` | `https://console.mistral.ai` | Legacy console-key sign-in origin; an `http(s)` origin without a path |
 | `MISTRAL_VIBE_METHOD` | unset | `browser_oidc`, `api_key`, `device_code`, or legacy `browser`; skips the method question |
 | `MISTRAL_VIBE_VERSION` | `3.2.2` | Version claimed in the metadata and user agent |
 | `MISTRAL_VIBE_PRIVACY` | unset | `strict` drops the four machine fields and keeps the billing block |
@@ -185,7 +186,6 @@ and the public CLI client.
 | `MISTRAL_VIBE_QUOTA` | active agent directory | Meter metadata filename prefix; identity also includes organization/workspace. Old unbound caches are ignored |
 | `MISTRAL_VIBE_UI` | `<active agent dir>/mistral-vibe-ui.json` | Status-row preference path |
 | `MISTRAL_VIBE_STATUS`, `MISTRAL_VIBE_CONTEXT`, `MISTRAL_VIBE_BAR`, `MISTRAL_VIBE_ICON` | unset | Pin the row form, the context suffix, the bar width, or the icon |
-| `VIBE_CLI_OIDC_ENABLED` | enabled | `0`, `false`, `no`, or `off` chooses the legacy console-key default |
 | `VIBE_CLI_OIDC_FLOW` | browser | `device` selects the device-grant default |
 | `VIBE_CLI_OIDC_ISSUER` | `https://auth.mistral.ai` | Issuer for a new browser/device login |
 | `VIBE_CLI_OIDC_CLIENT_ID` | the CLI's public client | Client id for a new login; existing grants retain their binding |
@@ -277,8 +277,7 @@ selected organization and workspace. Strict mode is a fingerprint control, not a
 workspace, the model, and the conversation still reach Mistral.
 
 The provider sends no telemetry of its own. Its traffic goes to the configured API
-base, the console sign-in origin for legacy console-key login, and the OIDC issuer
-for browser/device OIDC.
+base and, at sign-in, the OIDC issuer for browser or device approval.
 Credentials live in OMP's store; the local caches hold no token. The proxy has its
 own `--privacy` flag. See [SECURITY.md](../SECURITY.md).
 

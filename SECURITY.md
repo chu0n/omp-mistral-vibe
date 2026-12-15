@@ -40,9 +40,8 @@ credential the model provider reads:
 
 | Method | Stored credential | Refresh | Tenant |
 |---|---|---|---|
-| Browser OIDC | Signature-validated ID token with issuer/client/audience/subject binding | Rotating refresh token | Organization and workspace discovered at sign-in |
+| Browser OIDC | Signature-validated ID token with issuer/client/audience/subject binding | Rotating refresh token | The account confirms its organization and workspace after the browser returns |
 | Device code | The same bound OIDC credential | Rotating refresh token | Organization and workspace discovered at sign-in |
-| Console key sign-in | Minted API key, stored in OAuth shape with `mode: "api_key"` | None | Not required |
 | Use an API key | Pasted key, stored in OAuth shape with `mode: "api_key"` | None | Not required |
 
 The provider id is `mistral-vibe`, and it is also the one login entry. OMP keys a
@@ -254,10 +253,6 @@ OMP profile rather than relying on strict mode.
   the credential store, transport, session store, and stream watchdog. A
   compromised host or a malicious extension in the same process is outside this
   project's boundary.
-- **Console origin.** `MISTRAL_VIBE_CONSOLE`, `--console`, and the browser row's
-  sign-in-target prompt move browser sign-in. A malicious console can collect the
-  PKCE approval and phish the account holder. Leave them unset, or point them only
-  at a console you trust.
 - **API base.** `MISTRAL_VIBE_BASE` replaces the default API base for the
   extension. OIDC requests require the bound HTTPS origin or an explicit loopback
   capture override. Usage refuses to send a bearer whose audience cannot be

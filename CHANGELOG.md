@@ -22,6 +22,14 @@ counts and acceptance matrices are not repeated here.
 
 ### Changed
 
+- The login menu matches Vibe 3.2.4: **Sign in with your Mistral account**
+  (recommended) and **Use an API key**. The console-key row and the experimental
+  device-code row are gone; the device grant stays reachable through
+  `MISTRAL_VIBE_METHOD=device_code` for headless hosts.
+- After the browser returns, sign-in names the approved account and asks which
+  organization and workspace to bill. Nothing is stored until that answer
+  arrives, so a link click alone cannot adopt an account the user did not choose.
+  `VIBE_CLI_OIDC_ORGANIZATION_ID` / `VIBE_CLI_OIDC_WORKSPACE_ID` skip the question.
 - Native requests use the live model catalogue's default temperature when OMP
   leaves temperature unset. An explicit temperature still wins.
 - A sign-in is filed under its subject and workspace, so several accounts, and

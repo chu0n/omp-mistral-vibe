@@ -102,6 +102,7 @@ export async function startBrowserOidcLogin(
       refresh: tokens.refreshToken,
       expires: claims.exp * 1_000,
       subject: claims.sub,
+      ...(typeof claims.email === "string" && claims.email !== "" ? { email: claims.email } : {}),
       issuer: meta.issuer,
       clientId: settings.clientId,
       audience: settings.audience,

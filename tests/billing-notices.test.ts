@@ -91,42 +91,7 @@ test("a hidden budget warns that the meter is unknown instead of rejecting the k
   expect(messages.some((message) => message.includes("seat meter is unknown"))).toBe(true);
 });
 
-function browserTransport(budget: unknown): typeof fetch {
-  return (async (input: string | URL | Request) => {
-    const url = String(input);
-    if (url === "https://console.mistral.ai/api/vibe/sign-in") {
-      return json({
-        process_id: "synthetic-process",
-        sign_in_url: "https://console.mistral.ai/synthetic-sign-in",
-        poll_url: "https://console.mistral.ai/api/vibe/sign-in/synthetic-process",
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
-      });
-    }
-    if (url === "https://console.mistral.ai/api/vibe/sign-in/synthetic-process") {
-      return json({ status: "completed", exchange_token: "synthetic-exchange" });
-    }
-    if (url === "https://console.mistral.ai/api/vibe/sign-in/synthetic-process/exchange") {
-      return json({ api_key: "synthetic-key" });
-    }
-    if (url.endsWith("/models")) return json({ data: [] });
-    if (url.endsWith("/billing/budget")) return json(budget);
-    if (url.endsWith("/billing/subscription")) return json({ plan_name: "EDU" });
-    throw new Error(`unexpected synthetic request: ${url}`);
-  }) as typeof fetch;
-}
-
-test("a browser key with a hidden budget stores and warns", async () => {
-  const messages: string[] = [];
-  const credentials = await loginPlan({
-    onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "1"),
-    onAuth: () => {},
-    onProgress: (message) => messages.push(message),
-  }, "browser", browserTransport({}));
-  expect(credentials).toMatchObject({ mode: "api_key", access: "synthetic-key" });
-  expect(messages.some((message) => message.includes("seat meter is unknown"))).toBe(true);
-});
-
-const methods = ["browser", "api_key", "device_code"] as const;
+const methods = ["api_key", "device_code"] as const;
 
 function forbiddenFetch(calls: string[]): typeof fetch {
   return (async (input: string | URL | Request) => {
@@ -200,7 +165,6 @@ for (const method of methods) {
           return "yes";
         }
         state.events.push("next");
-        if (method === "browser") return "1";
         throw new Error("after consent");
       },
     }, method, state.transport).catch((caught) => caught as Error);
@@ -236,7 +200,7 @@ test("every repeated login re-prompts for consent", async () => {
     await run();
     counts.push(riskPrompts);
   }
-  expect(counts).toEqual([2, 2, 2]);
+  expect(counts).toEqual(methods.map(() => 2));
 });
 
 test("a host without a consent callback fails before side effects", async () => {

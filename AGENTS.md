@@ -22,6 +22,13 @@ Facts that took a wrong turn once and must not be re-learned by trial:
   and two rows exchanging the same grant trip reuse detection and kill it.
   Sign in again instead: `/login mistral-vibe` → browser OIDC.
 
+## Sign-in
+
+The menu has two rows, as Vibe 3.2.4 does: the Mistral account (browser OIDC) and
+an API key. After the browser returns, the terminal names the approved account and
+asks which organization and workspace to bill; nothing is stored until that answer
+arrives. Headless hosts select the device grant with `MISTRAL_VIBE_METHOD=device_code`.
+
 ## Verify what is loaded
 
 ```sh

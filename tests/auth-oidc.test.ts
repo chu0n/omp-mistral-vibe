@@ -16,6 +16,7 @@ import {
 } from "../extensions/lib/oidc.mjs";
 import { startBrowserOidcLogin } from "../extensions/lib/browser-oidc.js";
 import {
+  LOGIN_TEXT,
   assertPlanCredentialDestination,
   loginPlan,
   refreshPlan,
@@ -658,6 +659,7 @@ test("browser login accepts a hidden budget but rejects identity, catalogue and 
   process.env.MISTRAL_VIBE_TENANT = join(dir, "tenant.json");
   const port = await freePort();
   const redirectUri = `http://127.0.0.1:${port}/callback`;
+  const prompts: string[] = [];
 
   const run = async (overrides: {
     workspaces?: unknown;
@@ -665,11 +667,17 @@ test("browser login accepts a hidden budget but rejects identity, catalogue and 
     budget?: unknown;
     budgetStatus?: number;
     nonce?: string;
+    promptAnswer?: string;
   } = {}) => {
     let nonce = "";
     const warnings: string[] = [];
+    prompts.length = 0;
     return loginPlan({
-      onPrompt: async () => "yes",
+      onPrompt: async (prompt) => {
+        prompts.push(prompt.message);
+        // The accept step after the browser needs a chosen workspace.
+        return prompt.riskAcknowledgement ? "yes" : overrides.promptAnswer ?? "1";
+      },
       onProgress: (message) => warnings.push(message),
       onAuth: (info) => {
         const url = new URL(info.url);
@@ -715,8 +723,20 @@ test("browser login accepts a hidden budget but rejects identity, catalogue and 
     organizationId: "org-1",
     workspaceId: "ws-1",
   });
+  // The browser returns to a confirmation, not straight into a stored credential:
+  // the account is named and the billed workspace is chosen.
+  expect(prompts[0]).toContain("accept the risk");
+  expect(prompts[1]).toContain(LOGIN_TEXT.workspaceTitle);
+  expect(prompts[1]).toMatch(/Signed in as |this account/);
+  expect(prompts[1]).toContain("org-1");
 
   await expect(run({ workspaces: { workspaces: [] } })).rejects.toThrow("no workspace");
+  // Declining or mistyping the accept step ends the sign-in with nothing stored.
+  await expect(run({ promptAnswer: "no" })).rejects.toThrow("no Vibe workspace was selected");
+  expect(tenantForAccess((ok as { access: string }).access)).toEqual({
+    organizationId: "org-1",
+    workspaceId: "ws-1",
+  });
   await expect(run({ models: {} })).rejects.toThrow("catalogue");
   await expect(run({ budget: { detail: "Unauthorized" }, budgetStatus: 401 })).rejects.toThrow("budget");
 

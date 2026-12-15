@@ -18,7 +18,6 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { startBrowserOidcLogin } from "./browser-oidc.js";
-import { browserSignIn, resolveConsoleOrigin } from "./browser-signin.js";
 import { oidcSettings, startDeviceLogin } from "./device-auth.js";
 import { boundedSignal, readBoundedJson } from "./http.js";
 import { OidcError, assertOidcDestination, planRefresh, refreshVerdict, refreshWithBinding } from "./oidc.mjs";
@@ -79,6 +78,8 @@ export interface PlanCredentials {
   audience?: string;
   /** Login nonce; a refreshed ID token may omit it but must repeat it when present. */
   nonce?: string;
+  /** The signed-in account, shown by the host and by the workspace accept step. */
+  email?: string;
   [key: string]: unknown;
 }
 
@@ -129,22 +130,18 @@ function riskPrompt(): string {
   );
 }
 
-/** The sign-in labels: the official wizard wording, plus our experimental fallback. */
+/** The sign-in labels: Vibe 3.2.4's two methods, plus the headless device code. */
 export const LOGIN_TEXT = {
   methodTitle: "Choose your sign in method",
-  browserOidc: "Sign in with browser",
-  browserOidcDetail: "Mistral account approval (OIDC + PKCE)",
-  browser: "Launch browser (legacy console key)",
-  browserDetail: "official console sign-in; mints a long-lived API key",
-  targetTitle: "Choose the client to sign in to",
-  targetMistral: "Mistral AI (recommended) — Sign in to Mistral AI Studio.",
-  targetOther: "Other — a self-hosted or custom console.",
-  targetOrigin: "Console origin (http(s), no path)",
+  browserOidc: "Sign in with your Mistral account",
+  browserOidcDetail: "browser approval with OIDC + PKCE",
   apiKey: "Use an API key",
   recommended: "Recommended",
   apiKeyDetail: "paste a key you already have",
-  deviceCode: "Device code (experimental)",
-  deviceCodeDetail: "headless fallback, undocumented",
+  deviceCode: "Device code",
+  deviceCodeDetail: "headless fallback; also `MISTRAL_VIBE_METHOD=device_code`",
+  workspaceTitle: "Choose organization & workspace",
+  workspaceHint: "Vibe uses the selected workspace for sign-in, models and meters.",
   keyTitle: "Get your Mistral API key",
   keyHint: `Visit ${KEY_URL} to generate or copy your Vibe key`,
   pasteKey: "Paste API key",
@@ -362,7 +359,7 @@ export function planHeaders(tenant?: PlanTenant) {
 }
 
 /** Sign in with one explicit method; OMP registers one login row per method. */
-export type LoginMethod = "browser_oidc" | "browser" | "api_key" | "device_code";
+export type LoginMethod = "browser_oidc" | "api_key" | "device_code";
 
 export interface PlanLoginOptions {
   /** Test seam: a loopback redirect other than the registered Vibe one. */
@@ -384,21 +381,23 @@ export async function loginPlan(
   const send = doFetch ?? callbacks.fetch ?? fetch;
   if (chosen === "api_key") return loginWithApiKey(callbacks, send);
   if (chosen === "device_code") return loginWithDeviceCode(callbacks, send);
-  if (chosen === "browser") return loginWithBrowser(callbacks, send);
   return loginWithBrowserOidc(callbacks, send, options);
 }
 
-/** Vibe's own order: browser, then a pasted key, then the unsupported fallback. */
+/**
+ * Vibe 3.2.4 offers two methods and steers users to the account. The headless
+ * device code stays reachable through `MISTRAL_VIBE_METHOD`, but it is not a
+ * menu row: the previous builds' console-key flow minted a long-lived key and
+ * is gone with the API-key wizard it belonged to.
+ */
 function methodMenu(): string {
   return framed(
     [
       LOGIN_TEXT.methodTitle,
       `1. ${LOGIN_TEXT.browserOidc} (${LOGIN_TEXT.recommended.toLowerCase()}) — ${LOGIN_TEXT.browserOidcDetail}`,
       `2. ${LOGIN_TEXT.apiKey} — ${LOGIN_TEXT.apiKeyDetail}`,
-      `3. ${LOGIN_TEXT.deviceCode} — ${LOGIN_TEXT.deviceCodeDetail}`,
-      `4. ${LOGIN_TEXT.browser} — ${LOGIN_TEXT.browserDetail}`,
     ],
-    "Press Enter for 1, or type 2, 3 or 4.",
+    "Press Enter for 1, or type 2.",
   );
 }
 
@@ -407,13 +406,9 @@ function envMethod(): LoginMethod | undefined {
   const value = process.env.MISTRAL_VIBE_METHOD?.trim().toLowerCase();
   if (value) {
     if (value === "browser_oidc" || value === "api_key" || value === "device_code") return value;
-    // `browser` keeps the legacy console-key behavior it had before OIDC.
-    if (value === "browser") return "browser";
-    throw new Error("MISTRAL_VIBE_METHOD must be browser_oidc, api_key, device_code, or browser");
+    throw new Error("MISTRAL_VIBE_METHOD must be browser_oidc, api_key or device_code");
   }
   if (process.env.VIBE_CLI_OIDC_FLOW?.trim().toLowerCase() === "device") return "device_code";
-  const enabled = process.env.VIBE_CLI_OIDC_ENABLED?.trim().toLowerCase();
-  if (enabled && ["0", "false", "no", "off"].includes(enabled)) return "browser";
   return undefined;
 }
 
@@ -447,11 +442,7 @@ async function chooseMethod(callbacks: PlanLoginCallbacks): Promise<LoginMethod>
     return "browser_oidc";
   }
   if (["2", "api", "api_key", "api key", "key"].includes(choice)) return "api_key";
-  if (["3", "device", "device_code", "device code"].includes(choice)) return "device_code";
-  if (["4", "browser", "legacy", "console", "console_key", "console key"].includes(choice)) {
-    return "browser";
-  }
-  throw new Error("Sign-in method is not 1 (browser OIDC), 2 (API key), 3 (device code) or 4 (legacy console)");
+  throw new Error("Sign-in method is not 1 (Mistral account) or 2 (API key)");
 }
 
 /** Reject a pending consent prompt when its caller abort signal fires. */
@@ -508,55 +499,6 @@ async function askGate(
     signal,
   );
   return typeof answer === "string" ? answer.trim().toLowerCase() : "";
-}
-
-/**
- * Vibe's wizard asks where to sign in on a sub-screen of the browser row:
- * Mistral AI, or a custom console. OMP gives one prompt, so the same choice is
- * asked here, before any request or browser action.
- *
- * OMP's RPC login refuses a prompt that is not the risk gate. That host keeps
- * the configured console (or the default), which is the behavior it had before
- * this choice existed.
- */
-async function signInTarget(
-  callbacks: PlanLoginCallbacks,
-  configured: string | undefined,
-): Promise<string | undefined> {
-  const ask = callbacks.onPrompt;
-  if (!ask) return configured;
-  const menu = framed(
-    [
-      LOGIN_TEXT.targetTitle,
-      `1. ${LOGIN_TEXT.targetMistral}`,
-      `2. ${configured ? `${configured} (configured)` : LOGIN_TEXT.targetOther}`,
-    ],
-    configured
-      ? "Press Enter to keep the configured console, or type 1 for Mistral AI."
-      : "Press Enter for 1, or type 2.",
-  );
-
-  let answer: string;
-  try {
-    answer = await ask({ message: menu, placeholder: "1" });
-  } catch (error) {
-    if (!promptRefused(error, callbacks.signal)) throw error;
-    return configured;
-  }
-
-  const choice = (answer ?? "").trim().toLowerCase();
-  if (choice === "") return configured;
-  if (choice === "1" || choice === "mistral" || choice === "mistral ai") return undefined;
-  if (choice !== "2" && choice !== "other") {
-    throw new Error("Sign-in target is not 1 (Mistral AI) or 2 (another console)");
-  }
-
-  const typed = await ask({
-    message: framed([LOGIN_TEXT.targetOrigin]),
-    placeholder: configured ?? resolveConsoleOrigin(),
-  });
-  if ((typed ?? "").trim() === "") return configured ?? resolveConsoleOrigin();
-  return resolveConsoleOrigin(typed);
 }
 
 /**
@@ -617,7 +559,7 @@ async function loginWithBrowserOidc(
   const credentials = await startBrowserOidcLogin(callbacks, settings, doFetch, {
     redirectUri: options.oidcRedirect,
   });
-  const tenant = await discoverTenant(credentials.access, doFetch, callbacks.signal);
+  const tenant = await chooseLoginWorkspace(callbacks, credentials, doFetch);
   await requireCatalogueAccess(credentials.access, tenant, doFetch, callbacks.signal, "browser");
   const read = await requestQuota(credentials.access, tenant, doFetch, callbacks.signal);
   noteMeter(callbacks, read, "browser");
@@ -625,29 +567,6 @@ async function loginWithBrowserOidc(
   await writeTenant(tenant, credentials.access, credentials.audience);
   callbacks.signal?.throwIfAborted();
   return { ...credentials, tenant };
-}
-
-/** The legacy console flow: browser approval, then a long-lived Vibe key. */
-async function loginWithBrowser(
-  callbacks: PlanLoginCallbacks,
-  doFetch: typeof fetch,
-): Promise<PlanCredentials> {
-  const raw = process.env.MISTRAL_VIBE_CONSOLE?.trim();
-  const configured = raw ? resolveConsoleOrigin(raw) : undefined;
-  callbacks.onProgress?.(LOGIN_TEXT.browserDetail);
-  const key = await browserSignIn({
-    fetch: doFetch,
-    signal: callbacks.signal,
-    onAuth: callbacks.onAuth,
-    onProgress: callbacks.onProgress,
-    consoleOrigin: await signInTarget(callbacks, configured),
-  });
-  await requireCatalogueAccess(key, undefined, doFetch, callbacks.signal, "browser");
-  const read = await requestQuota(key, undefined, doFetch, callbacks.signal);
-  noteMeter(callbacks, read, "browser");
-  callbacks.signal?.throwIfAborted();
-  rememberCredentialTenant(key, undefined);
-  return apiKeyCredentials(key);
 }
 
 /** No link is opened and no request is sent until the account holder types yes. */
@@ -1145,12 +1064,21 @@ function millis(epochSeconds: number): number {
  * Vibe pages 100 at a time up to ten pages and fails when a pinned workspace is
  * absent; it never silently bills a different workspace.
  */
-async function discoverTenant(idToken: string, doFetch: typeof fetch, signal?: AbortSignal): Promise<PlanTenant> {
-  signal?.throwIfAborted();
-  const organizationId = process.env.VIBE_CLI_OIDC_ORGANIZATION_ID?.trim() ?? "";
-  const workspaceId = process.env.VIBE_CLI_OIDC_WORKSPACE_ID?.trim() ?? "";
+interface PlanWorkspace extends PlanTenant {
+  /** The workspace's display name, when the listing returns one. */
+  workspaceName?: string;
+}
+
+/** Every workspace the bearer can reach, up to the issuer's own page limit. */
+async function listPlanWorkspaces(
+  idToken: string,
+  doFetch: typeof fetch,
+  signal?: AbortSignal,
+): Promise<PlanWorkspace[]> {
   const headers = { authorization: `Bearer ${idToken}`, accept: "application/json" };
-  let first: Record<string, unknown> | undefined;
+  const usable = (w: Record<string, unknown>) =>
+    typeof w.id === "string" && typeof w.organization_id === "string";
+  const found: PlanWorkspace[] = [];
   for (let page = 0; page < 10; page += 1) {
     signal?.throwIfAborted();
     const response = await doFetch(
@@ -1162,22 +1090,86 @@ async function discoverTenant(idToken: string, doFetch: typeof fetch, signal?: A
     }
     const payload = (await readBoundedJson(response)) as { workspaces?: Array<Record<string, unknown>> };
     signal?.throwIfAborted();
-    const workspaces = Array.isArray(payload.workspaces) ? payload.workspaces : [];
-    const usable = (w: Record<string, unknown>) =>
-      typeof w.id === "string" && typeof w.organization_id === "string";
-    first ??= workspaces.find(usable);
-    // A malformed first row must not become the string "undefined" in every header.
-    const chosen =
-      (workspaceId && workspaces.find((w) => usable(w) && w.id === workspaceId)) ||
-      (!workspaceId && organizationId &&
-        workspaces.find((w) => usable(w) && w.organization_id === organizationId)) ||
-      (!workspaceId && !organizationId && workspaces.find(usable));
-    if (chosen) return { organizationId: String(chosen.organization_id), workspaceId: String(chosen.id) };
-    if (workspaces.length < 100) break;
+    const rows = Array.isArray(payload.workspaces) ? payload.workspaces : [];
+    for (const row of rows) {
+      if (!usable(row)) continue;
+      found.push({
+        organizationId: String(row.organization_id),
+        workspaceId: String(row.id),
+        ...(typeof row.name === "string" ? { workspaceName: row.name } : {}),
+      });
+    }
+    if (rows.length < 100) break;
   }
-  if (workspaceId) throw new Error("Pinned Vibe workspace is not accessible");
-  if (organizationId) throw new Error("No accessible Vibe workspace in the pinned organization");
-  if (first) return { organizationId: String(first.organization_id), workspaceId: String(first.id) };
+  return found;
+}
+
+function pinnedWorkspace(workspaces: PlanWorkspace[]): PlanWorkspace | undefined {
+  const organizationId = process.env.VIBE_CLI_OIDC_ORGANIZATION_ID?.trim() ?? "";
+  const workspaceId = process.env.VIBE_CLI_OIDC_WORKSPACE_ID?.trim() ?? "";
+  if (workspaceId) {
+    const match = workspaces.find((w) => w.workspaceId === workspaceId);
+    if (!match) throw new Error("Pinned Vibe workspace is not accessible");
+    return match;
+  }
+  if (organizationId) {
+    const match = workspaces.find((w) => w.organizationId === organizationId);
+    if (!match) throw new Error("No accessible Vibe workspace in the pinned organization");
+    return match;
+  }
+  return undefined;
+}
+
+/**
+ * The accept step Vibe's wizard shows after the browser returns: which account
+ * was approved, and which organization and workspace to bill. Without it, a
+ * link click silently adopts whichever account the browser holds.
+ */
+async function chooseLoginWorkspace(
+  callbacks: PlanLoginCallbacks,
+  credentials: PlanCredentials,
+  doFetch: typeof fetch,
+): Promise<PlanWorkspace> {
+  const workspaces = await listPlanWorkspaces(credentials.access, doFetch, callbacks.signal);
+  if (workspaces.length === 0) throw new Error("Vibe account has no workspace to bill");
+  const pinned = pinnedWorkspace(workspaces);
+  if (pinned) return pinned;
+  const ask = callbacks.onPrompt;
+  const first = workspaces[0]!;
+  if (!ask) return first;
+  const who = credentials.email ?? credentials.subject ?? "this account";
+  // One line per row: the workspace name when the listing has one, and the
+  // organisation id that scopes it. No extra request just to decorate a label.
+  const lines = workspaces.map((w, index) =>
+    `${index + 1}. ${w.workspaceName ?? w.workspaceId} · ${w.organizationId}`);
+  let answer: string;
+  try {
+    answer = await ask({
+      message: framed(
+        [`Signed in as ${who}.`, LOGIN_TEXT.workspaceTitle, ...lines, LOGIN_TEXT.workspaceHint],
+        `Press Enter for 1, or type a number (1-${workspaces.length}).`,
+      ),
+      placeholder: "1",
+    });
+  } catch (error) {
+    if (!promptRefused(error, callbacks.signal)) throw error;
+    return first;
+  }
+  const choice = (answer ?? "").trim();
+  if (choice === "") return first;
+  const index = Number.parseInt(choice, 10);
+  if (!Number.isInteger(index) || index < 1 || index > workspaces.length) {
+    throw new Error("Sign-in cancelled: no Vibe workspace was selected");
+  }
+  return workspaces[index - 1]!;
+}
+
+async function discoverTenant(idToken: string, doFetch: typeof fetch, signal?: AbortSignal): Promise<PlanTenant> {
+  const workspaces = await listPlanWorkspaces(idToken, doFetch, signal);
+  const pinned = pinnedWorkspace(workspaces);
+  if (pinned) return { organizationId: pinned.organizationId, workspaceId: pinned.workspaceId };
+  const first = workspaces[0];
+  if (first) return { organizationId: first.organizationId, workspaceId: first.workspaceId };
   throw new Error("Vibe account has no workspace to bill");
 }
 

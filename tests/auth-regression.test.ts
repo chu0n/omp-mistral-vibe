@@ -3,7 +3,6 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { join } from "node:path";
 import { DEFAULT_BINDING } from "../extensions/lib/oidc.mjs";
 import { createSigner } from "./fixtures/oidc.mjs";
-import { browserSignIn } from "../extensions/lib/browser-signin.js";
 import { createPlanProvider, identifyCredential, PLAN_PROVIDER_ID } from "../extensions/lib/provider.js";
 import {
   cachedTenantForAccess, forgetCredentialBindings, loginPlan, OAuthInvalidGrantError, persistPlanAudience,
@@ -137,7 +136,7 @@ function transport(handler?: (url: string, init?: RequestInit) => Response | und
   }) as typeof fetch;
 }
 
-for (const method of ["api_key", "browser", "device_code"] satisfies LoginMethod[]) {
+for (const method of ["api_key", "device_code"] satisfies LoginMethod[]) {
   for (const finalResponse of ["budget", "subscription"]) {
     test(`${method} cancellation during final ${finalResponse} rejects without metadata writes`, async () => {
       const controller = new AbortController();
@@ -513,16 +512,6 @@ test("refresh cancellation during JWKS validation never spends rotating token", 
   await expect(refreshPlan(credentials(), controller.signal, send)).rejects.toThrow("synthetic cancellation");
   expect(tokenCalls).toBe(0);
   expect(readdirSync(root)).toEqual([]);
-});
-
-test("browser exchange never returns a key after response-body cancellation", async () => {
-  const controller = new AbortController();
-  await expect(browserSignIn({
-    signal: controller.signal, onAuth() { }, fetch: transport((url) => {
-      if (!url.endsWith("/exchange")) return undefined;
-      return abortingJson(controller, { api_key: "synthetic-key" });
-    })
-  })).rejects.toThrow("synthetic cancellation");
 });
 
 test("a dropped rotating response keeps the grant for OMP's next attempt", async () => {
