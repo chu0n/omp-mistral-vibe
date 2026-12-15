@@ -93,7 +93,9 @@ Restarting cannot make that recorded old grant safe to replay.
 
 Quarantine stores digests or a flag on the proxy's existing credential,
 not a plaintext native refresh token. It is safety state, not a disposable usage
-cache: do not delete it to retry an old grant. Sign in afresh instead.
+cache: do not delete it to retry an old grant. Sign in afresh instead; that
+removes the marker. Markers no stored credential maps to are inert and may be
+deleted after `/logout`.
 
 A lost rotation response cannot be recovered atomically by this plugin; one fresh sign-in
 may be needed. OMP can also block a provider temporarily after a refresh failure.

@@ -192,17 +192,26 @@ order is deliberate and the failure is reported without spending the token:
 Vibe tenant is not cached (<detail>). Run /login mistral-vibe again; the refresh token was not used.
 ```
 
-An uncertain refresh also quarantines that grant locally. A temporary OMP block
-expiring does not make the grant safe to retry. Do not delete quarantine state or
-copy the old grant to another profile to bypass it; use a fresh sign-in.
-A read-only profile or credential directory must be made writable before refresh.
+Before every token POST the provider writes
+`mistral-vibe-refresh-quarantine.<account>.json` in the profile directory. The
+file holds a digest of the grant being spent, never the token. Until a fresh
+sign-in or a newer grant replaces it, that grant is never sent again. A temporary
+OMP block expiring does not make the grant safe to retry. Do not delete a marker
+or copy the old grant to another profile to bypass it; use a fresh sign-in, which
+removes the marker for that account. A marker is only read while a stored
+credential maps to it, so files left by other workspaces, profiles, or a logged-out
+account are inert. Once `/logout` removed every `mistral-vibe` credential, the
+files can be deleted. A read-only profile directory must be made writable before
+refresh.
 
 A refresh that throws makes OMP block the provider for five minutes, with scope
 `oauth-refresh-failure`. While the block is active, OMP answers
 `No API key found for mistral-vibe` without calling Mistral. The block is the
-common cause of that message, and it lapses on its own.
+common cause of that message, and it lapses on its own. Wait five minutes, or
+sign in again: a successful sign-in replaces the credential and clears the block.
+No extra tool is needed for that.
 
-Inspect the rows:
+Optional, with the `sqlite3` command-line tool installed, inspect the rows:
 
 ```sh
 sqlite3 "$HOME/.omp/agent/agent.db" \
@@ -216,8 +225,7 @@ sqlite3 "$env:USERPROFILE\.omp\agent\agent.db" `
 
 `blocked_until_ms` is an absolute time, so compare it with the current epoch in
 milliseconds rather than with a duration. Narrow the listing with
-`where provider_key = 'mistral-vibe'`. The `sqlite3` tool is a prerequisite for
-this check.
+`where provider_key = 'mistral-vibe'`.
 
 Clearing a block is a local operation and does not repair a credential:
 

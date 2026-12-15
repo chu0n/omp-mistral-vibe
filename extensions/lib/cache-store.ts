@@ -49,17 +49,23 @@ export function cacheStoreScope(path: string): string {
 }
 
 /**
- * Create missing tables on every open where they are absent, so deleting the
- * store file recovers on the next write instead of caching a stale assumption.
+ * Create missing tables and singleton rows on every open where they are
+ * absent, so deleting the store file or dying between its setup statements
+ * recovers on the next write. A healthy store is only read here.
  */
 function ensureSchema(db: Database): void {
   const present = db
     .query(
       "SELECT name FROM sqlite_master WHERE type = 'table' " +
-        "AND name IN ('cache_sequence', 'cache_scopes', 'cache_floor')",
+      "AND name IN ('cache_sequence', 'cache_scopes', 'cache_floor')",
     )
     .all() as Array<{ name: string }>;
-  if (present.length === 3) return;
+  if (present.length === 3) {
+    const rows = db
+      .query("SELECT (SELECT count(*) FROM cache_sequence) + (SELECT count(*) FROM cache_floor) AS n")
+      .get() as { n: number };
+    if (rows.n === 2) return;
+  }
   db.exec(
     "CREATE TABLE IF NOT EXISTS cache_sequence (id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL)",
   );
@@ -109,7 +115,7 @@ async function acquire(
   signal?: AbortSignal,
 ): Promise<Database | undefined> {
   const deadline = performance.now() + CONTENTION_BUDGET_MS;
-  for (;;) {
+  for (; ;) {
     signal?.throwIfAborted();
     let db: Database | undefined;
     try {
@@ -209,8 +215,8 @@ export async function withStoreLock<T>(
     record(scope, generation) {
       db.query(
         "INSERT INTO cache_scopes (scope, generation, updated_at) VALUES (?, ?, ?) " +
-          "ON CONFLICT(scope) DO UPDATE SET generation = MAX(cache_scopes.generation, excluded.generation), " +
-          "updated_at = excluded.updated_at",
+        "ON CONFLICT(scope) DO UPDATE SET generation = MAX(cache_scopes.generation, excluded.generation), " +
+        "updated_at = excluded.updated_at",
       ).run(scope, generation, now);
     },
   };
@@ -239,7 +245,7 @@ export async function withStoreLock<T>(
     db.query("DELETE FROM cache_scopes WHERE updated_at < ?").run(now - EVIDENCE_TTL_MS);
     db.query(
       "DELETE FROM cache_scopes WHERE scope IN " +
-        "(SELECT scope FROM cache_scopes ORDER BY updated_at DESC LIMIT -1 OFFSET ?)",
+      "(SELECT scope FROM cache_scopes ORDER BY updated_at DESC LIMIT -1 OFFSET ?)",
     ).run(MAX_EVIDENCE_SCOPES);
 
     db.exec("COMMIT");

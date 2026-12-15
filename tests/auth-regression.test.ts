@@ -147,7 +147,8 @@ for (const method of ["api_key", "browser", "device_code"] satisfies LoginMethod
         if (!url.endsWith(`/billing/${finalResponse}`)) return undefined;
         return abortingJson(controller, finalResponse === "budget" ? budget : { plan_name: "synthetic-plan" });
       });
-      await expect(loginPlan({ signal: controller.signal, onAuth() {},
+      await expect(loginPlan({
+        signal: controller.signal, onAuth() { },
         onPrompt: async (prompt) => prompt.riskAcknowledgement ? "yes" : method === "api_key" ? "synthetic-key" : "",
       }, method, send)).rejects.toThrow("synthetic cancellation");
       expect(sawBudget).toBe(true);
@@ -169,8 +170,8 @@ test("device sign-in stores the grant when the budget block is absent", async ()
   const credentials = await loginPlan({
     onPrompt: async () => "yes",
     onProgress: (message) => warning.push(message),
-    onDeviceCode: () => {},
-    onAuth: () => {},
+    onDeviceCode: () => { },
+    onAuth: () => { },
   }, "device_code", send);
   expect(credentials).toMatchObject({
     issuer: signer.issuer,
@@ -236,7 +237,7 @@ test("a refresh killed after the POST leaves one account-scoped pending marker",
     if (!url.endsWith("/token")) return undefined;
     tokenCalls += 1;
     reached.resolve();
-    return new Promise<Response>(() => {}) as unknown as Response;
+    return new Promise<Response>(() => { }) as unknown as Response;
   });
   const pending = refreshPlan(credentials(), undefined, stalled);
   await reached.promise;
@@ -255,9 +256,9 @@ test("a stale marker permits a non-rotating success and clears that marker", asy
   const ambiguous = transport((url) => url.endsWith("/token")
     ? new Response("{", { status: 200 })
     : undefined);
-  await refreshPlan(credentials(), undefined, ambiguous).catch(() => {});
+  await refreshPlan(credentials(), undefined, ambiguous).catch(() => { });
   expect(refreshQuarantineFiles()).toHaveLength(1);
-  await refreshPlan(credentials({ refresh: "synthetic-second" }), undefined, ambiguous).catch(() => {});
+  await refreshPlan(credentials({ refresh: "synthetic-second" }), undefined, ambiguous).catch(() => { });
   expect(refreshQuarantineFiles()).toHaveLength(1);
 
   const next = await refreshPlan(
@@ -299,7 +300,7 @@ test("one subject's workspace markers stay independent and bounded", async () =>
   const ambiguous = transport((url) => url.endsWith("/token")
     ? new Response("{", { status: 200 })
     : undefined);
-  await refreshPlan(credentials(), undefined, ambiguous).catch(() => {});
+  await refreshPlan(credentials(), undefined, ambiguous).catch(() => { });
   const [fileA] = refreshQuarantineFiles();
   expect(fileA).toBeString();
 
@@ -308,7 +309,7 @@ test("one subject's workspace markers stay independent and bounded", async () =>
     orgId: tenantB.organizationId,
     projectId: tenantB.workspaceId,
     refresh: "synthetic-b",
-  }), undefined, ambiguous).catch(() => {});
+  }), undefined, ambiguous).catch(() => { });
   const afterBoth = refreshQuarantineFiles();
   expect(afterBoth).toHaveLength(2);
   expect(afterBoth).toContain(fileA as string);
@@ -333,7 +334,7 @@ test("malformed pending state fails closed without a token POST", async () => {
   const ambiguous = transport((url) => url.endsWith("/token")
     ? new Response("{", { status: 200 })
     : undefined);
-  await refreshPlan(credentials(), undefined, ambiguous).catch(() => {});
+  await refreshPlan(credentials(), undefined, ambiguous).catch(() => { });
   const [file] = refreshQuarantineFiles();
   expect(file).toBeString();
   const malformed = [
@@ -354,18 +355,41 @@ test("malformed pending state fails closed without a token POST", async () => {
   }
 });
 
+test("a digest-less marker from a pre-release build blocks refresh until sign-in", async () => {
+  const ambiguous = transport((url) => url.endsWith("/token")
+    ? new Response("{", { status: 200 })
+    : undefined);
+  await refreshPlan(credentials(), undefined, ambiguous).catch(() => { });
+  const [file] = refreshQuarantineFiles();
+  writeFileSync(join(root, "profile-a", file as string), JSON.stringify({ version: 1, reason: "REFRESH_UNKNOWN" }));
+  let tokenCalls = 0;
+  await expect(refreshPlan(credentials({ refresh: "synthetic-other" }), undefined, transport((url) => {
+    if (url.endsWith("/token")) tokenCalls += 1;
+    return undefined;
+  }))).rejects.toThrow("previous rotation outcome was unconfirmed");
+  expect(tokenCalls).toBe(0);
+
+  await loginPlan({
+    onPrompt: async () => "yes",
+    onProgress: () => { },
+    onDeviceCode: () => { },
+    onAuth: () => { },
+  }, "device_code", transport());
+  expect(refreshQuarantineFiles()).toHaveLength(0);
+});
+
 test("fresh sign-in clears the account's pending marker", async () => {
   const ambiguous = transport((url) => url.endsWith("/token")
     ? new Response("{", { status: 200 })
     : undefined);
-  await refreshPlan(credentials(), undefined, ambiguous).catch(() => {});
+  await refreshPlan(credentials(), undefined, ambiguous).catch(() => { });
   expect(refreshQuarantineFiles()).toHaveLength(1);
 
   const signedIn = await loginPlan({
     onPrompt: async () => "yes",
-    onProgress: () => {},
-    onDeviceCode: () => {},
-    onAuth: () => {},
+    onProgress: () => { },
+    onDeviceCode: () => { },
+    onAuth: () => { },
   }, "device_code", transport());
   expect(signedIn.subject).toBe("synthetic-subject");
   expect(refreshQuarantineFiles()).toHaveLength(0);
@@ -507,10 +531,12 @@ test("refresh cancellation during budget validation never spends rotating token"
 
 test("browser exchange never returns a key after response-body cancellation", async () => {
   const controller = new AbortController();
-  await expect(browserSignIn({ signal: controller.signal, onAuth() {}, fetch: transport((url) => {
-    if (!url.endsWith("/exchange")) return undefined;
-    return abortingJson(controller, { api_key: "synthetic-key" });
-  }) })).rejects.toThrow("synthetic cancellation");
+  await expect(browserSignIn({
+    signal: controller.signal, onAuth() { }, fetch: transport((url) => {
+      if (!url.endsWith("/exchange")) return undefined;
+      return abortingJson(controller, { api_key: "synthetic-key" });
+    })
+  })).rejects.toThrow("synthetic cancellation");
 });
 
 test("refresh never replays a rotating token after a dropped response", async () => {

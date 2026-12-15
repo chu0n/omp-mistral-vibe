@@ -240,6 +240,9 @@ function refreshQuarantined(credentials: PlanCredentials, tenant: PlanTenant | u
   }
   try {
     const attempt = JSON.parse(raw) as { version?: unknown; grant?: unknown; reason?: unknown };
+    // Pre-release builds wrote account-wide markers without a digest. Such a
+    // record cannot clear the stored grant, so it blocks until a fresh sign-in.
+    if (attempt?.version === 1 && !("grant" in attempt) && typeof attempt.reason === "string") return true;
     if (
       attempt?.version !== 1 ||
       typeof attempt.grant !== "string" ||
@@ -400,9 +403,9 @@ function quotaCache(access: string, tenant?: PlanTenant): string {
 export function planHeaders(tenant?: PlanTenant) {
   return tenant
     ? {
-        "x-external-organization-id": tenant.organizationId,
-        "x-external-workspace-id": tenant.workspaceId,
-      }
+      "x-external-organization-id": tenant.organizationId,
+      "x-external-workspace-id": tenant.workspaceId,
+    }
     : {};
 }
 
@@ -625,7 +628,7 @@ async function requireCatalogueAccess(
     headers,
     signal: boundedSignal(signal),
   });
-  await response.body?.cancel().catch(() => {});
+  await response.body?.cancel().catch(() => { });
   if (!response.ok) {
     throw new Error(
       `Vibe plan ${noun} sign-in was rejected by the authenticated model catalogue (HTTP ${response.status}). The credential was not stored.`,
@@ -870,7 +873,7 @@ export async function refreshPlan(
     hostTenant ??
     credentials.tenant ??
     readTenant(credentials.access) ??
-      (await tenantBeforeRefresh(credentials.access, send, signal));
+    (await tenantBeforeRefresh(credentials.access, send, signal));
   if (refreshQuarantined(credentials, tenant)) {
     throw refreshAmbiguous("the previous rotation outcome was unconfirmed");
   }
@@ -996,7 +999,7 @@ async function readBudget(
       if (response.status === 429 || response.status >= 500) {
         detail = `HTTP ${response.status}`;
         if (attempt === BUDGET_ATTEMPTS - 1) break;
-        await response.body?.cancel().catch(() => {});
+        await response.body?.cancel().catch(() => { });
         try {
           await delay(budgetRetryMs(response.headers, BUDGET_RETRY_FLOOR_MS * 2 ** attempt), undefined, {
             signal: readSignal,
@@ -1028,7 +1031,7 @@ async function readBudget(
         }
         // The socket failed after the headers: the GET is safe to retry, and
         // the interrupted body must not keep the connection alive.
-        await response.body?.cancel().catch(() => {});
+        await response.body?.cancel().catch(() => { });
         detail = "network error";
         if (attempt === BUDGET_ATTEMPTS - 1) break;
         try {
@@ -1104,8 +1107,8 @@ export async function requestQuota(
   if (budgetAmount <= 0) return { outcome: "unentitled" };
   const api =
     budget.api_budget !== null &&
-    typeof budget.api_budget === "object" &&
-    !Array.isArray(budget.api_budget)
+      typeof budget.api_budget === "object" &&
+      !Array.isArray(budget.api_budget)
       ? budget.api_budget as Record<string, unknown>
       : undefined;
   const quota: PlanQuota = {

@@ -288,23 +288,29 @@ next normal read with no selected credential clears the meter. Immediate idle-ro
 clearing is not guaranteed: the host's `credential_disabled` event excludes user
 removal.
 
-To remove the plugin, then this plugin's metadata caches in the active profile:
+To remove the plugin, then this plugin's local files in the active profile:
 
 ```sh
 omp plugin uninstall omp-mistral-vibe
-rm -f "<active agent dir>"/mistral-vibe-tenant*.json "<active agent dir>"/mistral-vibe-quota*.json
+rm -f "<active agent dir>"/mistral-vibe-* "$HOME/.omp/mistral-vibe-ui.json"
 ```
 
 ```powershell
 omp plugin uninstall omp-mistral-vibe
-Remove-Item "<active agent dir>\mistral-vibe-tenant*.json" -ErrorAction SilentlyContinue
-Remove-Item "<active agent dir>\mistral-vibe-quota*.json" -ErrorAction SilentlyContinue
+Remove-Item "<active agent dir>\mistral-vibe-*" -ErrorAction SilentlyContinue
+Remove-Item "$env:USERPROFILE\.omp\mistral-vibe-ui.json" -ErrorAction SilentlyContinue
 ```
+
+`mistral-vibe-*` covers the tenant, quota and catalogue caches, the catalogue
+coordination file `mistral-vibe-catalog.sqlite`, and refresh markers
+`mistral-vibe-refresh-quarantine.*.json`. Delete the refresh markers only after
+`/logout`; while a credential is stored they stop a possibly spent grant from
+being sent again.
 
 | Step | Effect |
 |---|---|
 | `omp plugin uninstall omp-mistral-vibe` | OMP stops loading the provider, hooks, and command |
-| Remove the cache files | The next read refreshes metadata; browser and device OIDC retain their credential-bound tenant |
+| Remove the local files | The next read refreshes metadata; browser and device OIDC retain their credential-bound tenant |
 | `/logout` first, if desired | The credential does not stay in OMP's store after the plugin is gone |
 
 Two consequences matter during cleanup. The credential is independent of the
@@ -313,8 +319,8 @@ removed. Deleting a tenant cache does not strip the tenant carried by a stored
 device credential or its standard organization/project fields; if neither
 survives and no identity-bound cache exists, tenant recovery may need discovery
 during refresh or a new sign-in. API-key credentials never need tenant headers.
-If `MISTRAL_VIBE_TENANT` or `MISTRAL_VIBE_QUOTA` was set, remove the scoped files
-matching those prefixes.
+If `MISTRAL_VIBE_TENANT`, `MISTRAL_VIBE_QUOTA`, `MISTRAL_VIBE_CATALOG` or
+`MISTRAL_VIBE_UI` was set, remove the files matching those prefixes.
 
 ## Platform notes
 

@@ -4,9 +4,9 @@ import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/register-buil
 import type { ResolvedApiKey, UsageReport } from "@oh-my-pi/pi-ai";
 import { MAX_TOKENS_FLAG, createPlanStream } from "./lib/native.js";
 import { usageCredentialKey } from "./lib/usage.js";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
   PLAN_PROVIDER_ID,
   cancelPlanDiscovery,
@@ -20,6 +20,7 @@ import {
   planHeaders,
   readQuota,
   cachedTenantForAccess,
+  replaceCacheFile,
   type PlanQuota,
 } from "./lib/plan.js";
 import { privacyMode } from "./lib/request.js";
@@ -117,7 +118,7 @@ export async function migrateLegacyKey(ctx: CommandContext): Promise<void> {
 }
 
 /** One model provider and one login entry, no child process. */
-export default function (pi: ExtensionAPI): void {
+export default function(pi: ExtensionAPI): void {
   pi.registerFlag(MAX_TOKENS_FLAG, {
     description: "Explicit output token cap for Mistral Vibe requests",
     type: "string",
@@ -170,7 +171,7 @@ export default function (pi: ExtensionAPI): void {
         if (revision !== sessionRevision) return undefined;
         return resolved?.apiKey ? host.modelRegistry?.refreshRuntimeProviders?.("online") : undefined;
       })
-      .catch(() => {});
+      .catch(() => { });
     if (ctx.hasUI) await paint(host);
   };
   pi.on("session_start", async (_event, ctx) => {
@@ -414,7 +415,7 @@ async function nativeQuota(
     // A credential row can keep its id while moving to another workspace.
     const current = await withDeadline(resolveSelectedKey(ctx), Math.max(0, deadline - Date.now()), undefined);
     if (!current?.apiKey || !sameSelection(resolved, current) ||
-        usageCredentialKey("", cachedTenantForAccess(current.apiKey)) !== credentialScope) {
+      usageCredentialKey("", cachedTenantForAccess(current.apiKey)) !== credentialScope) {
       selected(undefined);
       return undefined;
     }
@@ -529,11 +530,7 @@ function displayPrefs(): DisplayPrefs {
 }
 
 function saveDisplayPrefs(patch: Partial<DisplayPrefs>): void {
-  const file = displayFile();
-  const next = { ...savedDisplay(), ...patch };
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(next)}
-`, { mode: 0o600 });
+  replaceCacheFile(displayFile(), `${JSON.stringify({ ...savedDisplay(), ...patch })}\n`);
 }
 
 /** Full bar below this width; Vibe collapses to one battery cell on narrow terminals. */
@@ -798,7 +795,7 @@ async function probe(url: string, key: string | undefined): Promise<string> {
       },
       signal: boundedSignal(),
     });
-    await response.body?.cancel().catch(() => {});
+    await response.body?.cancel().catch(() => { });
     if (response.status === 520) return "HTTP 520 (Cloudflare outage)";
     return `HTTP ${response.status}`;
   } catch {

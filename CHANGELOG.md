@@ -30,6 +30,9 @@ counts and acceptance matrices are not repeated here.
   instead of reporting an invalid API key. OMP still owns credential recovery.
 - The footer discards a pending quota read if the selected workspace changes,
   even when OMP keeps the same credential row.
+- A refresh marker left by a pre-release build now reports the unconfirmed
+  rotation and asks for `/login`, instead of claiming the profile is unreadable.
+- The uninstall guide lists every local file the plugin writes.
 
 ## [0.4.0] - 2026-12-13
 

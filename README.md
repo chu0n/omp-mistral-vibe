@@ -115,7 +115,8 @@ OMP hiding an unauthenticated OAuth provider, not an install failure.
 - Paints the seat meter from OMP's native usage cache and shapes every request to
   match Vibe CLI 3.2.2, including greedy sampling, typed thinking, and reasoning
   clamping. Missing token usage stays unknown rather than becoming a free turn.
-- Ships an optional standalone proxy for clients that cannot load an extension.
+- The repository also holds an optional standalone proxy for clients that cannot
+  load an extension. It is source-only and not part of the npm package.
 
 ## Two allowances, one request
 

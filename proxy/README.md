@@ -170,7 +170,7 @@ endpoints.
 
 ```sh
 node main.mjs serve
-node main.mjs serve --port 9000 --token "$(openssl rand -hex 24)"
+node main.mjs serve --port 9000 --token "$(node -p "require('node:crypto').randomBytes(24).toString('hex')")"
 ```
 
 The startup banner names the bind address, upstream, shape, thinking mode, privacy

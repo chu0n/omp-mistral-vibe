@@ -555,6 +555,24 @@ test("deleting the coordination store recreates its schema", async () => {
   expect(ids(key)).toEqual(["newer"]);
 });
 
+test("a store missing its counter rows repairs them before allocating", async () => {
+  const key = "store-rows-key";
+  await fetchLiveCatalogue(key, {}, catalogueResponse(["before"]));
+  const damaged = new Database(cacheStoreFile(cachePath(key)));
+  damaged.exec("DELETE FROM cache_sequence; DELETE FROM cache_floor");
+  damaged.close();
+
+  await fetchLiveCatalogue(key, {}, catalogueResponse(["after"]));
+  await fetchLiveCatalogue(key, {}, catalogueResponse(["newer"]));
+  expect(ids(key)).toEqual(["newer"]);
+  const check = new Database(cacheStoreFile(cachePath(key)));
+  const sequence = check.query("SELECT value FROM cache_sequence WHERE id = 1").get() as { value: number } | null;
+  const floor = check.query("SELECT value FROM cache_floor WHERE id = 1").get() as { value: number } | null;
+  check.close();
+  expect(sequence?.value).toBeGreaterThan(1);
+  expect(floor).not.toBeNull();
+});
+
 test("contended coordination yields to the event loop and honors cancellation", async () => {
   const key = "key-proc-heartbeat";
   await fetchLiveCatalogue(key, {}, catalogueResponse(["before"]));
