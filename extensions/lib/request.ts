@@ -154,11 +154,12 @@ export function shapeRequestBody(
     for (const field of MACHINE_FIELDS) delete metadata[field];
   }
   const shaped: ChatPayload = { ...body, metadata: { ...metadata, ...turn, session_id: sessionId } };
-  // Vibe sends parallel_tool_calls only with tools, and sends neither of these
-  // host-side cache/usage hints.
-  if (!Array.isArray(shaped.tools) || shaped.tools.length === 0) delete shaped.parallel_tool_calls;
+  // Vibe 3.2.4 sends neither parallel_tool_calls (not even with 13 tools) nor
+  // prompt_cache_key. It does ask for the stream's usage chunk, so OMP's own
+  // usage accounting has the numbers the CLI reports.
+  delete shaped.parallel_tool_calls;
   delete shaped.prompt_cache_key;
-  delete shaped.stream_options;
+  if (shaped.stream_options === undefined) shaped.stream_options = { include_usage: true };
   // The CLI sends temperature 1 on every Mistral call; OMP leaves it unset.
   if (shaped.temperature === undefined) shaped.temperature = 1;
   // Vibe forces greedy sampling to full nucleus: some hosts default top_p < 1,

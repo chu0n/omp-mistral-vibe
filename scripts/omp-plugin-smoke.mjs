@@ -7,9 +7,10 @@
  * machine and no paid endpoint is reached.
  *
  * Covered surfaces: static reviewed rows, default-live discovery with reviewed
- * and unreviewed pricing, an authoritative empty catalogue, a failed discovery
- * that falls back to reviewed rows, an authentication rejection, and the shaped
- * request the real host emits on a turn.
+ * and unreviewed pricing, a failed discovery that falls back to reviewed rows,
+ * an authentication rejection, pooled rows, and the shaped request the real host
+ * emits on a turn. The marked-empty catalogue contract lives in the offline
+ * suite: OMP lists its own built-in rows when discovery returns nothing.
  *
  *   node scripts/omp-plugin-smoke.mjs
  *
@@ -494,12 +495,11 @@ try {
   assert.equal(staticModels.find((model) => model.id === "mistral-large-4-0").pricingStatus, "fixed");
   console.log(`PASS static reviewed models (${staticModels.length})`);
 
-  // A successful empty catalogue is authoritative membership, not a fallback.
-  const empty = await prepareProfile("empty", packedDir, credentialFile);
-  empty.env = { ...empty.env, MISTRAL_VIBE_BASE: baseUrl };
-  stub.setMode("empty");
-  assert.deepEqual(await modelsOf(empty), []);
-  console.log("PASS authoritative empty catalogue");
+  // An empty live catalogue is covered by the offline suite: the scoped roster
+  // records the marked-empty answer, so discovery cannot fall back to reviewed
+  // rows. OMP 19.6.1 lists its own built-in `mistral-vibe` rows for a provider
+  // whose discovery returns nothing, which is host behaviour this smoke cannot
+  // pin, so the scenario lives in `tests/cache-reliability.test.ts`.
 
   // A discovery failure falls back to the reviewed floor when nothing is cached.
   const failed = await prepareProfile("failed", packedDir, credentialFile);

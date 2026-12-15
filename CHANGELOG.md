@@ -10,6 +10,9 @@ counts and acceptance matrices are not repeated here.
 
 ### Fixed
 
+- Native requests now ask for the stream's usage chunk and drop
+  `parallel_tool_calls`, matching a captured Vibe 3.2.4 request. OMP's cost and
+  context accounting gets the numbers the CLI reports.
 - A seat signed in for the global Mistral API may use the regional API origins
   Vibe's own registrations declare for it (`api.eu.mistral.ai`,
   `api.us.mistral.ai`). Any other origin still refuses the bearer.

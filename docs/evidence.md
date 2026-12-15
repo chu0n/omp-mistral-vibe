@@ -1139,3 +1139,30 @@ account. Both statements are recorded; neither cancels the other.
   and the release entry. It does not create a page per run.
 - Credential values, account ids, tenant ids, and local paths are never part of a
   record.
+
+## R40 Vibe 3.2.4 live request capture, 2026-12-16
+
+- **Method:** the shipped 3.2.4 client (`vibe -p`) pointed at a local reverse
+  proxy with a temporary `VIBE_HOME`; the proxy forwarded to
+  `https://api.mistral.ai` and logged both directions. One turn, connectors off,
+  a third-party API key. The account's monthly included API usage was exhausted,
+  so the upstream answered `402` after accepting the body; the request is
+  observed, the response is the vendor's refusal.
+- **Request observed:** `POST /v1/chat/completions` with `model`, `messages`,
+  `stream: true`, `stream_options: {include_usage: true}`, `temperature: 1`,
+  `reasoning_effort`, and `tools` (13). 51,119 bytes: a 31,534-byte system
+  message and one user message. No `metadata`, no `x-affinity`, no
+  `parallel_tool_calls` (even with tools), no `top_p` (temperature 1 is an
+  override, so the harness sends none), no `prompt_cache_key`.
+- **Catalogue:** with a non-platform provider the CLI does not fetch
+  `/model-catalog`. The platform path was captured separately against the shipped
+  client: `GET /v1/model-catalog?surface=vibe-code` with `Authorization` and both
+  tenant headers, `Accept: */*`; the parser keeps `requires` and `group`, which
+  the plugin already treats as ineligible.
+- **Corrected:** the plugin deleted `stream_options` and kept
+  `parallel_tool_calls` when tools were present. 3.2.4 does the opposite. Both
+  now follow the capture; `MISTRAL_VIBE_VERSION` reports `3.2.4`.
+- **Not established:** a `200` seat-path response and stream, because the API key
+  is metered separately from the seat and its usage is exhausted. Streamed
+  content, tool-call deltas and usage-chunk handling still rest on the vendors'
+  published schemas and the loopback smoke.

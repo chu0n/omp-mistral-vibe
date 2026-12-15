@@ -59,12 +59,16 @@ test("request effort wins over session effort and shaping leaves native cache po
   expect(shapeRequestBody({ ...body("low"), prompt_cache_key: "caller-cache" }, "session", "high"))
     .not.toHaveProperty("prompt_cache_key");
   const tool = { type: "function", function: { name: "x", parameters: {} } };
+  // Captured from Vibe 3.2.4: 13 tools, no parallel_tool_calls in the body.
   expect(shapeRequestBody({ ...body("low"), tools: [tool], parallel_tool_calls: true }, "session"))
-    .toHaveProperty("parallel_tool_calls", true);
+    .not.toHaveProperty("parallel_tool_calls");
   expect(shapeRequestBody({ ...body("low"), parallel_tool_calls: true }, "session"))
     .not.toHaveProperty("parallel_tool_calls");
-  expect(shapeRequestBody({ ...body("low"), stream_options: { include_usage: true } }, "session"))
-    .not.toHaveProperty("stream_options");
+  // Captured from Vibe 3.2.4: stream_options.include_usage is always sent.
+  expect(shapeRequestBody({ ...body("low") }, "session"))
+    .toHaveProperty("stream_options", { include_usage: true });
+  expect(shapeRequestBody({ ...body("low"), stream_options: { include_usage: false } }, "session"))
+    .toHaveProperty("stream_options", { include_usage: false });
 });
 
 test("only reviewed none-capable models opt into native none-effort disable mode", () => {
