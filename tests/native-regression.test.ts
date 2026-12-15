@@ -160,9 +160,11 @@ test("conflicting tenant fields bind native requests and usage to the standard w
       orgId: tenantA.organizationId, projectId: tenantA.workspaceId,
     },
   }, { fetch: usageFetch(false, seen) });
-  expect(report?.limits[0].scope).toMatchObject({
-    orgId: tenantA.organizationId, projectId: tenantA.workspaceId,
-  });
+  // The workspace is named in metadata, never as `projectId`: OMP merges
+  // reports that share one, and two accounts can share a workspace.
+  expect(report?.limits[0].scope).toMatchObject({ orgId: tenantA.organizationId });
+  expect(report?.limits[0].scope?.projectId).toBeUndefined();
+  expect(report?.metadata?.workspaceId).toBe(tenantA.workspaceId);
   for (const header of seen) {
     expect(header.get("x-external-organization-id")).toBe(tenantA.organizationId);
     expect(header.get("x-external-workspace-id")).toBe(tenantA.workspaceId);
@@ -209,7 +211,9 @@ test("OAuth usage scopes identity and never substitutes an ambient tenant", asyn
       type: "oauth", accessToken: "oauth-selected", accountId: "account-a", orgId: "org-a", projectId: "ws-a",
     }
   }, { fetch: usageFetch(false, headers) });
-  expect(report?.limits[0].scope).toMatchObject({ accountId: "account-a", orgId: "org-a", projectId: "ws-a" });
+  expect(report?.limits[0].scope).toMatchObject({ accountId: "account-a", orgId: "org-a" });
+  expect(report?.limits[0].scope?.projectId).toBeUndefined();
+  expect(report?.metadata?.workspaceId).toBe("ws-a");
   for (const header of headers) expect(header.get("x-external-organization-id")).toBe("org-a");
   let calls = 0;
   const noFetch = async () => { calls++; throw new Error("must not fetch"); };
@@ -923,21 +927,22 @@ test("live projection never inherits another row's account fields", () => {
   }
 });
 
-test("a request-key probe reads the bearer's own tenant", async () => {
+test("a key-shaped probe never borrows a memoized tenant", async () => {
   const access = "oidc-probe-bearer";
   rememberCredentialTenant(access, tenantA);
   rememberCredentialTenant("other-probe-bearer", tenantB);
+  // OMP hands a long-lived key as `api_key`; it has no workspace to name, and
+  // another credential's memo must not supply one.
   const headers: Headers[] = [];
   const report = await planUsageProvider.fetchUsage({
     provider: PLAN_PROVIDER_ID, credential: { type: "api_key", apiKey: access },
   }, { fetch: usageFetch(false, headers) });
-  expect(report?.metadata?.credentialKey).toBe(usageCredentialKey(access));
-  expect(report?.limits[0].scope).toMatchObject({
-    orgId: tenantA.organizationId, projectId: tenantA.workspaceId,
-  });
+  expect(report?.metadata?.credentialKey).toBe(usageCredentialKey(access, undefined));
+  expect(report?.limits[0].scope?.orgId).toBeUndefined();
+  expect(report?.metadata?.workspaceId).toBeUndefined();
   for (const header of headers) {
-    expect(header.get("x-external-organization-id")).toBe(tenantA.organizationId);
-    expect(header.get("x-external-workspace-id")).toBe(tenantA.workspaceId);
+    expect(header.get("x-external-organization-id")).toBeNull();
+    expect(header.get("x-external-workspace-id")).toBeNull();
   }
   const plain: Headers[] = [];
   const plainReport = await planUsageProvider.fetchUsage({

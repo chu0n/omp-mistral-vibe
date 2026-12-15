@@ -13,7 +13,7 @@
  */
 
 import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync, unlinkSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   allocateGeneration,
   cacheStoreScope,
@@ -460,6 +460,8 @@ export function reviewedCatalogue(extraBody: Record<string, unknown> = {}): Cata
 interface StoredRoster {
   at: number;
   entries: LiveCatalogueEntry[];
+  /** The API origin that answered; absent on files written before this field. */
+  baseUrl?: string;
   /** Durable attempt order; absent on files written before the SQLite store. */
   generation?: number;
   /** An auth rejection is a tombstone, never membership. */
@@ -471,6 +473,8 @@ interface StoredRoster {
 /** Normalized roster writes fit the wire budget; refuse larger local files. */
 function readRosterFile(path: string): Partial<StoredRoster> | undefined {
   try {
+    // A directory entry can be a device or a pipe; opening one blocks the turn.
+    if (!statSync(path).isFile()) return undefined;
     const fd = openSync(path, "r");
     try {
       const stat = fstatSync(fd);
@@ -500,6 +504,8 @@ function readRoster(path: string): StoredRoster | undefined {
     const parsed = readRosterFile(path);
     if (!parsed) return undefined;
     if (parsed.rejected === true) return undefined;
+    // A roster fetched from another API origin describes another seat's models.
+    if (parsed.baseUrl !== undefined && parsed.baseUrl !== planBaseUrl()) return undefined;
     if (!Number.isFinite(parsed.at) || !Array.isArray(parsed.entries)) return undefined;
     // A future stamp would otherwise never age out after a clock rollback.
     if ((parsed.at as number) > Date.now()) return undefined;
@@ -641,6 +647,7 @@ async function writeRoster(
         at: Date.now(),
         entries: entries.slice(0, MAX_ROSTER_ENTRIES),
         generation: flags.generation,
+        baseUrl: planBaseUrl(),
         ...(flags.rejected ? { rejected: true } : {}),
         ...(flags.empty ? { empty: true } : {}),
       };
@@ -754,7 +761,9 @@ export function readScopedRoster(
  * membership instead of the reviewed floor.
  */
 export function readNewestRoster(): StoredRoster | undefined {
-  const base = process.env.MISTRAL_VIBE_CATALOG?.trim() || join(profileDir(), "mistral-vibe-catalog");
+  // Same spelling the scoped paths use, so a retirement recorded for one is
+  // honoured by the other.
+  const base = resolve(process.env.MISTRAL_VIBE_CATALOG?.trim() || join(profileDir(), "mistral-vibe-catalog"));
   const dir = dirname(base);
   const prefix = `${basename(base)}.`;
   let names: string[];

@@ -7,7 +7,7 @@ import { browserSignIn } from "../extensions/lib/browser-signin.js";
 import { createPlanProvider, identifyCredential, PLAN_PROVIDER_ID } from "../extensions/lib/provider.js";
 import {
   loginPlan, OAuthInvalidGrantError, planHeaders, readQuota, refreshPlan, refreshQuota,
-  rememberCredentialTenant, tenantForAccess, type LoginMethod,
+  rememberCredentialTenant, resetRefreshBackoff, tenantForAccess, type LoginMethod,
 } from "../extensions/lib/plan.js";
 import { planUsageProvider, usageCredentialKey } from "../extensions/lib/usage.js";
 
@@ -241,21 +241,63 @@ test("a failed attempt is not repeated for its grant, but a new grant is tried",
     return new Response("{}", { status: 503 });
   });
   const first = await refreshPlan(credentials(), undefined, failing).catch((caught) => caught);
-  expect(first.message).toContain("not consumed");
+  expect(first.message).toContain("may already have been spent");
   expect(tokenCalls).toBe(1);
   // OMP's usage prefetch runs before the row's block, so this is the same grant.
   const second = await refreshPlan(credentials(), undefined, failing).catch((caught) => caught);
-  expect(second.message).toContain("an attempt moments ago did not complete");
+  expect(second.message).toContain("an exchange moments ago did not complete");
   expect(tokenCalls).toBe(1);
 
-  // A rotation replaced the grant; the new one is sent.
-  await refreshPlan(
-    credentials({ refresh: "synthetic-rotated" }),
+  // After the window the same grant is tried again: the memo suppresses a
+  // repeat inside one block, it does not condemn the grant.
+  resetRefreshBackoff();
+  const healed = await refreshPlan(
+    credentials(),
     undefined,
     transport((url) => url.endsWith("/token")
       ? json(tokenBody({}, { refresh_token: "synthetic-rotated" }))
       : undefined),
   );
+  expect(healed.refresh).toBe("synthetic-rotated");
+  expect(tokenCalls).toBe(1);
+});
+
+test("two concurrent callers join one exchange", async () => {
+  let tokenCalls = 0;
+  const gate = Promise.withResolvers<void>();
+  const slow = transport((url) => {
+    if (!url.endsWith("/token")) return undefined;
+    tokenCalls += 1;
+    return (async () => {
+      await gate.promise;
+      return json(tokenBody({}, { refresh_token: "synthetic-next" }));
+    })() as unknown as Response;
+  });
+  // OMP's usage prefetch and key preflight can ask at the same moment.
+  const both = Promise.all([refreshPlan(credentials(), undefined, slow), refreshPlan(credentials(), undefined, slow)]);
+  gate.resolve();
+  const [first, second] = await both;
+  expect(tokenCalls).toBe(1);
+  expect(first.refresh).toBe("synthetic-next");
+  expect(second.refresh).toBe("synthetic-next");
+});
+
+test("a pre-POST failure does not arm the retry memo", async () => {
+  let tokenCalls = 0;
+  const jwksDown = transport((url) => {
+    if (url.endsWith("/jwks")) return new Response("{}", { status: 503 });
+    if (url.endsWith("/token")) tokenCalls += 1;
+    return undefined;
+  });
+  const first = await refreshPlan(credentials(), undefined, jwksDown).catch((caught) => caught);
+  expect(first.message).toContain("not sent");
+  expect(tokenCalls).toBe(0);
+  // The issuer may be back by the next attempt; nothing about the grant changed.
+  const second = await refreshPlan(credentials(), undefined, transport((url) => {
+    if (url.endsWith("/token")) tokenCalls += 1;
+    return undefined;
+  }));
+  expect(second.refresh).toBe("synthetic-refresh");
   expect(tokenCalls).toBe(1);
 });
 
@@ -312,7 +354,11 @@ for (const [label, reply] of [
     })).catch((caught) => caught);
     expect(error).not.toBeInstanceOf(OAuthInvalidGrantError);
     expect(error.message).not.toMatch(HOST_DEFINITIVE);
-    expect(error.message).toContain("not consumed");
+    expect(error.message).toContain("not sent");
+    if (label === "an invalid_request 400") {
+      // The issuer's own refusal code survives, so a retired client is visible.
+      expect(error.message).toContain("REFRESH_REJECTED; invalid_request");
+    }
     // OMP blocks the row and tries it again after that block; a later rotation
     // of the same account is a new grant and is sent.
     await refreshPlan(credentials({ refresh: `synthetic-${label}` }), undefined, transport((url) => {
@@ -328,7 +374,7 @@ test("a refused connection keeps the grant usable for OMP's next retry", async (
     if (url.endsWith("/token")) throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
     return undefined;
   })).catch((caught) => caught);
-  expect(error.message).toContain("not consumed");
+  expect(error.message).toContain("not sent");
   expect(error.message).not.toMatch(HOST_DEFINITIVE);
   expect(OAuthInvalidGrantError.prototype.isPrototypeOf(error)).toBe(false);
 });
@@ -488,7 +534,7 @@ test("a dropped rotating response keeps the grant for OMP's next attempt", async
   // issuer answers invalid_grant then, which is the only verdict that disables.
   expect(error).not.toBeInstanceOf(OAuthInvalidGrantError);
   expect(error.message).toBe(
-    "Vibe plan refresh failed (the token endpoint gave no usable answer); the refresh token was not consumed, so OMP retries it later.",
+    "Vibe plan refresh failed (the token endpoint gave no usable answer); the rotating refresh token may already have been spent. OMP retries this credential after its block, and the issuer's answer then decides it.",
   );
   expect(error.message).not.toMatch(HOST_DEFINITIVE);
   expect(error.message).not.toContain("synthetic dropped response");
@@ -556,6 +602,65 @@ test("usage reads a legacy OAuth row through its own tenant binding", async () =
     provider: PLAN_PROVIDER_ID,
     credential: { type: "oauth", accessToken: "synthetic-unbound-oauth-access" },
   }, { fetch: noFetch })).toBeNull();
+  expect(calls).toBe(0);
+});
+
+test("a pasted key is probed without a workspace and reports no account grouping", async () => {
+  const access = "synthetic-pasted-key";
+  const headers: Headers[] = [];
+  const report = await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID,
+    credential: {
+      type: "oauth",
+      accessToken: access,
+      refreshToken: "",
+      accountId: `api-key:${"0".repeat(16)}`,
+    },
+  }, { fetch: transport((_url, init) => { headers.push(new Headers(init?.headers)); return undefined; }) });
+  expect(report?.metadata?.vibeQuota).toMatchObject({ usedPercent: 12 });
+  for (const header of headers) {
+    expect(header.get("x-external-organization-id")).toBeNull();
+    expect(header.get("x-external-workspace-id")).toBeNull();
+  }
+});
+
+test("a usage report names the account, never the workspace OMP groups by", async () => {
+  const report = await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID,
+    credential: {
+      type: "oauth",
+      accessToken: "synthetic-grouped-access",
+      refreshToken: "synthetic-grouped-grant",
+      accountId: "synthetic-subject:workspace-a",
+      orgId: tenant.organizationId,
+      projectId: tenant.workspaceId,
+    },
+  }, { fetch: transport() });
+  // Two accounts in one workspace must not merge into one column.
+  expect(report?.metadata?.projectId).toBeUndefined();
+  expect(report?.limits[0]?.scope?.projectId).toBeUndefined();
+  expect(report?.metadata?.accountId).toBe("synthetic-subject:workspace-a");
+  expect(report?.metadata?.workspaceId).toBe(tenant.workspaceId);
+});
+
+test("a bound bearer is not probed once the API base leaves its audience", async () => {
+  // A rotation records the audience beside the tenant, so the probe can check it.
+  const rotated = await refreshPlan(credentials(), undefined, transport());
+  expect(rotated.audience).toBe("https://synthetic-api.test");
+  let calls = 0;
+  const counting = (async () => { calls += 1; throw new Error("must not fetch"); }) as unknown as typeof fetch;
+  process.env.MISTRAL_VIBE_BASE = "https://elsewhere.invalid/v1";
+  expect(await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID,
+    credential: {
+      type: "oauth",
+      accessToken: rotated.access,
+      refreshToken: rotated.refresh,
+      accountId: "synthetic-subject:workspace-a",
+      orgId: tenant.organizationId,
+      projectId: tenant.workspaceId,
+    },
+  }, { fetch: counting })).toBeNull();
   expect(calls).toBe(0);
 });
 

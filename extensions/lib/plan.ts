@@ -23,6 +23,12 @@ import { boundedSignal, readBoundedJson } from "./http.js";
 import { OidcError, assertOidcDestination, planRefresh, refreshWithBinding } from "./oidc.mjs";
 
 export const PLAN_PROVIDER_ID = "mistral-vibe";
+/**
+ * A pasted or console-minted key has no subject, so its row is named by the
+ * key's digest. The prefix also tells a usage probe, which OMP hands only a
+ * fixed projection of the row, that this credential has no workspace to send.
+ */
+export const API_KEY_ACCOUNT_PREFIX = "api-key:";
 export const PLAN_BASE_URL = "https://api.mistral.ai/v1";
 
 /** The API host; a capture proxy can take it over for debugging. */
@@ -211,25 +217,39 @@ function cacheFile(env: string | undefined, name: string, access: string, tenant
  */
 const REFRESH_BACKOFF_MS = 60_000;
 const MAX_REFRESH_BACKOFF = 32;
-const refreshBackoff = new Map<string, number>();
+/** When the grant is free again, and whether the suppressed attempt may have spent it. */
+const refreshBackoff = new Map<string, { until: number; spent: boolean }>();
+/** The exchange running right now for a grant, so a second caller joins it. */
+const refreshInFlight = new Map<string, Promise<PlanCredentials>>();
 
 /** Identity of the grant a POST would spend; neither token ever reaches a name. */
 function grantKey(credentials: PlanCredentials): string {
   return createHash("sha256").update(JSON.stringify([credentials.issuer, credentials.refresh])).digest("hex");
 }
 
-/** The grant may still be usable: OMP blocks the row and tries it later. */
+/** The grant was never sent: OMP blocks the row and tries it later. */
 function refreshDeferred(detail: string): Error {
   return new Error(
-    `Vibe plan refresh failed (${detail}); the refresh token was not consumed, so OMP retries it later.`,
+    `Vibe plan refresh failed (${detail}); the refresh token was not sent, so OMP retries it later.`,
+  );
+}
+
+/** The exchange ran but its outcome is unknown: the grant may already be spent. */
+function refreshSpent(detail: string): Error {
+  return new Error(
+    `Vibe plan refresh failed (${detail}); the rotating refresh token may already have been spent. OMP retries this credential after its block, and the issuer's answer then decides it.`,
   );
 }
 
 function assertFreshAttempt(credentials: PlanCredentials): void {
   const key = grantKey(credentials);
-  const until = refreshBackoff.get(key);
-  if (until === undefined) return;
-  if (Date.now() < until) throw refreshDeferred("an attempt moments ago did not complete");
+  const memo = refreshBackoff.get(key);
+  if (memo === undefined) return;
+  if (Date.now() < memo.until) {
+    throw memo.spent
+      ? refreshSpent("an exchange moments ago did not complete")
+      : refreshDeferred("the token endpoint refused an attempt moments ago");
+  }
   refreshBackoff.delete(key);
 }
 
@@ -238,12 +258,12 @@ export function resetRefreshBackoff(): void {
   refreshBackoff.clear();
 }
 
-function noteRefreshFailure(credentials: PlanCredentials): void {
+function noteRefreshFailure(credentials: PlanCredentials, spent: boolean): void {
   if (refreshBackoff.size >= MAX_REFRESH_BACKOFF) {
     const oldest = refreshBackoff.keys().next().value;
     if (oldest !== undefined) refreshBackoff.delete(oldest);
   }
-  refreshBackoff.set(grantKey(credentials), Date.now() + REFRESH_BACKOFF_MS);
+  refreshBackoff.set(grantKey(credentials), { until: Date.now() + REFRESH_BACKOFF_MS, spent });
 }
 
 /** Rotation mints a new bearer and with it a new cache file; keep a handful. */
@@ -331,8 +351,14 @@ export function scopedCacheFile(
   return cacheFile(env, name, access, tenant);
 }
 
+/**
+ * The sign-in's own binding, not the endpoint's answer: the base is left out of
+ * the name so a capture or a moved base still finds the audience that decides
+ * whether a bound bearer may be sent there.
+ */
 function tenantCache(access: string): string {
-  return cacheFile(process.env.MISTRAL_VIBE_TENANT, "mistral-vibe-tenant", access);
+  const identity = createHash("sha256").update(JSON.stringify([profileDir(), access])).digest("hex");
+  return `${process.env.MISTRAL_VIBE_TENANT?.trim() || join(profileDir(), "mistral-vibe-tenant")}.${identity}.json`;
 }
 
 function quotaCache(access: string, tenant?: PlanTenant): string {
@@ -609,7 +635,7 @@ async function loginWithBrowserOidc(
   const read = await requestQuota(credentials.access, tenant, doFetch, callbacks.signal);
   noteMeter(callbacks, read, "browser");
   callbacks.signal?.throwIfAborted();
-  writeTenant(tenant, credentials.access);
+  writeTenant(tenant, credentials.access, credentials.audience);
   rememberCredentialTenant(credentials.access, tenant);
   return { ...credentials, tenant };
 }
@@ -720,7 +746,7 @@ async function loginWithDeviceCode(
   const read = await requestQuota(tokens.idToken, tenant, doFetch, callbacks.signal);
   noteMeter(callbacks, read, "device");
   callbacks.signal?.throwIfAborted();
-  writeTenant(tenant, tokens.idToken);
+  writeTenant(tenant, tokens.idToken, tokens.audience);
   rememberCredentialTenant(tokens.idToken, tenant);
   const stored = {
     access: tokens.idToken,
@@ -814,11 +840,30 @@ export async function refreshPlan(
   const tenant =
     hostTenant ??
     credentials.tenant ??
-    readTenant(credentials.access) ??
+    readTenantBinding(credentials.access)?.tenant ??
     (await tenantBeforeRefresh(credentials.access, send, signal));
   assertFreshAttempt(credentials);
   // Read convenience metadata before spending the single-use refresh token.
   await refreshQuota(credentials.access, tenant, send, signal);
+  // OMP can ask twice at once — its usage prefetch and its key preflight use
+  // separate in-flight maps — and one grant must be exchanged once. The second
+  // caller joins the first attempt instead of spending the grant again.
+  const key = grantKey(credentials);
+  const joined = refreshInFlight.get(key);
+  if (joined) return joined;
+  const attempt = exchangeGrant(credentials, tenant, send, signal).finally(() => {
+    if (refreshInFlight.get(key) === attempt) refreshInFlight.delete(key);
+  });
+  refreshInFlight.set(key, attempt);
+  return attempt;
+}
+
+async function exchangeGrant(
+  credentials: PlanCredentials,
+  tenant: PlanTenant,
+  send: typeof fetch,
+  signal: AbortSignal | undefined,
+): Promise<PlanCredentials> {
   let next;
   try {
     next = await refreshWithBinding({
@@ -850,19 +895,28 @@ export async function refreshPlan(
         error.code === "REFRESH_INVALID_GRANT" ? "the token endpoint rejected the stored grant" : UNBOUND,
       );
     }
-    noteRefreshFailure(credentials);
-    throw refreshDeferred(
-      error.code === "JWT_EXPIRED" || error.code === "JWT_NOT_YET_VALID" || error.code === "JWT_IAT_FUTURE"
-        ? `${error.code}; ${error.message}`
-        : error.code === "REFRESH_UNKNOWN"
-          ? "the token endpoint gave no usable answer"
-          : error.code === "REFRESH_SCHEMA"
-            ? "the response was missing a usable id_token"
-            : error.code,
-    );
+    // A refusal keeps the issuer's own code when it names one: `invalid_client`
+    // and `unauthorized_client` say what a generic code cannot, and both are
+    // short tokens rather than free text.
+    const refusal = (error as OidcError & { oauthError?: unknown }).oauthError;
+    const detail = error.code === "JWT_EXPIRED" || error.code === "JWT_NOT_YET_VALID" || error.code === "JWT_IAT_FUTURE"
+      ? `${error.code}; ${error.message}`
+      : error.code === "REFRESH_UNKNOWN"
+        ? "the token endpoint gave no usable answer"
+        : error.code === "REFRESH_SCHEMA"
+          ? "the response was missing a usable id_token"
+          : error.code === "REFRESH_REJECTED" && typeof refusal === "string" && /^[a-z_]{1,40}$/.test(refusal)
+            ? `REFRESH_REJECTED; ${refusal}`
+            : error.code;
+    // Only an attempt the endpoint saw is suppressed: a discovery, key or
+    // transport failure before the POST must leave the next attempt free to
+    // try the issuer that may already be back.
+    const spent = (error as OidcError & { afterPost?: boolean }).afterPost === true;
+    if (spent || error.code === "REFRESH_REJECTED") noteRefreshFailure(credentials, spent);
+    throw spent ? refreshSpent(detail) : refreshDeferred(detail);
   }
   refreshBackoff.delete(grantKey(credentials));
-  writeTenant(tenant, next.idToken);
+  writeTenant(tenant, next.idToken, typeof next.audience === "string" ? next.audience : undefined);
   rememberCredentialTenant(next.idToken, tenant);
   // The host persists the rotation only after this hook returns, and its role
   // fields follow the row: a workspace in the credential keeps its own row.
@@ -1202,24 +1256,37 @@ export function tenantForAccess(access: string): PlanTenant | undefined {
 
 /** The selected credential's tenant, from this process's binding or its cache. */
 export function cachedTenantForAccess(access: string): PlanTenant | undefined {
-  return tenantForAccess(access) ?? readTenant(access);
+  return tenantForAccess(access) ?? readTenantBinding(access)?.tenant;
 }
 
-function readTenant(access: string): PlanTenant | undefined {
+/**
+ * The audience the stored bearer was minted for, when a login or refresh
+ * recorded it. A reader that must not send a bound token to another origin
+ * cannot recover it from the credential projection OMP hands a usage probe.
+ */
+export function cachedAudienceForAccess(access: string): string | undefined {
+  return readTenantBinding(access)?.audience;
+}
+
+function readTenantBinding(access: string): { tenant: PlanTenant; audience?: string } | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(tenantCache(access), "utf8")) as Partial<PlanTenant>;
-    return typeof parsed.organizationId === "string" && typeof parsed.workspaceId === "string"
-      ? { organizationId: parsed.organizationId, workspaceId: parsed.workspaceId }
-      : undefined;
+    const parsed = JSON.parse(readFileSync(tenantCache(access), "utf8")) as
+      Partial<PlanTenant> & { audience?: unknown };
+    if (typeof parsed.organizationId !== "string" || typeof parsed.workspaceId !== "string") return undefined;
+    return {
+      tenant: { organizationId: parsed.organizationId, workspaceId: parsed.workspaceId },
+      ...(typeof parsed.audience === "string" && parsed.audience !== "" ? { audience: parsed.audience } : {}),
+    };
   } catch {
     return undefined;
   }
 }
 
-function writeTenant(tenant: PlanTenant, access: string): void {
+function writeTenant(tenant: PlanTenant, access: string, audience?: string): void {
   try {
     const path = tenantCache(access);
-    replaceCacheFile(path, JSON.stringify(tenant));
+    const binding = typeof audience === "string" && audience !== "" ? { ...tenant, audience } : tenant;
+    replaceCacheFile(path, JSON.stringify(binding));
     pruneCacheSiblings(path);
   } catch {
     // Credentials carry the tenant even when the metadata cache is unwritable.

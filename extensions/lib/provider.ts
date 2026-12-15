@@ -17,6 +17,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { release } from "node:os";
 import {
+  API_KEY_ACCOUNT_PREFIX,
   PLAN_BASE_URL,
   PLAN_PROVIDER_ID,
   assertPlanCredentialDestination,
@@ -405,7 +406,7 @@ export function identifyCredential<T extends PlanCredentials | string>(credentia
   if (typeof credentials === "string") return credentials;
   const stored = credentials as PlanCredentials;
   const accountId = stored.mode === "api_key"
-    ? `api-key:${createHash("sha256").update(stored.access).digest("hex").slice(0, 16)}`
+    ? `${API_KEY_ACCOUNT_PREFIX}${createHash("sha256").update(stored.access).digest("hex").slice(0, 16)}`
     : typeof stored.subject === "string" && stored.subject !== ""
       ? stored.tenant?.workspaceId
         ? `${stored.subject}:${stored.tenant.workspaceId}`

@@ -11,6 +11,7 @@ import {
   PLAN_PROVIDER_ID,
   cancelPlanDiscovery,
   createPlanProvider,
+  identifyCredential,
   liveModelsEnabled,
   planSessionId,
 } from "./lib/provider.js";
@@ -22,7 +23,9 @@ import {
   cachedTenantForAccess,
   profileDir,
   replaceCacheFile,
+  type PlanCredentials,
   type PlanQuota,
+  type PlanTenant,
 } from "./lib/plan.js";
 import { privacyMode } from "./lib/request.js";
 import { boundedSignal, httpTimeoutMs } from "./lib/http.js";
@@ -52,7 +55,8 @@ interface CommandContext {
       credentials?: {
         getOAuth?: (provider: string) => unknown;
         list?: (provider: string) => Array<{ id?: number; credential?: { type?: string } }>;
-        upsertOAuth?: (provider: string, credential: unknown) => Promise<unknown>;
+        upsert?: (provider: string, credential: unknown) => Promise<unknown>;
+        removeById?: (provider: string, credentialId: number) => Promise<boolean>;
       };
     };
     getApiKeyForProvider?: (provider: string, sessionId?: string, options?: { modelId?: string }) => Promise<string | undefined>;
@@ -74,48 +78,69 @@ interface StatusContext {
 }
 
 /**
- * One-time, supported-API migration for pre-OAuth Vibe logins. OMP runs
- * `oauth.modifyModels` only for OAuth rows; a legacy API-key row would miss
- * the pricing/cap/cache projection. Use the host's atomic OAuth upsert, which
- * removes API-key rows for this provider without replacing another OAuth row
- * that a concurrent login may have just written.
+ * One-time, supported-API migration for rows earlier builds wrote. OMP runs
+ * `oauth.modifyModels` only for OAuth-shaped rows, and it keys a row by its
+ * account id, so an old row either misses the pricing projection or counts as a
+ * different account from the same sign-in made now. Each case is rewritten with
+ * the store's upsert and then removed by id, because a new identity is a new
+ * row. A row that already matches is left alone, so this is a no-op after the
+ * first session.
  */
 export async function migrateLegacyKey(ctx: CommandContext): Promise<void> {
   try {
     const storage = ctx.modelRegistry?.authStorage?.credentials;
-    if (!storage?.getOAuth || !storage.list || !storage.upsertOAuth) return;
-    if (storage.getOAuth(PLAN_PROVIDER_ID)) return;
-    const rows = storage.list(PLAN_PROVIDER_ID);
-    const row = rows[0];
-    if (rows.length !== 1 || row?.credential?.type !== "api_key") return;
-    const key = await ctx.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID, sessionOf(ctx));
-    if (typeof key !== "string" || key === "") return;
-    // The awaited key read is a race window. Re-check immediately before the
-    // upsert; the host's upsert never deletes a newer OAuth row.
-    const current = storage.list(PLAN_PROVIDER_ID);
-    if (
-      storage.getOAuth(PLAN_PROVIDER_ID) ||
-      current.length !== 1 ||
-      current[0]?.id !== row.id ||
-      current[0]?.credential?.type !== "api_key"
-    ) {
-      return;
+    if (!storage?.list || !storage.upsert || !storage.removeById) return;
+    for (const row of storage.list(PLAN_PROVIDER_ID)) {
+      const stored = row.credential as Record<string, unknown> | undefined;
+      if (!stored || typeof row.id !== "number") continue;
+      const migrated = stored.type === "api_key"
+        ? await oauthShapedKeyRow(ctx, stored)
+        : rekeyedRow(stored);
+      if (!migrated) continue;
+      // A login or another process may have rewritten this row meanwhile; only
+      // the exact row this migration read may be replaced.
+      const current = storage.list(PLAN_PROVIDER_ID).find((entry) => entry.id === row.id);
+      if (!current || current.credential?.type !== stored.type) continue;
+      await storage.upsert(PLAN_PROVIDER_ID, migrated);
+      await storage.removeById(PLAN_PROVIDER_ID, row.id);
     }
-    // Keep source/accountId/email: account routing, subscription detection,
-    // session pins and broker identity read them from the credential. The
-    // legacy key field itself must not survive as a second copy of the secret.
-    const { key: _legacyKey, type: _legacyType, ...identity } = row.credential;
-    await storage.upsertOAuth(PLAN_PROVIDER_ID, {
-      ...identity,
-      type: "oauth",
-      access: key,
-      refresh: "",
-      expires: Number.MAX_SAFE_INTEGER,
-      mode: "api_key",
-    });
   } catch {
-    // A host without this API keeps the legacy row; login remains the fallback.
+    // A host without this API keeps the row; login and refresh still work.
   }
+}
+
+/** A pre-OAuth key row becomes the OAuth-shaped row the model projection reads. */
+async function oauthShapedKeyRow(
+  ctx: CommandContext,
+  stored: Record<string, unknown>,
+): Promise<PlanCredentials | undefined> {
+  // An api_key row's `key` may be a reference ("env:VAR", "!command"); the
+  // host's own read resolves it, and it is the only reader that should.
+  const access = await ctx.modelRegistry?.getApiKeyForProvider?.(PLAN_PROVIDER_ID, sessionOf(ctx));
+  if (typeof access !== "string" || access === "") return undefined;
+  // Keep source/email and everything else; the old key field must not survive
+  // as a second copy of the secret.
+  const { key: _key, type: _type, ...identity } = stored;
+  return identifyCredential({
+    ...identity,
+    type: "oauth",
+    access,
+    refresh: "",
+    expires: Number.MAX_SAFE_INTEGER,
+    mode: "api_key",
+  } as PlanCredentials);
+}
+
+/** A stored row whose account id predates the workspace-bearing id. */
+function rekeyedRow(stored: Record<string, unknown>): PlanCredentials | undefined {
+  const tenant = stored.tenant && typeof stored.tenant === "object"
+    ? stored.tenant as PlanTenant
+    : typeof stored.orgId === "string" && typeof stored.projectId === "string"
+      ? { organizationId: stored.orgId, workspaceId: stored.projectId }
+      : undefined;
+  const current = { ...stored, ...(tenant ? { tenant } : {}) } as PlanCredentials;
+  const next = identifyCredential(current);
+  return next.accountId !== undefined && next.accountId !== stored.accountId ? next : undefined;
 }
 
 /** One model provider and one login entry, no child process. */

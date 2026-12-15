@@ -1,6 +1,9 @@
 import type { UsageProvider, UsageReport } from "@oh-my-pi/pi-ai";
 import { createHash } from "node:crypto";
+import { assertOidcDestination } from "./oidc.mjs";
 import {
+  API_KEY_ACCOUNT_PREFIX,
+  cachedAudienceForAccess,
   cachedTenantForAccess,
   PLAN_PROVIDER_ID,
   planBaseUrl,
@@ -17,6 +20,20 @@ export function usageCredentialKey(access: string, tenant: PlanTenant | undefine
   ])).digest("hex");
 }
 
+/** A bound bearer may only be spent where its recorded audience allows. */
+function audienceAllows(access: string): boolean {
+  const audience = cachedAudienceForAccess(access);
+  // A row signed in before the audience was recorded keeps its old latitude;
+  // the turn path still refuses a moved origin for the same credential.
+  if (audience === undefined) return true;
+  try {
+    assertOidcDestination(planBaseUrl(), audience);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * One report per stored row, never only the key inference would send: OMP
  * routes between rows, and each seat's meter is that row's own evidence.
@@ -31,13 +48,23 @@ export const planUsageProvider: UsageProvider = {
   async fetchUsage({ provider, credential, baseUrl, signal }, ctx) {
     const access = credential.type === "oauth" ? credential.accessToken : credential.apiKey;
     if (provider !== PLAN_PROVIDER_ID || !access || (baseUrl && baseUrl !== planBaseUrl())) return null;
+    // OMP hands the probe a fixed projection of the stored row: it keeps org,
+    // workspace and account but drops `mode` and the issuer binding. A pasted or
+    // console-minted key is therefore recognisable only by its account id.
+    const longLived = credential.type !== "oauth" ||
+      (typeof credential.accountId === "string" && credential.accountId.startsWith(API_KEY_ACCOUNT_PREFIX));
     // Standard host ids win; a legacy row falls back to its own credential-bound
     // tenant cache, never to another account's or an ambient one.
-    const tenant = credential.type === "oauth" && credential.orgId && credential.projectId
-      ? { organizationId: credential.orgId, workspaceId: credential.projectId }
-      : cachedTenantForAccess(access);
-    // An OAuth token without its selected workspace cannot safely read a seat meter.
-    if (credential.type === "oauth" && !tenant) return null;
+    const tenant = longLived
+      ? undefined
+      : credential.orgId && credential.projectId
+        ? { organizationId: credential.orgId, workspaceId: credential.projectId }
+        : cachedTenantForAccess(access);
+    // An OIDC bearer needs its selected workspace, and may only be spent where
+    // its audience allows: the turn path refuses a moved API origin, and this
+    // probe must not be the one place that still sends it there.
+    if (!longLived && !tenant) return null;
+    if (!longLived && !audienceAllows(access)) return null;
     const quota = await refreshQuota(access, tenant, ctx.fetch as typeof fetch, signal);
     if (!quota) return null;
     // The plan name is a secondary read; keep the one this credential already had.
@@ -45,10 +72,14 @@ export const planUsageProvider: UsageProvider = {
       const previous = ctx.previousReport?.metadata?.subscriptionPlan;
       if (typeof previous === "string" && previous.trim() !== "") quota.planName = previous.trim();
     }
+    // No `projectId`: OMP merges reports that share one, so two accounts in the
+    // same workspace would collapse into one column and one status line. The
+    // workspace stays readable in `workspaceId` (inert for grouping) and in the
+    // account id, which carries it.
     const scope = {
       provider: PLAN_PROVIDER_ID,
-      ...(credential.type === "oauth" ? { accountId: credential.accountId } : {}),
-      ...(tenant ? { orgId: tenant.organizationId, projectId: tenant.workspaceId } : {}),
+      ...(credential.accountId ? { accountId: credential.accountId } : {}),
+      ...(tenant ? { orgId: tenant.organizationId } : {}),
     };
     const reset = Date.parse(quota.resetAt);
     const report: UsageReport = {
@@ -68,6 +99,7 @@ export const planUsageProvider: UsageProvider = {
       ],
       metadata: {
         ...scope,
+        ...(tenant ? { workspaceId: tenant.workspaceId } : {}),
         credentialKey: usageCredentialKey(access, tenant),
         credentialScope: usageCredentialKey("", tenant),
         subscriptionPlan: quota.planName,

@@ -25,8 +25,22 @@ counts and acceptance matrices are not repeated here.
 - A refresh failure that cannot change disables the credential; everything else
   keeps the grant for OMP's next attempt, so a lost rotation response costs one
   retry instead of a fresh sign-in.
-- A second exchange of the same grant within a process is refused, so a failing
-  token endpoint is POSTed once rather than once per OMP attempt.
+- A second exchange of the same grant within a process is refused, and a request
+  that arrives while one is running joins it, so a failing token endpoint is
+  POSTed once rather than once per OMP attempt.
+- A row written by an earlier build is migrated to the current identity (and a
+  pre-OAuth key row to the OAuth shape) at session start, so one sign-in is one
+  row.
+- Pasted and console-minted keys report their seat meter again: OMP hands a
+  usage probe a projection that drops the credential mode.
+- A usage report no longer carries the workspace as `projectId`, which OMP uses
+  to merge reports: two accounts in one workspace keep separate meters.
+- A stored bearer is not probed for usage once the API base leaves the audience
+  recorded at sign-in — the turn path already refused that origin.
+- A catalogue roster records the API origin that answered, and a projection
+  fallback only reads regular files from it.
+- Refresh failures now say whether the grant was sent, instead of claiming it was
+  not consumed when the exchange had already run.
 - Status-row preferences are saved per profile. A profile without its own file
   still reads the shared file earlier builds wrote.
 

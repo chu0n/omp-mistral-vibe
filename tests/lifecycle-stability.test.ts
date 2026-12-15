@@ -581,7 +581,7 @@ test("a reset on the rotating POST is attempted once and never replayed", async 
   await settled.promise;
   expect(error).toBeInstanceOf(Error);
   expect(error.message).toBe(
-    "Vibe plan refresh failed (the token endpoint gave no usable answer); the refresh token was not consumed, so OMP retries it later.",
+    "Vibe plan refresh failed (the token endpoint gave no usable answer); the rotating refresh token may already have been spent. OMP retries this credential after its block, and the issuer's answer then decides it.",
   );
   expect(error.message).not.toContain("ECONNRESET");
   expect(error.message).not.toContain("127.0.0.1");

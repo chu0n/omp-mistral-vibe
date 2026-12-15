@@ -101,6 +101,12 @@ unreadable answer, a rotated token that failed validation — keeps the grant, a
 OMP retries the row after its block. A spent grant then answers `invalid_grant`,
 which is the only way the plugin learns the grant is dead.
 
+Two in-process guards keep that retry honest rather than eager: a second request
+for a grant whose exchange is still running joins that exchange, and an exchange
+the endpoint saw is not repeated for one minute. Both are per process and touch
+no file, so another process makes its own attempt, which is what its own block
+allows.
+
 A lost rotation response therefore needs one retry rather than a fresh sign-in;
 only a genuinely dead grant asks for `/login`. An old grant whose
 issuer/client binding cannot be established safely needs a fresh sign-in: the

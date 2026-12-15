@@ -535,7 +535,7 @@ test("an ambiguous refresh reply names the spent-token risk without replaying", 
   const error = await refreshPlan(before, undefined, send).catch((caught) => caught);
   expect(error).toBeInstanceOf(Error);
   expect(error.message).toContain("missing a usable id_token");
-  expect(error.message).toContain("not consumed");
+  expect(error.message).toContain("may already have been spent");
   expect(error.message).not.toContain("invalid_grant");
   expect(tokenCalls).toBe(1);
   expect(readdirSync(join(root, "profile")).filter((name) => name.startsWith("mistral-vibe-refresh-quarantine."))).toHaveLength(0);
@@ -543,7 +543,7 @@ test("an ambiguous refresh reply names the spent-token risk without replaying", 
   // The same grant is not exchanged twice; OMP decides on its next attempt.
   const retried = await refreshPlan(before, undefined, send).catch((caught) => caught);
   expect(retried).toBeInstanceOf(Error);
-  expect(retried.message).toContain("an attempt moments ago did not complete");
+  expect(retried.message).toContain("an exchange moments ago did not complete");
   expect(tokenCalls).toBe(1);
 });
 

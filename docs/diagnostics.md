@@ -85,7 +85,8 @@ allowance a turn would bill. They also never refresh: an expired token reads as
 | `No API key found for mistral-vibe`, does not clear | OMP disabled the credential after a definitive refresh failure (the rows below) | One `/login` |
 | `Vibe plan refresh rejected (invalid_grant) — run /login mistral-vibe again` | The token endpoint definitively rejected the grant | `/login`; retrying the same credential cannot succeed |
 | `Vibe plan refresh token cannot be used (invalid_grant: <reason>) — run /login mistral-vibe again` | The verdict cannot change: the token endpoint refused the grant, or the stored credential has no issuer binding or subject. OMP disables the credential instead of retrying it | `/login`; this is the only failure that needs one |
-| `Vibe plan refresh failed (<code>); the refresh token was not consumed, so OMP retries it later.` | Discovery, signing keys, a refused connection, a 4xx without `invalid_grant` (rate limit, firewall page), a 5xx, or an answer the plugin could not read. The grant may or may not have been spent | Wait; OMP retries after its five-minute block, and a spent grant then answers `invalid_grant`. Persisting: check connectivity and the issuer |
+| `Vibe plan refresh failed (<code>); the refresh token was not sent, so OMP retries it later.` | Discovery, signing keys, or a connection that never opened. The grant was never sent, so nothing about it changed | Wait; OMP retries after its five-minute block. Persisting: check connectivity and the issuer |
+| `Vibe plan refresh failed (<code>); the rotating refresh token may already have been spent. OMP retries this credential after its block, and the issuer's answer then decides it.` | The exchange ran but its answer was unusable: no answer, a 5xx, or an id token that failed validation. The grant may or may not have been spent | Wait; OMP retries after its block and a spent grant then answers `invalid_grant`. Persisting: check connectivity and the issuer |
 | `Vibe tenant is not cached (<detail>). Run /login mistral-vibe again; the refresh token was not used.` | The tenant could not be read, so the refresh was not attempted | `/login`; the stored refresh token is still usable |
 | `Billing unknown — run /login` in `status` | No live meter and no readable cache | Not an error: a meter read never fails a session |
 
@@ -209,6 +210,12 @@ lapses on its own: wait five minutes, or sign in again, which replaces the
 credential and clears the block. A definitive failure (`invalid_grant`) instead
 disables the credential; only `/login` recovers it. With several rows stored, the
 block is per row, so OMP routes the turn to a sibling account.
+
+Inside one process the plugin also joins a second request for the same grant to
+the exchange already running, and refuses a repeat for one minute after an
+exchange the endpoint saw, because OMP's usage prefetch runs before the row's
+block. A failure before the POST arms nothing: the next attempt may try an
+issuer that is already back.
 
 Optional, with the `sqlite3` command-line tool installed, inspect the rows:
 

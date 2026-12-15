@@ -876,9 +876,14 @@ try {
   assert.equal(pooledEnd?.stopReason, "stop");
   const routed = stub.requests.slice(pooledStart).filter(({ url }) => url.endsWith("/chat/completions"));
   assert.equal(routed.length, 1);
-  assert.ok(
-    ["workspace-a", "workspace-b"].includes(routed[0].headers["x-external-workspace-id"]),
-    "the turn must name the pooled row's workspace",
+  // The tenant headers must belong to the bearer the turn actually sent.
+  const bearer = String(routed[0].headers.authorization ?? "").replace(/^Bearer /, "");
+  const workspace = bearer.replace(/^smoke-ws-/, "");
+  assert.ok(["workspace-a", "workspace-b"].includes(workspace), "the turn must use a pooled row's bearer");
+  assert.equal(
+    routed[0].headers["x-external-workspace-id"],
+    workspace,
+    "the turn's workspace headers must match its own bearer",
   );
   assert.equal((await pooledRows()).length, 2, "a turn must leave both rows in place");
   console.log("PASS pooled rows: two workspaces keep two credentials and the turn names one");
