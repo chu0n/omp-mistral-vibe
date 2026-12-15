@@ -9,8 +9,18 @@
  * dropped) according to the configured mode.
  */
 
+const MAX_FRAME_LENGTH = 1024 * 1024;
+
+function checkFrameLength(length) {
+  if (length > MAX_FRAME_LENGTH) {
+    throw Object.assign(new Error('The upstream event exceeded the proxy limit.'), { code: 'upstream_response_too_large' });
+  }
+}
+
 export function createSseParser() {
   let buffer = '';
+  let pendingCr = false;
+  let searchFrom = 0;
 
   const parseFrame = (frame) => {
     const data = [];
@@ -32,23 +42,28 @@ export function createSseParser() {
    * line terminator, not two.
    */
   const append = (text) => {
-    const combined = buffer + text;
-    const holdCr = combined.endsWith('\r');
-    const work = holdCr ? combined.slice(0, -1) : combined;
-    const normalised = work.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    buffer = holdCr ? `${normalised}\r` : normalised;
+    const incoming = pendingCr ? `\r${text}` : text;
+    pendingCr = incoming.endsWith('\r');
+    const complete = pendingCr ? incoming.slice(0, -1) : incoming;
+    buffer += complete.replace(/\r\n?/g, '\n');
   };
 
   const drain = () => {
     const out = [];
     for (;;) {
-      const index = buffer.indexOf('\n\n');
+      const index = buffer.indexOf('\n\n', searchFrom);
       if (index === -1) break;
+      checkFrameLength(index);
       const frame = buffer.slice(0, index);
       buffer = buffer.slice(index + 2);
+      searchFrom = 0;
       const payload = parseFrame(frame);
       if (payload !== undefined) out.push(payload);
     }
+    // Only the final LF can start a separator completed by the next chunk.
+    const end = buffer.length;
+    searchFrom = buffer.endsWith('\n') ? end - 1 : end;
+    checkFrameLength(searchFrom);
     return out;
   };
 
@@ -61,13 +76,15 @@ export function createSseParser() {
     },
     /** Flush the trailing frame of a stream that ended without a blank line. */
     end() {
-      buffer = buffer.replace(/\r/g, '\n');
+      if (pendingCr) buffer += '\n';
+      pendingCr = false;
       const out = drain();
       if (buffer.trim() !== '') {
         const payload = parseFrame(buffer);
         if (payload !== undefined) out.push(payload);
       }
       buffer = '';
+      searchFrom = 0;
       return out;
     },
   };

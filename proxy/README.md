@@ -458,6 +458,8 @@ repository root has [`.env.example`](../.env.example) with placeholders; copy it
   frame, and closed.
 - A non-OK error-body read remains under `--timeout-ms`; expiry preserves the
   upstream HTTP classification and `Retry-After`, rather than retrying the turn.
+- Chat inference refuses upstream redirects. Responses over 16 MiB or SSE
+  events over 1,048,576 character units fail instead of returning a partial success.
 - Node's `fetch` does not read `HTTPS_PROXY`; a client behind an inspecting proxy
   must point `--upstream` at a local relay.
 - `--shape minimal` is a debugging mode: it sends no Vibe client shape, so turns

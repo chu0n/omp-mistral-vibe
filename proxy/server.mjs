@@ -33,6 +33,9 @@ import {
 
 export const UPSTREAM_STATUS_HEADER = 'x-mistral-vibe-proxy-upstream-status';
 
+// Even a streamed Responses reply is retained for its final output event.
+const MAX_UPSTREAM_RESPONSE_BYTES = 16 * 1024 * 1024;
+
 export function errorEnvelope({ message, type = 'proxy_error', code = null, param = null }) {
   return { error: { message, type, param, code } };
 }
@@ -333,9 +336,10 @@ async function consumeUpstream({ upstream, controller, config, logger, requestId
   let terminal = false;
   let failure;
   let idleTimer;
+  let receivedBytes = 0;
 
   const armIdle = () => {
-    if (idleTimer) clearTimeout(idleTimer);
+    clearTimeout(idleTimer);
     if (!(config.idleTimeoutMs > 0)) return;
     idleTimer = setTimeout(() => controller.abort(withCode(new Error('The upstream stream went silent.'), 'upstream_idle')), config.idleTimeoutMs);
     idleTimer.unref?.();
@@ -370,6 +374,10 @@ async function consumeUpstream({ upstream, controller, config, logger, requestId
   try {
     const source = upstream.body ? Readable.fromWeb(upstream.body) : Readable.from([]);
     for await (const chunk of source) {
+      receivedBytes += chunk.byteLength;
+      if (receivedBytes > MAX_UPSTREAM_RESPONSE_BYTES) {
+        throw withCode(new Error('The upstream response exceeded the proxy limit.'), 'upstream_response_too_large');
+      }
       armIdle();
       for (const payload of parser.push(decoder.decode(chunk, { stream: true }))) {
         await emit(payload);
@@ -385,8 +393,9 @@ async function consumeUpstream({ upstream, controller, config, logger, requestId
     }
   } catch (error) {
     failure = error;
+    if (error?.code === 'upstream_response_too_large') controller.abort(error);
   } finally {
-    if (idleTimer) clearTimeout(idleTimer);
+    clearTimeout(idleTimer);
   }
 
   // A clean socket close is not a finished answer. Accept either an explicit
@@ -516,6 +525,7 @@ async function openChat({ payload, req, res, ctx, corsHeaders, requestId, writeE
       method: 'POST',
       headers: buildUpstreamHeaders(config, credential, sessionId),
       body: JSON.stringify(shaped.body),
+      redirect: 'error',
       signal: controller.signal,
     });
   } catch (error) {
@@ -607,6 +617,7 @@ function streamFailure(failure, controller) {
   const code = errorCodeOf(failure, controller);
   const timeout = code === 'upstream_idle' || code === 'upstream_timeout';
   const truncated = code === 'upstream_truncated';
+  const tooLarge = code === 'upstream_response_too_large';
   return {
     code,
     timeout,
@@ -614,9 +625,11 @@ function streamFailure(failure, controller) {
       ? 'The upstream stream went silent and was closed.'
       : truncated
         ? 'The upstream stream ended before a completion marker.'
-        : 'The upstream stream failed.',
+        : tooLarge
+          ? 'The upstream response exceeded the proxy limit.'
+          : 'The upstream stream failed.',
     type: 'api_error',
-    errorCode: timeout ? 'upstream_idle_timeout' : truncated ? 'upstream_truncated' : 'upstream_stream_failed',
+    errorCode: timeout ? 'upstream_idle_timeout' : truncated || tooLarge ? code : 'upstream_stream_failed',
   };
 }
 
@@ -675,7 +688,7 @@ async function handleChat(req, res, ctx) {
         return;
       }
       sendError(res, failed.timeout ? 504 : 502, {
-        message: failed.timeout ? 'The upstream stream went silent.' : 'The upstream stream failed.',
+        message: failed.message,
         type: 'api_error',
         code: failed.errorCode,
       }, prepared.baseHeaders);
@@ -734,7 +747,7 @@ async function handleResponses(req, res, ctx) {
       const failed = streamFailure(failure, prepared.controller);
       if (failed.code === 'client_closed') return;
       sendError(res, failed.timeout ? 504 : 502, {
-        message: failed.timeout ? 'The upstream stream went silent.' : 'The upstream stream failed.',
+        message: failed.message,
         type: 'api_error',
         code: failed.errorCode,
       }, prepared.baseHeaders);
@@ -801,7 +814,7 @@ async function handleAnthropic(req, res, ctx) {
       const failed = streamFailure(failure, prepared.controller);
       if (failed.code === 'client_closed') return;
       sendAnthropicError(res, failed.timeout ? 504 : 502, {
-        message: failed.timeout ? 'The upstream stream went silent.' : 'The upstream stream failed.',
+        message: failed.message,
         type: 'api_error',
         code: failed.errorCode,
       }, prepared.baseHeaders);
@@ -860,7 +873,7 @@ async function handleCompletions(req, res, ctx) {
       const failed = streamFailure(failure, prepared.controller);
       if (failed.code === 'client_closed') return;
       sendError(res, failed.timeout ? 504 : 502, {
-        message: failed.timeout ? 'The upstream stream went silent.' : 'The upstream stream failed.',
+        message: failed.message,
         type: 'api_error',
         code: failed.errorCode,
       }, prepared.baseHeaders);

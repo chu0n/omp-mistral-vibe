@@ -921,7 +921,10 @@ export async function refreshPlan(
       if (error.code === "REFRESH_STORAGE") {
         throw new Error("Vibe plan refresh could not record the attempt safely; no token was sent. Make the profile writable, then run /login mistral-vibe again.");
       }
-      throw new Error(`Vibe plan refresh failed (${error.code}); run /login mistral-vibe again.`);
+      const detail = error.code === "JWT_EXPIRED" || error.code === "JWT_NOT_YET_VALID" || error.code === "JWT_IAT_FUTURE"
+        ? `${error.code}; ${error.message}`
+        : error.code;
+      throw new Error(`Vibe plan refresh failed (${detail}); run /login mistral-vibe again.`);
     }
     throw error;
   }

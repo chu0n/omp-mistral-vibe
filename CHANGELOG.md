@@ -6,6 +6,31 @@ All notable changes are documented here. The format follows
 results behind these entries live in [docs/evidence.md](docs/evidence.md); suite
 counts and acceptance matrices are not repeated here.
 
+## [Unreleased]
+
+### Changed
+
+- Native requests use the live model catalogue's default temperature when OMP
+  leaves temperature unset. An explicit temperature still wins.
+
+### Fixed
+
+- Ignore oversized native catalogue cache files and rebuild them after a
+  successful fetch.
+- The standalone proxy no longer rescans earlier fragments of an incomplete
+  stream event.
+- The standalone proxy refuses inference redirects and bounds upstream event
+  and response sizes. Oversized replies fail instead of exhausting memory.
+- Sign-in and refresh errors for out-of-window OIDC tokens suggest checking the
+  system clock. The existing five-minute validation tolerance is unchanged.
+
+- Browser sign-in now suggests device-code login when the registered callback
+  port is already in use. See [compatibility evidence](docs/evidence.md#r36-omp-1960-and-vibe-323-2026-12-13).
+- A rejected Vibe account sign-in during a turn points to `/login mistral-vibe`
+  instead of reporting an invalid API key. OMP still owns credential recovery.
+- The footer discards a pending quota read if the selected workspace changes,
+  even when OMP keeps the same credential row.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

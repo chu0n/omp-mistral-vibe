@@ -257,6 +257,31 @@ test("ID-token validation rejects tampering, rogue keys, wrong claims, and bad a
   await issuer.close();
 });
 
+test("signed ID-token time errors explain clock skew without extending the tolerance", async () => {
+  const issuer = await startFakeIssuer({ clientId: CLIENT_ID });
+  const now = 1_800_000_000;
+  const validate = (extra: Record<string, number>) => validateIdToken({
+    idToken: issuer.mint({ iat: now - 600, exp: now + 600, ...extra }).id_token,
+    issuer: issuer.origin,
+    clientId: CLIENT_ID,
+    jwksUri: `${issuer.origin}/jwks`,
+    now: () => now * 1_000,
+  });
+  try {
+    await expect(validate({ iat: now + 300, nbf: now + 300 })).resolves.toHaveProperty("claims.sub", "subject-1");
+    await expect(validate({ exp: now - 300 })).resolves.toHaveProperty("claims.exp", now - 300);
+    for (const [extra, code] of [
+      [{ exp: now - 301 }, "JWT_EXPIRED"],
+      [{ nbf: now + 301 }, "JWT_NOT_YET_VALID"],
+      [{ iat: now + 301 }, "JWT_IAT_FUTURE"],
+    ] as const) {
+      await expect(validate(extra)).rejects.toMatchObject({ code, message: expect.stringContaining("check your system clock") });
+    }
+  } finally {
+    await issuer.close();
+  }
+});
+
 test("beforePost runs only after discovery and before the token POST", async () => {
   const issuer = await startFakeIssuer({ clientId: CLIENT_ID });
   let tokenCalls = 0;
@@ -572,6 +597,27 @@ test("a timeout during async onAuth is handled", async () => {
   expect(error.code).toBe("CALLBACK_TIMEOUT");
   hold.resolve();
   await issuer.close();
+});
+
+test("a busy browser callback port recommends device code without opening a browser", async () => {
+  const issuer = await startFakeIssuer({ clientId: CLIENT_ID });
+  let browserOpened = false;
+  try {
+    await expect(startBrowserOidcLogin({
+      onAuth: () => { browserOpened = true; },
+    }, settings(issuer.origin), (async (input) => {
+      expect(String(input)).toContain("/.well-known/openid-configuration");
+      return new Response(JSON.stringify(issuer.discovery));
+    }) as typeof fetch, {
+      redirectUri: `${issuer.origin}/callback`,
+    })).rejects.toMatchObject({
+      code: "PORT_IN_USE",
+      message: expect.stringContaining("choose device code"),
+    });
+    expect(browserOpened).toBe(false);
+  } finally {
+    await issuer.close();
+  }
 });
 
 test("a rejecting async onAuth keeps its sanitized failure and stores nothing", async () => {

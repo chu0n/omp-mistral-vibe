@@ -694,6 +694,22 @@ test("a leftover lock file from the old scheme no longer blocks writes", async (
   expect(existsSync(`${path}.lock`)).toBe(true);
 });
 
+test("an oversized roster is not served and a fresh response repairs the cache", async () => {
+  const key = "oversized-roster";
+  const path = cachePath(key);
+  writeFileSync(path, JSON.stringify({
+    at: Date.now(),
+    entries: [{ id: "old", name: "Old" }],
+    padding: " ".repeat(2_000_000),
+  }));
+
+  expect(ids(key)).toBeUndefined();
+  const fallback = await fetchLiveCatalogue(key, {}, down);
+  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  await fetchLiveCatalogue(key, {}, catalogueResponse(["fresh"]));
+  expect(ids(key)).toEqual(["fresh"]);
+});
+
 test("a legacy roster without a generation is served and then upgraded", async () => {
   const key = "key-legacy-migrate";
   const path = cachePath(key);

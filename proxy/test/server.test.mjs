@@ -156,6 +156,55 @@ function chatBody(overrides = {}) {
   };
 }
 
+test('inference does not follow an upstream redirect', async (t) => {
+  const destination = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
+  const upstream = await startUpstream(t, (_request, res) => {
+    res.writeHead(307, { location: `${destination.url}/chat/completions` });
+    res.end();
+  });
+  const proxy = await startProxy(t, { upstream: upstream.url });
+  const response = await fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody()),
+  });
+  assert.equal(response.status, 502);
+  await response.json();
+  assert.equal(upstream.requests.length, 1);
+  assert.equal(destination.requests.length, 0);
+});
+
+test('an oversized event sends a stream error without a success marker', async (t) => {
+  const upstream = await startUpstream(t, (_request, res) => {
+    writeSse(res, [`data: ${'x'.repeat(1024 * 1024)}\n\n`, ...upstreamFrames()]);
+  });
+  const proxy = await startProxy(t, { upstream: upstream.url });
+  const response = await fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody({ stream: true })),
+  });
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  assert.match(text, /upstream_response_too_large/);
+  assert.doesNotMatch(text, /\[DONE\]|Hello/);
+});
+
+test('a response over the cumulative limit fails even with small events', async (t) => {
+  const comment = `: ${'x'.repeat(512 * 1024)}\n\n`;
+  const upstream = await startUpstream(t, (_request, res) => {
+    writeSse(res, [...Array(32).fill(comment), ...upstreamFrames()]);
+  });
+  const proxy = await startProxy(t, { upstream: upstream.url });
+  const response = await fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(chatBody()),
+  });
+  assert.equal(response.status, 502);
+  assert.equal((await response.json()).error.code, 'upstream_response_too_large');
+});
+
 test('healthz answers without a credential and status never leaks the key', async (t) => {
   const proxy = await startProxy(t, {});
   const health = await fetch(`${proxy.base}/healthz`);

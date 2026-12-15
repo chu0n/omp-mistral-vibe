@@ -104,7 +104,7 @@ parallel_tool_calls, reasoning_effort
 |---|---|---|
 | `model` | Wire id, for example `mistral-large-4-0` | The `mistral-vibe/` prefix stays on the host side |
 | `messages` | The transcript | `system`, `user`, `assistant`, `tool` |
-| `temperature` | Caller value, default `1` | Sent on every call |
+| `temperature` | Caller value, then live catalogue default, then `1` | Sent on every call |
 | `top_p` | `1` when temperature is `0`; otherwise explicit caller value | Vibe 3.2.2 greedy-sampling rule |
 | `stream` | `true` | SSE response |
 | `metadata` | The client block | See below |
@@ -152,7 +152,7 @@ resulting prepared payload last. It edits only fields it owns:
 ```text
 metadata         = { ...body.metadata, ...turn_fields, session_id }
 body             = { ...body, metadata }   // native cache policy unchanged
-temperature      = 1 when the host left it unset
+temperature      = explicit caller value, else live catalogue default, else 1
 top_p            = 1 when temperature == 0
 delete body.thinking
 delete every messages[].reasoning_content

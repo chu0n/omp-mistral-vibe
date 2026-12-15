@@ -118,7 +118,7 @@ const LIVE_CATALOGUE = {
       label: "Mistral Large 4",
       max_context_length: 1_048_576,
       capabilities: { function_calling: true, vision: true },
-      parameters: { reasoning: ["low", "medium", "high"] },
+      parameters: { reasoning: ["low", "medium", "high"], temperature: 0.6 },
       provider: "mistral",
     },
     {
@@ -126,7 +126,7 @@ const LIVE_CATALOGUE = {
       label: "Vendor New Model",
       max_context_length: 123_456,
       capabilities: { function_calling: true, vision: false },
-      parameters: { reasoning: ["low", "high"] },
+      parameters: { reasoning: ["low", "high"], temperature: "not-a-number" },
       provider: "mistral",
     },
   ],
@@ -194,6 +194,11 @@ function startStub() {
     if (state.mode === "chat-no-retry" && body?.model === "mistral-large-4-0") {
       res.writeHead(503, { "content-type": "application/json", "x-should-retry": "false" });
       res.end(JSON.stringify({ error: { message: "smoke retry veto" } }));
+      return;
+    }
+    if (state.mode === "chat-unauthorized") {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "Invalid API key" } }));
       return;
     }
     const base = {
@@ -464,7 +469,6 @@ try {
     assert.ok(sent, "the host made no model request");
     assert.equal(sent.body.model, "mistral-large-4-0");
     assert.equal(sent.body.stream, true);
-    assert.equal(sent.body.temperature, 1);
     assert.equal("top_p" in sent.body, false);
     assert.equal(sent.body.metadata.client_name, "vibe_client");
     assert.equal(sent.body.metadata.call_source, "vibe_code");
@@ -497,7 +501,14 @@ try {
   ], live.env);
   assert.match(liveTurn.stdout, /smoke-ok/);
   assertTurnBody(lastChatRequest(before));
-  console.log("PASS default-live turn body contract against local stub");
+  assert.equal(lastChatRequest(before).body.temperature, 0.6, "cached live catalogue default");
+  before = stub.requests.length;
+  await ompRun(live.profile, [
+    "--no-session", "--offline", "-p", "smoke",
+    "--model", "mistral-vibe/vendor-new-model",
+  ], live.env);
+  assert.equal(lastChatRequest(before).body.temperature, 1, "invalid catalogue default is ignored");
+  console.log("PASS default-live turn body contract and catalogue temperature");
 
   // Static registration keeps the full provider header contract.
   stub.setMode("live");
@@ -511,6 +522,7 @@ try {
   assert.match(staticTurn.stdout, /smoke-ok/);
   const staticSent = lastChatRequest(before);
   assertTurnBody(staticSent);
+  assert.equal(staticSent.body.temperature, 1, "static rows do not inherit live defaults");
   console.log("PASS static turn provider headers against local stub");
 
   // The public extension flag is the opt-in explicit cap: unlike the default
@@ -652,6 +664,47 @@ try {
     /stream closed before a finish_reason was received/,
   );
   console.log("PASS truncated framing stays an error");
+
+  stub.setMode("chat-unauthorized");
+  const oidcCredentialFile = join(tempRoot, "oidc-credential.json");
+  writeFileSync(oidcCredentialFile, JSON.stringify({
+    version: 1,
+    credentials: [{
+      provider: "mistral-vibe",
+      credential: {
+        type: "oauth",
+        access: "smoke-oidc-access",
+        refresh: "",
+        expires: 4_102_444_800_000,
+        issuer: baseUrl,
+        clientId: "smoke",
+        audience: "https://api.mistral.ai",
+        tenant: { organizationId: "smoke-org", workspaceId: "smoke-workspace" },
+      },
+    }],
+  }));
+  const oidc = await prepareProfile("chat-oidc", packedDir, oidcCredentialFile);
+  for (const [scenario, usesOidc] of [[oidc, true], [live, false]]) {
+    const before = stub.requests.length;
+    const rejected = await ompRun(scenario.profile, [
+      "--no-session", "--offline", "-p", "smoke", "--mode", "json",
+      "--model", "mistral-vibe/mistral-large-4-0",
+    ], { ...scenario.env, MISTRAL_VIBE_BASE: baseUrl, MISTRAL_VIBE_LIVE_MODELS: "0" }).catch((error) => error);
+    assert.equal(rejected.code, 1);
+    const end = assistantEnds(rejected.stdout).at(-1);
+    assert.equal(end?.stopReason, "error");
+    assert.equal(end.errorStatus, 401);
+    const turns = stub.requests.slice(before).filter(({ url }) => url.endsWith("/chat/completions"));
+    assert.equal(turns.length, 1, "rejected credential must not be replayed");
+    if (usesOidc) {
+      assert.equal(turns[0].headers["x-external-workspace-id"], "smoke-workspace");
+      assert.match(end.errorMessage, /Vibe account sign-in was rejected.*\/login mistral-vibe/);
+    } else {
+      assert.match(end.errorMessage, /invalid api key/i);
+      assert.doesNotMatch(end.errorMessage, /Vibe account sign-in was rejected/);
+    }
+  }
+  console.log("PASS chat 401 distinguishes OIDC from an API key without replay");
 
   stub.setMode("chat-no-retry");
   const vetoStart = stub.requests.length;

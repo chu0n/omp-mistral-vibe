@@ -3,7 +3,7 @@
 The plugin registers Mistral Vibe as an ordinary Oh My Pi (OMP) provider. This
 page records the host surface it depends on, what that surface accepts, and how to
 re-check it on a new host release. The current integration targets stock
-OMP `19.5.0`; its provider, stream, model and auth mechanisms were checked with
+OMP `19.6.1`; its provider, stream, model and terminal login mechanisms were checked with
 loopback consumer probes. The earlier `19.4.9` and `19.4.8` runtime and billing
 controls remain historical; see
 [evidence.md](evidence.md#r10-omp-1949-compatibility-recheck).
@@ -276,18 +276,20 @@ metadata file can supply another account's headers.
 
 | Component | Version | Kind | Consequence |
 |---|---|---|---|
-| OMP | 19.5.0 | Current integration target | Public native stream/provider/auth probes; remaining stock seams are listed above |
+| OMP | 19.6.1 | Current integration target | Packed plugin smoke also checks that a retry veto stops same-model replay |
+| OMP | 19.6.0 | Historical tested host | Packed plugin passes stock-host loopback smoke; see [R36](evidence.md#r36-omp-1960-and-vibe-323-2026-12-13) |
 | OMP | 19.4.9 | Historical tested host | Guarded stream, catalogue, TUI, request limits and dated live billing controls |
 | OMP | 19.4.8 | Historical tested host | Joined host/TUI controls, browser login, six live catalogue turns. Superseded by 19.4.9 for current support |
 | OMP | 19.4.1–19.4.5 | Supported surface | Same extension surface; `19.4.5` is the negative control for the `model_length` stop |
 | OMP | 18.14.0 or newer | Minimum for typed thinking parts | The compat key exists from this release; older hosts lose reasoning text |
 | OMP type definitions | 1.7.0 | Reference only | Separate version scheme; describes keys the host never reads |
-| Vibe CLI | 3.2.2 | Current wire/auth reference | Source-audited greedy sampling and OIDC; independent real browser login and rotating refresh validated |
+| Vibe CLI | 3.2.3 | Current wire/auth reference | Browser callback and rejected-sign-in guidance; live catalogue temperature defaults |
+| Vibe CLI | 3.2.2 | Historical wire/auth reference | Source-audited greedy sampling and OIDC; independent real browser login and rotating refresh validated |
 | Vibe CLI | 3.2.1 | Historical wire reference | Original request and billing captures |
 | Mistral API | `https://api.mistral.ai/v1` | Vendor contract | Field strictness and the allowance split are the vendor's |
 
 Earlier versions are not maintained. The extension's own version is in
-`package.json` (`0.3.0`); the evidence for each row is in
+`package.json`; additional host evidence is in
 [evidence.md](evidence.md#r5-omp-1948-recheck) and
 [evidence.md](evidence.md#r10-omp-1949-compatibility-recheck).
 
@@ -400,7 +402,7 @@ outcome comes before adjusting the provider.
 | Unusable or contended coordination store | If the SQLite store cannot be opened, or another writer holds it past the 500 ms budget, the attempt has no durable order and skips roster writes; live replies still return and a rejection retires the scope in memory only. Lock attempts are non-blocking slices with timer retries, so the host event loop, footer deadline, and cancellation keep running | Keep the cache directory writable. Leftover `.lock` files from older versions are inert and need no cleanup |
 | Mixed plugin versions | The durable generation orders attempts only between processes that use it; a pre-SQLite process still writing the same profile is not coordinated | Run one plugin version per profile |
 | Discarded evidence floor | Bounded cleanup can discard the per-scope row an old in-flight attempt would need; attempts at or below the discarded floor are refused conservatively, so that reply answers live but is not cached | Start a new discovery; its generation is above the floor and is cached normally |
-| No host cancellation signal at the 15 s deadline | Stock `19.5.0` creates a discovery-timeout signal but does not pass it to `fetchDynamicModels`, so the plugin finishes at 12 s to cancel the socket itself. A delayed credential lookup cannot start a refresh after the session ends | Set `MISTRAL_VIBE_LIVE_MODELS=0` to avoid discovery, or raise `MISTRAL_VIBE_HTTP_TIMEOUT_MS` above real latency |
+| No host cancellation signal at the 15 s deadline | Stock `19.6.0` still registers a runtime discovery callback without forwarding the signal to the extension. The plugin uses its own deadline and cancels on session switch or shutdown. | Set `MISTRAL_VIBE_LIVE_MODELS=0` to avoid discovery |
 | Discovery survives session switch/shutdown in stock host | OMP does not cancel runtime discovery on `session_switch`/`session_shutdown`; the plugin aborts its own in-flight catalogue fetch on both. This is plugin-local lifecycle cancellation, not host-request cancellation; a stale attempt writes no roster or status | None required; a host that forwards `context.signal` can replace the plugin-local signal |
 | Session-pinned account versus model projection | The host gives `modifyModels` its default OAuth account, not the session's pin. Picker membership can differ from the account used for the actual request; request and usage tenants still follow the selected bearer | Use one account per profile when account-specific membership differs; a session-aware projection needs a host API |
 | Lost rotating response | Local write-ahead state prevents recorded grants from being replayed, but cannot recover a replacement the issuer committed and never delivered | Sign in afresh; keep safety state and the credential store writable |

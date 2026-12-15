@@ -4,7 +4,7 @@
 
 | Component | Supported | Tested against |
 |---|---|---|
-| OMP extension | Current | Targets stock OMP `19.5.0`; earlier version-specific observations remain in the evidence ledger |
+| OMP extension | Current | Tested on stock OMP `19.6.1`; earlier version-specific observations remain in the evidence ledger |
 | Standalone proxy | `0.1.0`, source only (`private: true`) | Node `20.10` or newer |
 | Capture proxy | Repository `main` | Development instrument; not supported for production |
 

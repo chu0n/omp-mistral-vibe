@@ -12,7 +12,7 @@
  * unknown rather than free.
  */
 
-import { readFileSync, unlinkSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
 import {
   allocateGeneration,
   cacheStoreScope,
@@ -75,6 +75,7 @@ export interface LiveCatalogueEntry {
   contextWindow?: number;
   vision: boolean;
   reasoning?: string[];
+  temperature?: number;
 }
 
 export interface CatalogueSnapshot {
@@ -263,7 +264,11 @@ export function modelConfig(
       // 64k ceiling on an explicit request, including published 128k caps.
       clampOutputToModelMax: true,
       // The CLI sets this whenever tools ride along; the API ignores it otherwise.
-      extraBody: { metadata: extraBody, parallel_tool_calls: true },
+      extraBody: {
+        metadata: extraBody,
+        parallel_tool_calls: true,
+        ...(live?.temperature !== undefined ? { temperature: live.temperature } : {}),
+      },
     },
   };
 }
@@ -272,6 +277,12 @@ export function modelConfig(
 function contextWindowOf(value: unknown): number | undefined {
   return Number.isInteger(value) && (value as number) > 0 && (value as number) <= MAX_CONTEXT
     ? (value as number)
+    : undefined;
+}
+
+function catalogueTemperature(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1.5
+    ? value
     : undefined;
 }
 
@@ -345,6 +356,7 @@ function classifyLiveEntry(raw: unknown): EntryClassification {
       contextWindow,
       vision: capabilities.vision === true,
       reasoning: reasoningOf(parameters.reasoning),
+      temperature: catalogueTemperature(parameters.temperature),
     },
   };
 }
@@ -404,7 +416,11 @@ function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string
       maxTokensField: "max_tokens",
       ...(reasoning?.includes("none") ? { reasoningDisableMode: "none-effort" as const } : {}),
       mistralReasoningContentParts: true,
-      extraBody: { metadata: extraBody, parallel_tool_calls: true },
+      extraBody: {
+        metadata: extraBody,
+        parallel_tool_calls: true,
+        ...(entry.temperature !== undefined ? { temperature: entry.temperature } : {}),
+      },
     },
   };
 }
@@ -449,10 +465,37 @@ interface StoredRoster {
   empty?: boolean;
 }
 
+/** Normalized roster writes fit the wire budget; refuse larger local files. */
+function readRosterFile(path: string): Partial<StoredRoster> | undefined {
+  try {
+    const fd = openSync(path, "r");
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_RESPONSE_BYTES) return undefined;
+      const bytes = Buffer.allocUnsafe(stat.size + 1);
+      let length = 0;
+      while (length < bytes.length) {
+        const count = readSync(fd, bytes, length, bytes.length - length, null);
+        if (count === 0) break;
+        length += count;
+      }
+      // Atomic replacement leaves this descriptor intact. An in-place size
+      // change is not a published snapshot.
+      if (length !== stat.size) return undefined;
+      return JSON.parse(bytes.toString("utf8", 0, length)) as Partial<StoredRoster>;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 function readRoster(path: string): StoredRoster | undefined {
   if (cacheUntrusted || retiredScopes.has(path)) return undefined;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<StoredRoster>;
+    const parsed = readRosterFile(path);
+    if (!parsed) return undefined;
     if (parsed.rejected === true) return undefined;
     if (!Number.isFinite(parsed.at) || !Array.isArray(parsed.entries)) return undefined;
     // A future stamp would otherwise never age out after a clock rollback.
@@ -480,6 +523,7 @@ function readRoster(path: string): StoredRoster | undefined {
         contextWindow,
         vision: entry.vision === true,
         reasoning,
+        temperature: catalogueTemperature(entry.temperature),
       });
     }
     return {
@@ -566,14 +610,8 @@ function retireScope(path: string, order: number): void {
 
 /** The durable attempt order already on disk, or 0 for a pre-store file. */
 function storedGeneration(path: string): number {
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<StoredRoster>;
-    return typeof parsed.generation === "number" && Number.isFinite(parsed.generation)
-      ? parsed.generation
-      : 0;
-  } catch {
-    return 0;
-  }
+  const generation = readRosterFile(path)?.generation;
+  return typeof generation === "number" && Number.isFinite(generation) ? generation : 0;
 }
 
 async function writeRoster(

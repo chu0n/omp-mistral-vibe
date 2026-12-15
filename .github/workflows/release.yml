@@ -6,9 +6,7 @@ on:
       - "v*"
 
 permissions:
-  contents: write
-  # Trusted publishing: npm exchanges this token for a short-lived publish grant.
-  id-token: write
+  contents: read
 
 jobs:
   sdk-smoke:
@@ -41,6 +39,10 @@ jobs:
 
   publish:
     needs: [sdk-smoke, omp-smoke]
+    permissions:
+      contents: write
+      # Trusted publishing exchanges this token for a short-lived publish grant.
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

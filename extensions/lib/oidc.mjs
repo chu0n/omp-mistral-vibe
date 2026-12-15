@@ -51,7 +51,7 @@ const OAUTH_ERRORS = new Set([
 ]);
 
 const TEXT = {
-  PORT_IN_USE: "the loopback callback port is already in use",
+  PORT_IN_USE: "the loopback callback port is already in use; free the port or choose device code and try again",
   PORT_FORBIDDEN: "the loopback callback port cannot be bound",
   LISTEN_FAILED: "the loopback callback listener could not start",
   CALLBACK_REDIRECT: "the redirect URI is not a fixed loopback HTTP URI",
@@ -84,11 +84,11 @@ const TEXT = {
   JWT_NONCE: "the ID token nonce does not match this attempt",
   JWT_SUBJECT: "the ID token subject is missing",
   JWT_EXP: "the ID token has no numeric expiry",
-  JWT_EXPIRED: "the ID token has expired",
+  JWT_EXPIRED: "the ID token has expired; check your system clock and sign in again",
   JWT_NBF: "the ID token not-before claim is not numeric",
-  JWT_NOT_YET_VALID: "the ID token is not valid yet",
+  JWT_NOT_YET_VALID: "the ID token is not valid yet; check your system clock and sign in again",
   JWT_IAT: "the ID token has no numeric issued-at claim",
-  JWT_IAT_FUTURE: "the ID token was issued in the future",
+  JWT_IAT_FUTURE: "the ID token was issued in the future; check your system clock and sign in again",
   JWT_AT_HASH: "the ID token access-token hash does not match",
   JWKS_HTTP: "the JWKS endpoint did not return a key set",
   JWKS_KEYS: "the JWKS response contains no usable RS256 signing key",

@@ -70,16 +70,14 @@ function resetSse(facts: SseFacts): void {
 }
 
 /**
- * Forward the native stream unchanged, with the two public-API repairs the
- * stock host lacks: a successful final without a usage frame is unknown, not
- * zero, and a final that saw neither `finish_reason` nor `[DONE]` is a
- * truncated stream, not an empty success. Mirrors the host's in-flight
- * forwarder: every event is pushed as-is and failures reach `outer.fail`.
+ * Preserve native error classification and stream events. Repair missing
+ * usage and truncated success, and give a rejected OIDC bearer a sign-in hint.
  */
 function forwardNative(
   inner: AssistantMessageEventStream,
   facts: SseFacts,
   createEventStream: () => AssistantMessageEventStream,
+  usesOidc: boolean,
 ): AssistantMessageEventStream {
   const outer = createEventStream();
   void (async () => {
@@ -106,6 +104,9 @@ function forwardNative(
       // Counts stay as reported; the flag only says they are unknown.
       if (terminal?.type === "done" && !facts.sawUsage) result.usage.tokensMissing = true;
       if (!outer.done) {
+        if (usesOidc && terminal?.type === "error" && terminal.error.errorStatus === 401) {
+          terminal.error.errorMessage = "Vibe account sign-in was rejected (HTTP 401). If recovery fails, run /login mistral-vibe again.";
+        }
         if (terminal) outer.push(terminal);
         else outer.end(result);
       }
@@ -199,6 +200,11 @@ export function createPlanStream(
         observeSse(event, sse);
       },
       onPayload: async (payload, requestModel, signal) => {
+        // OMP merges extraBody last, but the catalogue value is only a default.
+        if (compat?.extraBody?.temperature !== undefined && options.temperature !== undefined &&
+            payload !== null && typeof payload === "object" && "temperature" in payload) {
+          payload.temperature = options.temperature;
+        }
         // Snapshot before the caller hook: its replacement cannot erase the
         // plan request's own seat-billing identity.
         const billingMetadata = billingMetadataOf(payload);
@@ -213,6 +219,6 @@ export function createPlanStream(
         );
       },
     });
-    return forwardNative(inner, sse, createEventStream);
+    return forwardNative(inner, sse, createEventStream, tenant !== undefined);
   };
 }

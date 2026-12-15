@@ -47,11 +47,30 @@ test('the SSE parser handles CRLF, multi-line data, comments and several frames'
   assert.deepEqual(parser.end(), []);
 });
 
+test('the SSE parser normalizes mixed line endings one character at a time', () => {
+  const parser = createSseParser();
+  const frames = [...'data: one\r\ndata: two\r\rdata: three\n\rdata: tail\r']
+    .flatMap((char) => parser.push(char));
+  assert.deepEqual([...frames, ...parser.end()], ['one\ntwo', 'three', 'tail']);
+  assert.deepEqual(parser.push('data: next\n\n'), ['next']);
+});
+
 test('the SSE parser flushes a trailing frame with no blank line', () => {
   const parser = createSseParser();
   assert.deepEqual(parser.push('data: tail'), []);
   assert.deepEqual(parser.end(), ['tail']);
   assert.deepEqual(parser.end(), []);
+});
+
+test('the event limit handles both a split separator and an unfinished event', () => {
+  const event = `data: ${'x'.repeat(1024 * 1024 - 6)}`;
+  const parser = createSseParser();
+  assert.deepEqual(parser.push(`${event}\r\n\r`), []);
+  assert.deepEqual(parser.push('\n'), [event.slice(6)]);
+
+  const unfinished = createSseParser();
+  assert.deepEqual(unfinished.push(event), []);
+  assert.throws(() => unfinished.push('x'), { code: 'upstream_response_too_large' });
 });
 
 test('a thinking part becomes reasoning_content', () => {

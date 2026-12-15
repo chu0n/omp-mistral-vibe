@@ -100,7 +100,7 @@ environment. POSIX `0600` is advisory on Windows.
 | `bun test` | The extension suite and every proxy test file | Nothing; offline |
 | `npm run test:proxy` | The proxy on the runtime it ships on | Node `20.10` or newer; offline |
 | `npm ci --prefix fixtures/sdk && (cd fixtures/sdk && node --test smoke.mjs)` | Pinned official OpenAI and Anthropic clients against stub-backed proxy streams | Node 22; network for the pinned SDK install only |
-| `OMP_BIN=omp node scripts/omp-plugin-smoke.mjs` | Packed plugin, discovery, native identity/output limits, stream errors and terminal login | Pinned OMP host `19.5.0`; loopback stub only |
+| `OMP_BIN=omp node scripts/omp-plugin-smoke.mjs` | Packed plugin, discovery, native identity/output limits, stream errors and terminal login | OMP version pinned in `fixtures/omp/package.json`; loopback stub only |
 | `node --test scripts/release.test.mjs` | Release decisions, provenance parsing, bounded registry/attestation waits | Nothing; offline |
 | `omp plugin doctor` | The linked package parses; manifest, version, health | Nothing; offline |
 | `omp models mistral-vibe` | The credential's live roster with reviewed context, cap, and ladder | A stored credential |

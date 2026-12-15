@@ -1014,6 +1014,102 @@ Actual capture logs passed checks for the known token and identity values, JWTs
 and raw bearer strings. The retained proof contains only counts, hashes, booleans,
 public model ids and meter deltas; no raw OAuth exchange or transcript was logged.
 
+## R36 OMP 19.6.0 and Vibe 3.2.3, 2026-12-13
+
+| Class | Method | Result |
+|---|---|---|
+| Measured | `OMP_BIN=<stock 19.6.0 executable> node scripts/omp-plugin-smoke.mjs` on Windows, packed plugin 0.4.0, fresh profiles and a loopback stub | 21 PASS markers: host and pack, live/static roster and pricing, fallback and retirement, identity headers, explicit 128k output cap, greedy sampling, reasoning off, tool continuation, missing usage, incomplete streams, and terminal login consent/decline/EOF. No production runtime change needed. |
+| Source | [OMP 19.6.0](https://github.com/can1357/oh-my-pi/releases/tag/v19.6.0) and its [model registry](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/config/model-registry.ts) | The host fixes a stale footer refresh after a model/account switch, but the extension discovery callback still does not receive the host abort signal. The fixture pin advances; the plugin deadline stays. |
+| Source | [Vibe 3.2.3](https://github.com/mistralai/mistral-vibe/releases/tag/v3.2.3), [OIDC configuration](https://github.com/mistralai/mistral-vibe/blob/v3.2.3/vibe/setup/auth/_oidc_config.py) and [login service](https://github.com/mistralai/mistral-vibe/blob/v3.2.3/vibe/setup/auth/_oidc_service.py) | First-party Vibe temporarily defaults to browser API-key login on Windows pending encrypted token storage. Explicit interactive OIDC takes precedence over a shell API key. EU/US are now first-party OIDC destinations. The plugin keeps its independent OMP login default and stricter audience-origin binding; no new bearer destination was enabled. |
+
+Vibe 3.2.3's callback-port recovery guidance was adapted for the plugin.
+`bun test tests/auth-oidc.test.ts -t "busy browser callback port"` reproduced
+the missing device-code hint and verifies the fix with an occupied loopback
+socket, without opening a browser. OMP's [side-request cache routing fix
+#22717](https://github.com/can1357/oh-my-pi/pull/22717) is evidence for OpenAI
+Responses, not for Mistral's `x-affinity`. The plugin does not substitute the
+parent session ID or claim a Vibe cache improvement from that change.
+
+No vendor calls were made. This run does not re-certify real OIDC exchange,
+regional destinations, billing attribution, or interactive footer rendering.
+
+### Side-request cache control
+
+An offline `bun -` probe invoked `createPlanStream` with the same synthetic
+transcript for a parent request, a fork with `cacheRetention: "short"`, and
+the same fork with `"none"`. All three passed: affinity matched each
+request's own metadata session ID, the fork's message ID differed from the
+parent's, retention passed through unchanged, and the Vibe payload omitted
+`prompt_cache_key`. This tests the wrapper, not a vendor cache hit.
+
+[Mistral's public cache documentation](https://docs.mistral.ai/inference/conversations/advanced/prompt-caching)
+describes `prompt_cache_key` and reported cached tokens for its public
+inference API. It does not establish whether Vibe's `x-affinity` yields
+cross-session hits. A live control must hold model, workspace, prefix and
+request metadata fixed, vary only affinity, and compare reported cached
+tokens against a same-session warm control. Missing usage or a failed warm
+control makes the comparison inconclusive.
+
+## R37 Three-release compatibility and billing control, 2026-12-13
+
+| Window | Source finding | Plugin decision |
+|---|---|---|
+| [OMP 19.4.11 → 19.6.0](https://github.com/can1357/oh-my-pi/compare/v19.4.11...v19.6.0), including 19.5.0 and 19.5.1 | OMP owns watchdog recovery, usage display, and per-credential concurrency for plans with declared caps. Its [runtime discovery wrapper](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/config/model-registry.ts#L6137-L6143) still supplies only a key. | Keep local discovery cancellation. Do not impose a Vibe concurrency cap without a vendor limit. Do not translate OMP's `persistent` reasoning or gateway-specific cache routing to Vibe. |
+| [Vibe 3.2.0 → 3.2.3](https://github.com/mistralai/mistral-vibe/compare/v3.2.0...v3.2.3), including 3.2.1 and 3.2.2 | Vibe applies [catalogue temperature and compaction hints](https://github.com/mistralai/mistral-vibe/blob/v3.2.3/vibe/core/config/layers/model_catalog.py#L117-L135). The plugin already honored the live context and reasoning metadata, but ignored temperature. | Keep host-owned compaction. Native requests now use the catalogue default when no temperature is supplied; explicit settings win, including `0`. Invalid or absent catalogue values retain the existing fallback. |
+| [Vibe OIDC validation](https://github.com/mistralai/mistral-vibe/blob/v3.2.3/vibe/setup/auth/_oidc_client.py#L33-L55) | The five-minute clock tolerance was already implemented; the clock guidance was missing. First-party regional aliases and storage policy do not change the OMP credential destination or ownership. | Keep validation and refresh binding unchanged. Suggest checking the clock for signed but out-of-window tokens. |
+| [Vibe client identity](https://github.com/mistralai/mistral-vibe/blob/v3.2.3/vibe/utils/http.py#L547-L552) | Vibe reports its build version; the plugin's default wire identity is still `3.2.2`. No observed compatibility problem required changing it. | Keep the default used in the live control. Do not infer billing behavior from a version-string-only change. |
+
+The packed plugin passed the stock OMP 19.6.0 loopback smoke. The live catalogue
+default reached the wire from the scoped roster. An invalid default and a static
+row kept `1`; explicit greedy mode kept `0` with `top_p: 1`. Signed token fixtures
+accepted 300 seconds of skew and rejected expiry, not-before, and issued-at
+claims outside that boundary.
+
+A separate isolated profile completed real browser OIDC and one Large 4 turn
+with a 128-token explicit output cap. It returned the expected synthetic marker.
+OMP projected **USD 0.0092414**. Fresh account meters showed the seat allowance
+used increased by **USD 0.020999892**; the API guard remained at 100% and PAYG
+was off. The figures do not match, so the control proves successful live login
+and inference, not exact per-request attribution. No retry or second paid
+control was run.
+
+## R38 Standalone proxy limits and live billing control, 2026-12-13
+
+Loopback regressions check that inference refuses a redirect without contacting
+its destination, that an oversized SSE event fails without a success marker, and
+that individually small events still count toward the cumulative response cap.
+The official OpenAI and Anthropic SDK smoke checks also passed.
+
+A fresh isolated OMP browser OIDC login supplied the bearer and selected tenant
+in memory to a loopback proxy. This tested the real proxy inference path, not
+the standalone proxy login flow. Two real Large 4 chats, one buffered and one
+streamed, returned their synthetic markers. Each used 27 input and 48 output
+tokens, with zero cache reads and a 128-token output cap.
+
+With PAYG off, the seat meter moved by **USD 0.0001197** after each chat,
+matching the token-based projection within rounding. The API guard stayed at
+100%. Total measured seat usage was **USD 0.0002394**. These are account-meter
+observations, not a vendor invoice or a guarantee of future routing.
+
+## R39 OMP 19.6.1 and bounded catalogue reads, 2026-12-15
+
+- **Source:** [OMP 19.6.1](https://github.com/can1357/oh-my-pi/releases/tag/v19.6.1)
+  skips same-model replay after a transient response with `x-should-retry: false`.
+  The plugin still delegates retry policy to OMP. Runtime discovery still
+  receives only the key, so local discovery cancellation remains in place.
+  [Vibe main](https://github.com/mistralai/mistral-vibe/compare/v3.2.3...main)
+  matched 3.2.3; no new request or auth migration was needed.
+- **Measured locally:** The packed-plugin loopback smoke passed on the stock
+  Windows release. A vetoed `503` ended the turn after one inference request
+  with no configured fallback. Catalogue regressions covered an oversized
+  local snapshot, reviewed fallback, and successful replacement.
+- **Microbenchmark:** Parsing one 512 KiB SSE event delivered in 1 KiB pieces
+  took 59.22 ms before and 30.84 ms after, median of five timed runs after two
+  warm-ups on Windows with Node 26.15.0. Output matched across 8,748 split
+  comparisons. This is parser-only timing, not latency against the vendor.
+
+No sign-in, paid calls, or billing controls were run.
+
 ## Provenance and prior art
 
 The technique is not original to this repository. Public projects —

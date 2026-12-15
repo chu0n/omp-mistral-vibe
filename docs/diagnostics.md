@@ -73,7 +73,8 @@ allowance a turn would bill. They also never refresh: an expired token reads as
 
 | Symptom | Cause | Action |
 |---|---|---|
-| `401 Invalid API Key` on a turn while a credential exists | An id token lacks its own tenant headers, or the bearer is invalid | Sign in again; another identity's cache must never supply tenant headers |
+| `Vibe account sign-in was rejected (HTTP 401)` | The model endpoint refused the selected OIDC bearer | If OMP does not recover, run `/login mistral-vibe` again |
+| `401 Invalid API Key` on a turn while a credential exists | The bearer is invalid, or an OIDC token lacks its tenant headers | Check the selected credential and tenant; sign in again if needed |
 | `401` immediately after upgrading from a build that used another provider id | OMP keys a credential by the exact provider id, so the older row is never read | One `/login` to create the `mistral-vibe` credential |
 | `402 billing_api_budget_exhausted`, code `2303` | The vendor says the API allowance is spent | Check `metadata.call_source`, the Vibe `user-agent`, and affinity. If the shape is intact, the vendor routed a shaped third-party request to the API allowance; that is a policy/attribution change, not a local key fault |
 | `402` with `Vibe budget exhausted.`, code `2304` | The vendor says the seat allowance is spent | Wait for the seat reset; this is evidence about that response, not proof of how later turns will be routed |
