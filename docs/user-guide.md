@@ -178,8 +178,8 @@ and the public CLI client.
 | Variable | Default | Effect |
 |---|---|---|
 | `MISTRAL_VIBE_BASE` | `https://api.mistral.ai/v1` | API base. Read when the provider registers, so a change needs a restart |
-| `MISTRAL_VIBE_METHOD` | unset | `browser_oidc`, `api_key`, `device_code`, or legacy `browser`; skips the method question |
-| `MISTRAL_VIBE_VERSION` | `3.2.2` | Version claimed in the metadata and user agent |
+| `MISTRAL_VIBE_METHOD` | unset | `browser_oidc`, `api_key`, or `device_code`; skips the method question |
+| `MISTRAL_VIBE_VERSION` | `3.2.4` | Version claimed in the metadata and user agent |
 | `MISTRAL_VIBE_PRIVACY` | unset | `strict` drops the four machine fields and keeps the billing block |
 | `MISTRAL_VIBE_HTTP_TIMEOUT_MS` | `15000` | Deadline for one outbound request the provider makes itself |
 | `MISTRAL_VIBE_TENANT` | active agent directory | Tenant metadata filename prefix; an identity suffix isolates profile, endpoint, and credential |
@@ -198,16 +198,16 @@ Two rules explain most surprises:
 
 - `MISTRAL_VIBE_BASE` is fixed when the provider registers; change it, then
   restart OMP. A new sign-in does not need a restart, because the tenant is resolved
-  per request. A deployment whose console and API hosts differ needs both settings.
+  per request. The API base and the OIDC issuer are separate settings; a test
+  deployment that points both at a stub must set both.
 - Environment pins win over the saved choice: `MISTRAL_VIBE_STATUS` overrides
   `display`, and so on.
 
 OIDC issuer/client/audience overrides apply to new browser and device sign-ins.
-Stored grants retain their original binding. Leave overrides unset outside a test. Vibe's split-horizon
-mode — a console that returns sign-in URLs on an unreachable host and rewrites the
-origin — is not implemented: the client rejects a returned URL outside the
-configured console origin rather than re-homing it. The plugin is an OMP provider,
-not an Agent Client Protocol server.
+Stored grants retain their original binding. Leave overrides unset outside a test.
+The callback URL is checked against the selected issuer and audience; a URL
+outside the origins Mistral declares is rejected rather than re-homed. The plugin
+is an OMP provider, not an Agent Client Protocol server.
 
 ### Explicit output limit
 

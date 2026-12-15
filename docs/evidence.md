@@ -1194,3 +1194,11 @@ account. Both statements are recorded; neither cancels the other.
 - **Catalogue, established:** the seat's roster listed six ids, including
   `zai-glm-5-3-flash-vibe-free` priced `free` from the catalogue's zero-rate
   hint and the rest `fixed`.
+- **Billing mechanism, cross-checked:** a separate harness adapter
+  (`meltartica/dsh-mistral-vibe`) measured the bucket on 2026-12-01 one variable
+  at a time. A request without `metadata` moved `api_budget`; the same request
+  with `metadata.call_source: "vibe_code"` moved `vibe_budget`; changing the
+  model, `stream`, headers, or `user-agent` never moved it. That is the field this
+  plugin has always sent (`vibeMetadata()` in `provider.ts`), and it explains the
+  seat result above. It also replaces the earlier "client shape via user-agent"
+  explanation in [diagnostics](diagnostics.md#authentication-and-billing-failures).

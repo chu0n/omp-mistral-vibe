@@ -76,7 +76,7 @@ allowance a turn would bill. They also never refresh: an expired token reads as
 | `Vibe account sign-in was rejected (HTTP 401)` | The model endpoint refused the selected OIDC bearer | If OMP does not recover, run `/login mistral-vibe` again |
 | `401 Invalid API Key` on a turn while a credential exists | The bearer is invalid, or an OIDC token lacks its tenant headers | Check the selected credential and tenant; sign in again if needed |
 | `401` immediately after upgrading from a build that used another provider id | OMP keys a credential by the exact provider id, so the older row is never read | One `/login` to create the `mistral-vibe` credential |
-| `402 billing_api_budget_exhausted`, code `2303` | The vendor says the API allowance is spent | Check `metadata.call_source`, the Vibe `user-agent`, and affinity. If the shape is intact, the vendor routed a shaped third-party request to the API allowance; that is a policy/attribution change, not a local key fault |
+| `402 billing_api_budget_exhausted` | The vendor says the API allowance is spent | Read `metadata.call_source`: in a controlled measurement only that body field named the bucket, while model, `stream`, headers and `user-agent` did not move it ([R40](evidence.md#r40-vibe-324-live-request-capture-2026-12-16)). If `call_source` is `vibe_code` and the turn is still API-billed, the vendor's routing changed; that is policy, not a local key fault |
 | `402` with `Vibe budget exhausted.`, code `2304` | The vendor says the seat allowance is spent | Wait for the seat reset; this is evidence about that response, not proof of how later turns will be routed |
 | `402` after choosing an API key | The key is valid, but the request may have lost the Vibe client shape or been routed by policy | Check the shape first; a shaped request can still be API-billed |
 | `402` on a turn that otherwise looks correct | The shape is missing or was stripped before the request left, or the vendor assigned the turn to the API allowance | Inspect one capture; confirm the provider, not a passthrough, serves the model. If the capture is shaped, treat it as vendor policy, not a local fault |
@@ -89,6 +89,10 @@ allowance a turn would bill. They also never refresh: an expired token reads as
 | `Vibe plan refresh failed (<code>); the rotating refresh token may already have been spent. OMP retries this credential after its block, and the issuer's answer then decides it.` | The exchange ran but its answer was unusable: no answer, a 5xx, or an id token that failed validation. The grant may or may not have been spent | Wait; OMP retries after its block and a spent grant then answers `invalid_grant`. Persisting: check connectivity and the issuer |
 | `Vibe tenant is not cached (<detail>). Run /login mistral-vibe again; the refresh token was not used.` | The tenant could not be read, so the refresh was not attempted | `/login`; the stored refresh token is still usable |
 | `Billing unknown — run /login` in `status` | No live meter and no readable cache | Not an error: a meter read never fails a session |
+
+The vendor's `type` string is authoritative in a `402`. Observed values are
+`billing_api_budget_exhausted` (`2303`), `billing_vibe_budget_exhausted` (`2304`)
+and, in one third-party report, `2308`; match the string, not the number.
 
 The `API budget` row in `status` is an observation aid, not a drift proof. A quiet
 account can show whether one turn is consistent with seat billing; concurrent
@@ -371,6 +375,13 @@ A healthy live turn delivered chunks 2–26 ms apart with no `content-encoding`;
 is the baseline. Uniform small gaps mean generation; a single gap near the watchdog
 means a stall; no stream rows at all means mock mode, the timing flag is unset, or
 the response was not SSE.
+
+Two body-size facts bound this section. Mistral's gateway has answered `503` near a
+5 MB request body, and OMP already bounds every input image before a provider sees
+it — longest edge 1568 px, 500 KB, a 200 px floor, with degenerate images scaled
+up (`coding-agent/src/utils/image-resize.ts`). An oversized body therefore means a
+long text history, not a large image, and this provider does not resize images
+again.
 
 Timing says nothing about caching. The closing chunk reports
 `prompt_tokens_details.cached_tokens` and

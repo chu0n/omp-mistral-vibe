@@ -19,29 +19,31 @@
 
 ## Why this plugin?
 
-**Use Mistral Vibe's coding workflow inside OMP, without running the Vibe CLI
-or a separate agent process.** This plugin adds **Mistral Vibe**
-(`mistral-vibe`) alongside OMP's built-in **Mistral** (`mistral`) provider.
-It does not replace or modify the built-in provider.
+**Mistral Vibe's seat models inside OMP, with no Vibe CLI and no side process.**
+This plugin registers `mistral-vibe` beside OMP's built-in `mistral` provider and
+leaves that provider untouched. Reach for it when you want, in one integration:
 
-You do **not** need this plugin merely to call Mistral models from OMP. Use the
-built-in provider if its models, sign-in, and request behavior meet your needs.
-This plugin is for users who specifically want:
+- the Vibe account's live coding roster, reviewed prices and reasoning levels;
+- a Vibe CLI-compatible request contract, including client metadata, session
+  affinity and credential-scoped tenant headers;
+- seat budget visibility and dedicated diagnostics inside OMP, with browser OIDC
+  (the workspace is chosen after the browser returns) and an explicit API-key
+  method.
 
-- The Vibe account's live coding-model catalogue, with reviewed prices and
-  model-specific reasoning levels.
-- An explicit Vibe CLI-compatible request contract: client metadata, user agent,
-  session affinity, and credential-scoped tenant headers.
-- Vibe budget visibility and dedicated diagnostics inside OMP, with browser OIDC,
-  device-code sign-in, and explicit API-key alternatives.
+OMP's built-in provider also signs in to Vibe, but it mints an API key and serves
+the generic Mistral catalogue. What this plugin adds is the OIDC/tenant
+integration and the request contract — not a different inference service, and not
+a guaranteed billing discount: neither a browser login nor a Vibe-issued key
+proves which allowance pays for a request.
 
-OMP's built-in `mistral` provider also offers a browser Vibe sign-in that mints an
-API key. This plugin adds a separate OIDC/tenant integration, live coding
-catalogue, request contract, and budget reporting—not browser login alone.
+### A documented reference
 
-The difference is the **provider integration and request contract**, not a
-different inference service or a guaranteed billing discount. Neither a browser
-login nor a Vibe-issued key proves which allowance pays for a request.
+This repository is intentionally over-documented: the sign-in and tenant ordering,
+the wire contract, every host seam it relies on, and each failure class it can hit
+are recorded with dates and reproducible checks under [`docs/`](docs/), including
+the questions still open. A project that wants to bridge another harness, or
+another seat, can read it as a specification; the extension is small, and the
+docs explain why each field and guard exists.
 
 > [!WARNING]
 > **Unofficial integration; use at your own risk.** Mistral's published policy
@@ -60,6 +62,12 @@ login nor a Vibe-issued key proves which allowance pays for a request.
 omp plugin install omp-mistral-vibe
 ```
 
+To try a checkout without installing it, load the entry for one run:
+
+```sh
+omp -e /path/to/omp-mistral-vibe/extensions/index.ts
+```
+
 Then, inside a new OMP session:
 
 ```text
@@ -68,12 +76,15 @@ Then, inside a new OMP session:
 
 The default browser flow uses Mistral's OIDC authorization code with PKCE. OMP
 stores the validated ID token and rotating refresh token; the plugin does not
-borrow Vibe CLI credentials. Device code and explicit API-key methods remain
-available, and signing in again adds a row OMP can route to. Turns through **Mistral Vibe** carry the client shape that reached the Vibe seat in the dated
+borrow Vibe CLI credentials. An explicit API-key method remains, and a headless
+host can pick the device grant with `MISTRAL_VIBE_METHOD=device_code`. Signing in
+again adds a row OMP can route to. Turns through **Mistral Vibe** carry the client
+shape that reached the Vibe seat in the dated
 [billing control](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/evidence.md#r1-billing-attribution).
 This is measured behavior, not a routing guarantee. Working on the source instead?
-`git clone https://github.com/chu0n/omp-mistral-vibe` and run `omp plugin link .`
-in the checkout.
+`git clone https://github.com/chu0n/omp-mistral-vibe`, then run
+`omp plugin link .` in the checkout — add `--profile <name>` to keep it out of the
+default profile.
 
 Needs OMP and a Mistral account permitted to use the coding models.
 No runtime dependencies, no build step.
@@ -113,7 +124,7 @@ OMP hiding an unauthenticated OAuth provider, not an install failure.
   Set `MISTRAL_VIBE_LIVE_MODELS=0` for the deterministic reviewed table when you
   do not want discovery.
 - Paints the seat meter from OMP's native usage cache and shapes every request to
-  match Vibe CLI 3.2.2, including greedy sampling, typed thinking, and reasoning
+  match Vibe CLI 3.2.4, including greedy sampling, typed thinking, and reasoning
   clamping. Missing token usage stays unknown rather than becoming a free turn.
 - The repository also holds an optional standalone proxy for clients that cannot
   load an extension. It is source-only and not part of the npm package.
@@ -147,7 +158,7 @@ evidence, not the idea.
 | A Mistral account with coding-model access | A missing budget meter can reflect account permissions; it is not an authentication or billing guarantee |
 | Bun | Runs the test suite and the capture proxy; OMP loads the TypeScript extension itself |
 | Node.js `20.10` or newer | Only for the optional standalone proxy |
-| Network | `https://api.mistral.ai`, `https://auth.mistral.ai` for OIDC, and the console origin for legacy key sign-in |
+| Network | `https://api.mistral.ai` for turns and meters, `https://auth.mistral.ai` for sign-in and token refresh |
 
 Scope is one account holder per sign-in using their own Vibe plan; OMP pools
 several sign-ins of one provider, so several accounts or workspaces can be
@@ -180,9 +191,10 @@ systems. It is not an Agent Client Protocol server.
 MIT, see [LICENSE](LICENSE).
 
 This is an unofficial integration. It is not affiliated with or endorsed by
-Mistral AI or the Oh My Pi project. It uses Mistral's public console sign-in and
-the public API surface that the Mistral Vibe CLI uses, with the account holder's
-own subscription. Vendor changes can break the request shape; the
+Mistral AI or the Oh My Pi project. It uses Mistral's public OIDC sign-in (the
+API-key method stores a key the account holder provides) and the public API
+surface that the Mistral Vibe CLI uses, with the account holder's own
+subscription. Vendor changes can break the request shape; the
 seat-versus-allowance routing is a measured behavior, not a contractual guarantee.
 
 Logos identify the software involved: the Mistral mark belongs to Mistral AI, and

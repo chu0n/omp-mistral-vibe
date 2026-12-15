@@ -47,4 +47,28 @@ const allowed = (path) =>
 const extra = [...files].filter((path) => !allowed(path));
 if (extra.length > 0) throw new Error(`unexpected files in the tarball: ${extra.join(", ")}`);
 
+// A credential in a published tarball cannot be unpublished, so scan every
+// shipped file. Patterns are deliberately narrow: a placeholder must not fail
+// the release, a real key must.
+const SECRET_PATTERNS = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "private key block"],
+  [/\b(?:sk|pk|rk)-[A-Za-z0-9]{20,}/, "API key"],
+  [/\bgh[pousr]_[A-Za-z0-9]{30,}/, "GitHub token"],
+  [/\bgithub_pat_[A-Za-z0-9_]{40,}/, "GitHub fine-grained token"],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/, "Slack token"],
+  [/\bAIza[0-9A-Za-z_-]{35}/, "Google API key"],
+  [/\bAKIA[0-9A-Z]{16}\b/, "AWS access key"],
+  [/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, "JSON Web Token"],
+];
+const leaks = [];
+for (const file of files) {
+  const bytes = readFileSync(join(root, file));
+  if (bytes.includes(0)) continue;
+  const text = bytes.toString("utf8");
+  for (const [pattern, label] of SECRET_PATTERNS) {
+    if (pattern.test(text)) leaks.push(`${file}: ${label}`);
+  }
+}
+if (leaks.length > 0) throw new Error(`possible credential in the tarball: ${leaks.join(", ")}`);
+
 console.log(`PASS: ${packed.name}@${packed.version}, ${files.size} files, ${packed.unpackedSize} bytes unpacked.`);

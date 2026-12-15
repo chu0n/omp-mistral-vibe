@@ -38,6 +38,13 @@ counts and acceptance matrices are not repeated here.
   key is filed by a digest of the key.
 - Each stored row reports its own seat meter, so `/usage` shows a column per
   account and OMP's routing sees every seat.
+- `check:pack` scans every packed file for key and token shapes, so a credential
+  cannot reach a published tarball unnoticed.
+- The billing explanation is corrected against an independent controlled
+  measurement: `metadata.call_source` named the bucket, while model, `stream`,
+  headers and `user-agent` did not. README, diagnostics and the evidence ledger
+  say so now, the README opening is shorter, and it points at this repository as
+  a documented reference for similar integrations.
 - The plugin keeps no local "maybe spent" record of a refresh attempt: OMP's
   per-row lease, row re-read and compare-and-set persistence are the guard, as
   for its built-in providers. Markers written by earlier builds are no longer

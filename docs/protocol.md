@@ -82,8 +82,8 @@ refresh token in OMP. Login verifies issuer, client audience, nonce and time
 claims; refresh also preserves the subject and stored issuer/client binding.
 The browser flow uses fresh PKCE and `http://127.0.0.1:8766/callback`.
 
-Legacy console sign-in and manual key entry store a long-lived API key instead.
-They remain explicit choices, never an automatic downgrade after OIDC failure.
+Manual key entry stores a long-lived API key instead. It remains an explicit
+choice, never an automatic downgrade after an OIDC failure.
 
 Authenticated coding access and, for OIDC, the tenant are checked before storage.
 Budget visibility is optional: a permission-denied or unavailable meter remains

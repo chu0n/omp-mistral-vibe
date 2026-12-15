@@ -59,3 +59,16 @@ Expect `stopReason: "stop"` and a `usage` block with a non-zero `cost`. The
 seat's `vibe_budget` moves; the API allowance does not. Without tenant headers
 the API answers `401`, so a turn that fails with `401` means tenant resolution
 broke, not that the token is invalid.
+
+## Before a change lands
+
+- Treat `extensions/lib/plan.ts` (login, refresh, tenant), `browser-oidc.ts`,
+  `cache-store.ts` and `proxy/` as sensitive paths: a wrong change can strand a
+  credential or spend a rotating grant twice. Every change there starts from a
+  failing test.
+- Keep the suites hermetic: no network, no real key, no user profile. A live
+  Mistral run belongs to the smoke and spends real quota; run it only when asked.
+- Never commit a credential, a token, or a fixture copied from a real session.
+  `npm run check:pack` scans the tarball for key and token shapes.
+- The extension loads once per process. After editing, restart OMP; a linked
+  profile picks the file up only at start.

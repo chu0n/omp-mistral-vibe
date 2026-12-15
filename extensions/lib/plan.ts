@@ -532,7 +532,7 @@ async function requireCatalogueAccess(
 }
 
 const METER_UNKNOWN_WARNING =
-  "warning: the Vibe budget is not visible (HTTP 403, 404, or an unreadable body); the seat meter is unknown. That is not proof this account has no Vibe seat, and it does not claim a key type or seat billing.";
+  "warning: the Vibe budget is not visible (HTTP 403, 404, or an unreadable body); the seat meter is unknown. A 403 usually means the credential lacks the see_org_inference_usage permission. That is not proof this account has no Vibe seat, and it does not claim a key type or seat billing.";
 
 /** A 401 is an auth failure; a hidden budget is only an unknown meter. */
 function noteMeter(callbacks: PlanLoginCallbacks, read: QuotaRead, noun: string): void {
