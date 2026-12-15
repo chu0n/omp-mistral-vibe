@@ -84,17 +84,23 @@ the host can retain the replacement. An ambiguous outcome is never replayed. A
 missing fresh ID token is not permission to keep using an expired bearer.
 
 Refresh attempts need writable local state. Before the token POST, native refresh
-writes one marker per bound account/workspace with the attempted grant's digest;
-the proxy marks its existing credential pending under its lock. A failed write
-sends no token. A rotated native result leaves its old-grant marker in place;
-the different replacement digest is not blocked. The proxy clears pending only
-when it saves the new pair.
-Restarting cannot make that recorded old grant safe to replay.
+writes one marker per grant, named by a digest of the grant and its binding; the
+proxy marks its existing credential pending under its lock. A failed write sends
+no token. A rotated native result keeps the old grant's marker, which records the
+replacement's digest and is removed once that replacement refreshes. The proxy
+clears pending only when it saves the new pair.
+Restarting cannot make that recorded old grant safe to replay. A marked grant is
+reported to OMP as `invalid_grant`, so OMP disables the credential and asks for a
+sign-in instead of retrying it. A 4xx refusal without `invalid_grant`, or a
+connection that never opened, did not consume the grant: no marker stays, and
+OMP retries after its five-minute block.
 
 Quarantine stores digests or a flag on the proxy's existing credential,
 not a plaintext native refresh token. It is safety state, not a disposable usage
 cache: do not delete it to retry an old grant. Sign in afresh instead; that
-removes the marker. Markers no stored credential maps to are inert and may be
+removes the account's markers. The profile keeps the newest eight markers; an
+evicted marker lets its grant be sent once more, and a spent grant is then
+refused by the issuer. Markers no stored credential maps to are inert and may be
 deleted after `/logout`.
 
 A lost rotation response cannot be recovered atomically by this plugin; one fresh sign-in

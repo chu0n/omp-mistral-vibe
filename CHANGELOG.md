@@ -12,6 +12,14 @@ counts and acceptance matrices are not repeated here.
 
 - Native requests use the live model catalogue's default temperature when OMP
   leaves temperature unset. An explicit temperature still wins.
+- A refresh token that may already be spent, or that has no issuer binding, is
+  reported to OMP as `invalid_grant`. OMP now disables the credential and asks
+  for `/login` instead of retrying it every five minutes.
+- Refresh markers are kept per grant instead of per account and workspace, so a
+  workspace change cannot unfence a grant. Rotated grants' markers are removed
+  once the replacement refreshes, and the profile keeps at most eight.
+- Status-row preferences are saved per profile. A profile without its own file
+  still reads the shared file earlier builds wrote.
 
 ### Fixed
 
@@ -32,6 +40,8 @@ counts and acceptance matrices are not repeated here.
   even when OMP keeps the same credential row.
 - A refresh marker left by a pre-release build now reports the unconfirmed
   rotation and asks for `/login`, instead of claiming the profile is unreadable.
+- A token-endpoint 4xx without `invalid_grant` (rate limit, firewall page) and a
+  connection that never opened no longer fence the refresh token; OMP retries it.
 - The uninstall guide lists every local file the plugin writes.
 
 ## [0.4.0] - 2026-12-13

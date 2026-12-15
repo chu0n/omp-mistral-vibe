@@ -19,8 +19,8 @@
 
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -132,8 +132,11 @@ const LIVE_CATALOGUE = {
   ],
 };
 
+/** A loopback issuer: the plugin discovers it and fetches its keys before the token POST. */
+const issuerKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ format: "jwk" });
+
 function startStub() {
-  const state = { mode: "live", requests: [], toolCalls: 0 };
+  const state = { mode: "live", token: "reset", requests: [], toolCalls: 0 };
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -145,6 +148,30 @@ function startStub() {
       body = undefined;
     }
     state.requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+
+    if (String(req.url).startsWith("/issuer/")) {
+      const issuer = `http://127.0.0.1:${server.address().port}/issuer`;
+      if (req.url === "/issuer/token") {
+        // "reset": the POST left, no answer came back. "429": a refusal that spends nothing.
+        if (state.token === "reset") return req.socket.destroy();
+        res.writeHead(429, { "content-type": "application/json" });
+        res.end("{}");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(req.url === "/issuer/jwks"
+        ? { keys: [{ ...issuerKey, kid: "smoke", alg: "RS256", use: "sig" }] }
+        : {
+          issuer,
+          authorization_endpoint: `${issuer}/authorize`,
+          token_endpoint: `${issuer}/token`,
+          jwks_uri: `${issuer}/jwks`,
+          id_token_signing_alg_values_supported: ["RS256"],
+          code_challenge_methods_supported: ["S256"],
+          token_endpoint_auth_methods_supported: ["none"],
+        }));
+      return;
+    }
 
     if (String(req.url).includes("/billing/budget")) {
       res.writeHead(200, { "content-type": "application/json" });
@@ -230,9 +257,13 @@ function startStub() {
         ...base,
         choices: [{
           index: 0,
-          delta: { tool_calls: [{ index: 0, id: "call_smoke_1", type: "function", function: {
-            name: "read", arguments: JSON.stringify({ path: toolTarget }),
-          } }] },
+          delta: {
+            tool_calls: [{
+              index: 0, id: "call_smoke_1", type: "function", function: {
+                name: "read", arguments: JSON.stringify({ path: toolTarget }),
+              }
+            }]
+          },
           finish_reason: "tool_calls",
         }],
       }));
@@ -265,6 +296,9 @@ function startStub() {
       setMode(mode) {
         state.mode = mode;
         state.toolCalls = 0;
+      },
+      setToken(token) {
+        state.token = token;
       },
     }));
   });
@@ -716,7 +750,7 @@ try {
   assert.equal(assistantEnds(vetoed.stdout).at(-1)?.errorStatus, 503);
   assert.deepEqual(stub.requests.slice(vetoStart)
     .filter(({ url }) => url.endsWith("/chat/completions")).map(({ body }) => body.model),
-  ["mistral-large-4-0"]);
+    ["mistral-large-4-0"]);
   console.log("PASS upstream retry veto prevents same-model replay");
 
   const fallbackConfig = join(tempRoot, "fallback.yml");
@@ -741,10 +775,60 @@ try {
   assert.match(JSON.stringify(fallbackEnd?.content), /smoke-ok/);
   assert.deepEqual(stub.requests.slice(fallbackStart)
     .filter(({ url }) => url.endsWith("/chat/completions")).map(({ body }) => body.model),
-  ["mistral-large-4-0", "deepseek-v4-1-flash-1017"]);
+    ["mistral-large-4-0", "deepseek-v4-1-flash-1017"]);
   console.log("PASS upstream retry veto switches directly to the configured fallback");
 
+  // Refresh outcomes reach OMP's own credential handling: a possibly spent grant
+  // disables the row, a refusal that spent nothing leaves it for a later retry.
   stub.setMode("live");
+  for (const token of ["reset", "429"]) {
+    stub.setToken(token);
+    const credentialFile = join(tempRoot, `refresh-${token}.json`);
+    writeFileSync(credentialFile, JSON.stringify({
+      version: 1,
+      credentials: [{
+        provider: "mistral-vibe",
+        credential: {
+          type: "oauth",
+          access: `smoke-expired-${token}`,
+          refresh: `smoke-refresh-${token}`,
+          expires: 1,
+          issuer: `http://127.0.0.1:${stub.port}/issuer`,
+          clientId: "smoke",
+          audience: "https://api.mistral.ai",
+          subject: "smoke-subject",
+          tenant: { organizationId: "smoke-org", workspaceId: "smoke-workspace" },
+        },
+      }],
+    }));
+    const scenario = await prepareProfile(`refresh-${token}`, packedDir, credentialFile);
+    const env = { ...scenario.env, MISTRAL_VIBE_BASE: baseUrl, MISTRAL_VIBE_LIVE_MODELS: "0" };
+    const turn = () => ompRun(scenario.profile, [
+      "--no-session", "--offline", "-p", "smoke", "--mode", "json",
+      "--model", "mistral-vibe/mistral-large-4-0",
+    ], env).catch((error) => error);
+    const posts = () => stub.requests.filter(({ url }) => url === "/issuer/token").length;
+    const before = posts();
+    const first = await turn();
+    assert.equal(first.code, 1);
+    assert.match(String(first.stderr), /No API key found for mistral-vibe/);
+    const afterFirst = posts();
+    assert.ok(afterFirst > before, "the expired credential must reach the token endpoint");
+    const fences = readdirSync(env.PI_CODING_AGENT_DIR)
+      .filter((name) => name.startsWith("mistral-vibe-refresh-quarantine."));
+    await turn();
+    if (token === "reset") {
+      assert.equal(afterFirst - before, 1, "an unanswered POST is never replayed");
+      assert.equal(fences.length, 1, "the unanswered grant stays fenced");
+      assert.deepEqual(await authProviders(scenario.profile, env), [], "OMP disables the possibly spent credential");
+      assert.equal(posts(), afterFirst, "a disabled credential sends no further POST");
+    } else {
+      assert.deepEqual(fences, [], "a refusal leaves no fence");
+      assert.deepEqual(await authProviders(scenario.profile, env), ["mistral-vibe"], "OMP keeps the unspent credential");
+      assert.ok(posts() > afterFirst, "the unspent grant is retried on a later run");
+    }
+  }
+  console.log("PASS refresh: a possibly spent grant disables the credential, a 4xx refusal keeps it");
 
   // A decline is a real terminal choice: no request and no stored credential.
   const decline = await preparePluginProfile("login-decline", packedDir);

@@ -150,8 +150,10 @@ freshness and request sharing; no independent network timer exists.
   hide it. The `ctx` suffix is off by default because OMP's own footer reports
   context.
 
-Preferences are saved in `~/.omp/mistral-vibe-ui.json` with mode `0600`
-(`MISTRAL_VIBE_UI` moves it). Environment pins win over the saved choice:
+Preferences are saved per profile in `<active agent dir>/mistral-vibe-ui.json`
+with mode `0600` (`MISTRAL_VIBE_UI` moves it). A profile without its own file
+reads the shared `~/.omp/mistral-vibe-ui.json` earlier builds wrote. Environment
+pins win over the saved choice:
 
 | Setting | Chosen by | Environment override |
 |---|---|---|
@@ -179,7 +181,7 @@ and the public CLI client.
 | `MISTRAL_VIBE_HTTP_TIMEOUT_MS` | `15000` | Deadline for one outbound request the provider makes itself |
 | `MISTRAL_VIBE_TENANT` | active agent directory | Tenant metadata filename prefix; an identity suffix isolates profile, endpoint, and credential |
 | `MISTRAL_VIBE_QUOTA` | active agent directory | Meter metadata filename prefix; identity also includes organization/workspace. Old unbound caches are ignored |
-| `MISTRAL_VIBE_UI` | `~/.omp/mistral-vibe-ui.json` | Status-row preference path |
+| `MISTRAL_VIBE_UI` | `<active agent dir>/mistral-vibe-ui.json` | Status-row preference path |
 | `MISTRAL_VIBE_STATUS`, `MISTRAL_VIBE_CONTEXT`, `MISTRAL_VIBE_BAR`, `MISTRAL_VIBE_ICON` | unset | Pin the row form, the context suffix, the bar width, or the icon |
 | `VIBE_CLI_OIDC_ENABLED` | enabled | `0`, `false`, `no`, or `off` chooses the legacy console-key default |
 | `VIBE_CLI_OIDC_FLOW` | browser | `device` selects the device-grant default |
@@ -292,7 +294,7 @@ To remove the plugin, then this plugin's local files in the active profile:
 
 ```sh
 omp plugin uninstall omp-mistral-vibe
-rm -f "<active agent dir>"/mistral-vibe-* "$HOME/.omp/mistral-vibe-ui.json"
+rm -f "<active agent dir>"/mistral-vibe-* "$HOME/.omp/mistral-vibe-ui.json"  # the second path: earlier builds
 ```
 
 ```powershell
@@ -302,7 +304,8 @@ Remove-Item "$env:USERPROFILE\.omp\mistral-vibe-ui.json" -ErrorAction SilentlyCo
 ```
 
 `mistral-vibe-*` covers the tenant, quota and catalogue caches, the catalogue
-coordination file `mistral-vibe-catalog.sqlite`, and refresh markers
+coordination file `mistral-vibe-catalog.sqlite`, the status-row preferences, and
+refresh markers
 `mistral-vibe-refresh-quarantine.*.json`. Delete the refresh markers only after
 `/logout`; while a credential is stored they stop a possibly spent grant from
 being sent again.

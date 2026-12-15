@@ -474,8 +474,8 @@ test("a device sign-in with an unreadable budget stores the grant and warns", as
   const credentials = await loginPlan({
     onPrompt: async () => "yes",
     onProgress: (message) => warnings.push(message),
-    onDeviceCode: () => {},
-    onAuth: () => {},
+    onDeviceCode: () => { },
+    onAuth: () => { },
   }, "device_code", transport.send);
   expect(credentials).toMatchObject({ access, subject: "unconfirmed" });
   expect(transport.counts().budgetCalls).toBe(3);
@@ -535,14 +535,15 @@ test("an ambiguous refresh reply names the spent-token risk without replaying", 
   const error = await refreshPlan(before, undefined, send).catch((caught) => caught);
   expect(error).toBeInstanceOf(Error);
   expect(error.message).toContain("missing a usable id_token");
-  expect(error.message).toContain("may already have been spent");
+  expect(error.message).toContain("invalid_grant");
+  expect(error.message).toContain("may already be spent");
   expect(error.message).toContain("/login mistral-vibe");
   expect(tokenCalls).toBe(1);
   expect(readdirSync(join(root, "profile")).filter((name) => name.startsWith("mistral-vibe-refresh-quarantine."))).toHaveLength(1);
 
   const retried = await refreshPlan(before, undefined, send).catch((caught) => caught);
   expect(retried).toBeInstanceOf(Error);
-  expect(retried.message).toContain("previous rotation outcome was unconfirmed");
+  expect(retried.message).toContain("was not confirmed, so it is not sent again");
   expect(retried.message).toContain("/login mistral-vibe");
   expect(tokenCalls).toBe(1);
 });
@@ -554,15 +555,15 @@ test("native status gives credential and report one composed display deadline", 
   let status: string | undefined = "old account meter";
   let reportReads = 0;
   plugin({
-    registerProvider: () => {},
+    registerProvider: () => { },
     registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
-    registerFlag: () => {},
+    registerFlag: () => { },
     getFlag: () => undefined,
-    on: () => {},
+    on: () => { },
   } as never);
   const ctx = {
     hasUI: true,
-    ui: { setStatus: (_key: string, value: string | undefined) => { status = value; }, notify: () => {} },
+    ui: { setStatus: (_key: string, value: string | undefined) => { status = value; }, notify: () => { } },
     modelRegistry: {
       getApiKeyForProvider: async () => {
         const gate = Promise.withResolvers<void>();
@@ -570,16 +571,22 @@ test("native status gives credential and report one composed display deadline", 
         await gate.promise;
         return "selected-key";
       },
-      authStorage: { usage: { reports: async () => {
-        reportReads += 1;
-        const gate = Promise.withResolvers<void>();
-        setTimeout(gate.resolve, 1_600);
-        await gate.promise;
-        return [{ metadata: {
-          credentialKey: usageCredentialKey("selected-key"),
-          vibeQuota: { usedPercent: 99, budget: 150, currency: "USD", resetAt: "", fetchedAt: Date.now() },
-        } }];
-      } } },
+      authStorage: {
+        usage: {
+          reports: async () => {
+            reportReads += 1;
+            const gate = Promise.withResolvers<void>();
+            setTimeout(gate.resolve, 1_600);
+            await gate.promise;
+            return [{
+              metadata: {
+                credentialKey: usageCredentialKey("selected-key"),
+                vibeQuota: { usedPercent: 99, budget: 150, currency: "USD", resetAt: "", fetchedAt: Date.now() },
+              }
+            }];
+          }
+        }
+      },
     },
   };
   jest.useFakeTimers();
@@ -602,11 +609,11 @@ test("a meter read with a passed reset date says the reading is stale", async ()
   const plugin = (await import("../extensions/index.js")).default;
   let command: ((args: string, ctx: unknown) => Promise<string>) | undefined;
   plugin({
-    registerProvider: () => {},
+    registerProvider: () => { },
     registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
-    registerFlag: () => {},
+    registerFlag: () => { },
     getFlag: () => undefined,
-    on: () => {},
+    on: () => { },
   } as never);
   const report = {
     provider: PLAN_PROVIDER_ID,
@@ -625,7 +632,7 @@ test("a meter read with a passed reset date says the reading is stale", async ()
   };
   const ctx = {
     hasUI: true,
-    ui: { setStatus: () => {}, notify: () => {} },
+    ui: { setStatus: () => { }, notify: () => { } },
     modelRegistry: {
       getApiKeyForProvider: async () => "selected-key",
       authStorage: { usage: { reports: async () => [report] } },

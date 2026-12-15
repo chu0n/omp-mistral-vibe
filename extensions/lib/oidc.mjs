@@ -94,6 +94,7 @@ const TEXT = {
   JWKS_KEYS: "the JWKS response contains no usable RS256 signing key",
   REFRESH_INVALID_GRANT: "the refresh token was rejected and is no longer usable",
   REFRESH_UNKNOWN: "the refresh outcome is unknown; the refresh token was not replayed",
+  REFRESH_REJECTED: "the token endpoint refused the request without using the refresh token",
   REFRESH_SCHEMA: "the refresh response is missing or malformed",
   REFRESH_STORAGE: "the refresh attempt could not be recorded safely",
   MIGRATION_RELOGIN: "this stored credential predates issuer binding and must be signed in again",
@@ -136,6 +137,17 @@ export function isOAuthErrorCode(value) {
 function oidcError(code, stage, oauthError) {
   return new OidcError(code, stage, oauthError);
 }
+
+/** Connect-phase failures (Bun and Node codes): nothing was sent. */
+const UNCONNECTED = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ConnectionRefused",
+  "FailedToOpenSocket",
+]);
 
 /** Mark a failure that happened after the single-use refresh POST started. */
 function afterPost(error) {
@@ -209,12 +221,12 @@ async function readBounded(response, stage) {
   if (!reader) return "";
   const chunks = [];
   let total = 0;
-  for (;;) {
+  for (; ;) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
     if (total > MAX_BODY_BYTES) {
-      await reader.cancel().catch(() => {});
+      await reader.cancel().catch(() => { });
       throw oidcError("BODY_TOO_LARGE", stage);
     }
     chunks.push(Buffer.from(value));
@@ -301,7 +313,7 @@ export async function discover(issuer, options = {}) {
     { signal, timeoutMs, code: "DISCOVERY_HTTP", stage: "discovery" },
   );
   if (!response.ok) {
-    await response.body?.cancel().catch(() => {});
+    await response.body?.cancel().catch(() => { });
     throw oidcError("DISCOVERY_HTTP", "discovery");
   }
   let payload;
@@ -546,7 +558,7 @@ export async function startLoopback(options = {}) {
       server.once("error", reject);
       server.listen({ host, port }, () => {
         server.off("error", reject);
-        server.on("error", () => {});
+        server.on("error", () => { });
         resolve();
       });
     });
@@ -725,7 +737,7 @@ async function loadJwks(options) {
     },
   );
   if (!response.ok) {
-    await response.body?.cancel().catch(() => {});
+    await response.body?.cancel().catch(() => { });
     throw oidcError("JWKS_HTTP", "validate");
   }
   let payload;
@@ -976,14 +988,21 @@ export async function refreshWithBinding(input) {
       redirect: "error",
       signal: rotationSignal,
     });
-  } catch {
+  } catch (error) {
+    // No connection was made, so the grant never left this machine.
+    const code = error?.code ?? error?.cause?.code;
+    if (UNCONNECTED.has(code)) throw oidcError("NETWORK", "exchange");
     throw afterPost(oidcError("REFRESH_UNKNOWN", "exchange"));
   }
 
+  // RFC 6749 §5.2: a 4xx refuses the request and issues nothing, so only an
+  // explicit invalid_grant means the grant itself is dead.
+  const refused = response.status >= 400 && response.status < 500;
   let payload;
   try {
     payload = await readTokenPayload(response, "exchange", "REFRESH_UNKNOWN");
   } catch (error) {
+    if (refused) throw oidcError("REFRESH_REJECTED", "exchange");
     throw afterPost(error);
   }
   const oauthError = typeof payload.error === "string" ? payload.error : undefined;
@@ -991,6 +1010,7 @@ export async function refreshWithBinding(input) {
     if (oauthError === "invalid_grant") {
       throw afterPost(oidcError("REFRESH_INVALID_GRANT", "exchange", oauthError));
     }
+    if (refused) throw oidcError("REFRESH_REJECTED", "exchange", oauthError);
     throw afterPost(oidcError("REFRESH_UNKNOWN", "exchange"));
   }
   if (typeof payload.id_token !== "string" || payload.id_token === "") {

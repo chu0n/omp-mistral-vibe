@@ -111,7 +111,7 @@ async function loopback(
   server.on("connection", (socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
-    socket.on("error", () => {});
+    socket.on("error", () => { });
   });
   servers.push(server);
   const listening = Promise.withResolvers<void>();
@@ -581,7 +581,7 @@ test("a reset on the rotating POST is attempted once and never replayed", async 
   await settled.promise;
   expect(error).toBeInstanceOf(Error);
   expect(error.message).toBe(
-    "Vibe plan refresh was not completed (the token endpoint did not answer); the rotating refresh token may already have been spent, so it was not replayed. Check connectivity, then run /login mistral-vibe again.",
+    "Vibe plan refresh token cannot be used (invalid_grant: the token endpoint gave no usable answer; the token may already be spent, so it is not sent again) — run /login mistral-vibe again",
   );
   expect(error.message).not.toContain("ECONNRESET");
   expect(error.message).not.toContain("127.0.0.1");
@@ -602,9 +602,9 @@ test("session shutdown during a pending meter read paints nothing", async () => 
   // Dynamic import: the host-only transport mock must register before the plugin loads.
   const plugin = (await import("../extensions/index.js")).default;
   plugin({
-    registerProvider: () => {},
-    registerCommand: () => {},
-    registerFlag: () => {},
+    registerProvider: () => { },
+    registerCommand: () => { },
+    registerFlag: () => { },
     getFlag: () => undefined,
     on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => {
       handlers[event] = handler;

@@ -20,6 +20,7 @@ import {
   planHeaders,
   readQuota,
   cachedTenantForAccess,
+  profileDir,
   replaceCacheFile,
   type PlanQuota,
 } from "./lib/plan.js";
@@ -494,7 +495,7 @@ interface DisplayPrefs {
 }
 
 function displayFile(): string {
-  return process.env.MISTRAL_VIBE_UI ?? join(homedir(), ".omp", "mistral-vibe-ui.json");
+  return process.env.MISTRAL_VIBE_UI ?? join(profileDir(), "mistral-vibe-ui.json");
 }
 
 function parseToggle(value: string | undefined): boolean | undefined {
@@ -506,18 +507,25 @@ function parseToggle(value: string | undefined): boolean | undefined {
 }
 
 function savedDisplay(): DisplayPrefs {
-  try {
-    const saved = JSON.parse(readFileSync(displayFile(), "utf8")) as {
-      mode?: unknown;
-      context?: unknown;
-    };
-    return {
-      mode: saved.mode === "bar" || saved.mode === "off" ? saved.mode : "text",
-      context: saved.context === true,
-    };
-  } catch {
-    return { mode: "text", context: false };
+  // Earlier builds shared ~/.omp/mistral-vibe-ui.json across profiles; it seeds a profile until that profile saves its own.
+  const files = process.env.MISTRAL_VIBE_UI
+    ? [displayFile()]
+    : [displayFile(), join(homedir(), ".omp", "mistral-vibe-ui.json")];
+  for (const file of files) {
+    try {
+      const saved = JSON.parse(readFileSync(file, "utf8")) as {
+        mode?: unknown;
+        context?: unknown;
+      };
+      return {
+        mode: saved.mode === "bar" || saved.mode === "off" ? saved.mode : "text",
+        context: saved.context === true,
+      };
+    } catch {
+      // Missing or unreadable: try the next location, then the defaults.
+    }
   }
+  return { mode: "text", context: false };
 }
 
 function displayPrefs(): DisplayPrefs {

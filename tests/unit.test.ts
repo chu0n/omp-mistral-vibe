@@ -1,6 +1,6 @@
- 
+
 import { afterEach, beforeEach, expect, test, mock } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -81,19 +81,25 @@ async function loadPlugin() {
   };
   const registry = {
     getApiKeyForProvider: async () => "fixture-key",
-    authStorage: { usage: { reports: async () => {
-      try {
-        const quota = JSON.parse(readFileSync(process.env.MISTRAL_VIBE_QUOTA!, "utf8"));
-        return [{ provider: PLAN_PROVIDER_ID, fetchedAt: quota.fetchedAt, limits: [], metadata: {
-          credentialKey: usageCredentialKey("fixture-key"), vibeQuota: quota,
-        } }];
-      } catch { return []; }
-    } } },
+    authStorage: {
+      usage: {
+        reports: async () => {
+          try {
+            const quota = JSON.parse(readFileSync(process.env.MISTRAL_VIBE_QUOTA!, "utf8"));
+            return [{
+              provider: PLAN_PROVIDER_ID, fetchedAt: quota.fetchedAt, limits: [], metadata: {
+                credentialKey: usageCredentialKey("fixture-key"), vibeQuota: quota,
+              }
+            }];
+          } catch { return []; }
+        }
+      }
+    },
   };
   return (pi: unknown) => {
     const host = pi as TestHost;
     return extension({
-      registerFlag: () => {},
+      registerFlag: () => { },
       getFlag: () => undefined,
       ...host,
       on: (event: string, handler: Handler) => host.on(event, (data, ctx) =>
@@ -311,7 +317,7 @@ test("browser sign-in follows a configured console origin", async () => {
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
 
-  await expect(browserSignIn({ onAuth: () => {}, consoleOrigin: "https://console.example.com/" }))
+  await expect(browserSignIn({ onAuth: () => { }, consoleOrigin: "https://console.example.com/" }))
     .resolves.toBe("custom-console-key");
   expect(seen[0]).toBe("https://console.example.com/api/vibe/sign-in");
   expect(resolveConsoleOrigin(undefined)).toBe("https://console.mistral.ai");
@@ -366,7 +372,7 @@ test("browser sign-in rides out transient polls, honors Retry-After, and explain
   }) as unknown as typeof fetch;
 
   await expect(browserSignIn({
-    onAuth: () => {},
+    onAuth: () => { },
     now: () => now,
     sleep: async (milliseconds) => { waits.push(milliseconds); },
   })).resolves.toBe("key-1");
@@ -381,9 +387,9 @@ test("browser sign-in rides out transient polls, honors Retry-After, and explain
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
   await expect(browserSignIn({
-    onAuth: () => {},
+    onAuth: () => { },
     now: () => now,
-    sleep: async () => {},
+    sleep: async () => { },
   })).rejects.toThrow("workspace can't be used for Mistral Vibe");
 });
 
@@ -422,7 +428,7 @@ test("browser sign-in parses Retry-After seconds and dates, ignoring absent or i
     }) as unknown as typeof fetch;
 
     await browserSignIn({
-      onAuth: () => {},
+      onAuth: () => { },
       now: () => now,
       sleep: async (milliseconds) => { waits.push(milliseconds); },
     });
@@ -537,7 +543,7 @@ test("the browser exchange retries a 5xx instead of losing the approval", async 
     throw new Error(`unexpected request: ${url}`);
   }) as unknown as typeof fetch;
 
-  const key = await browserSignIn({ onAuth: () => {}, sleep: async () => {} });
+  const key = await browserSignIn({ onAuth: () => { }, sleep: async () => { } });
 
   expect(key).toBe("key-1");
   expect(exchanges).toBe(2);
@@ -561,7 +567,7 @@ test("browser sign-in cancellation ends the poll wait", async () => {
   }) as unknown as typeof fetch;
 
   await expect(browserSignIn({
-    onAuth: () => {},
+    onAuth: () => { },
     signal: controller.signal,
     now: () => now,
     sleep: async () => {
@@ -598,7 +604,7 @@ test("browser login stores only the minted key and clears an old tenant", async 
   const credentials = await loginPlan(
     {
       onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "1"),
-      onAuth: () => {},
+      onAuth: () => { },
     },
     "browser",
   );
@@ -632,7 +638,7 @@ test("browser login uses the host's injected fetch", async () => {
   const credentials = await loginPlan(
     {
       onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "1"),
-      onAuth: () => {},
+      onAuth: () => { },
       fetch: hostFetch,
     },
     "browser",
@@ -705,7 +711,7 @@ test("a host that cannot ask keeps the default console; a bad answer stops befor
         if (prompt.riskAcknowledgement) return "yes";
         throw new Error("Provider 'mistral-vibe' requires interactive prompts which are not supported in RPC mode.");
       },
-      onAuth: () => {},
+      onAuth: () => { },
     },
     "browser",
   );
@@ -715,13 +721,13 @@ test("a host that cannot ask keeps the default console; a bad answer stops befor
   seen.length = 0;
   await expect(
     loginPlan(
-      { onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "4"), onAuth: () => {} },
+      { onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : "4"), onAuth: () => { } },
       "browser",
     ),
   ).rejects.toThrow("is not 1 (Mistral AI) or 2");
   const leftovers = ["yes", "2", "https://console.example.com/base"];
   await expect(
-    loginPlan({ onPrompt: async () => leftovers.shift()!, onAuth: () => {} }, "browser"),
+    loginPlan({ onPrompt: async () => leftovers.shift()!, onAuth: () => { } }, "browser"),
   ).rejects.toThrow("without a path");
   expect(seen).toEqual([]);
 });
@@ -738,7 +744,7 @@ test("a configured console is preselected, Enter keeps it, and 1 resets to Mistr
     };
 
   const kept = await loginPlan(
-    { onPrompt: ask([""]), onAuth: () => {} },
+    { onPrompt: ask([""]), onAuth: () => { } },
     "browser",
   );
   expectApiKey(kept, "https://console.example.com-key");
@@ -746,7 +752,7 @@ test("a configured console is preselected, Enter keeps it, and 1 resets to Mistr
   expect(seen[0]).toBe("https://console.example.com/api/vibe/sign-in");
 
   const reset = await loginPlan(
-    { onPrompt: ask(["1"]), onAuth: () => {} },
+    { onPrompt: ask(["1"]), onAuth: () => { } },
     "browser",
   );
   expectApiKey(reset, "https://console.mistral.ai-key");
@@ -755,7 +761,7 @@ test("a configured console is preselected, Enter keeps it, and 1 resets to Mistr
   );
 
   const alias = await loginPlan(
-    { onPrompt: ask(["mistral ai"]), onAuth: () => {} },
+    { onPrompt: ask(["mistral ai"]), onAuth: () => { } },
     "browser",
   );
   expectApiKey(alias, "https://console.mistral.ai-key");
@@ -764,7 +770,7 @@ test("a configured console is preselected, Enter keeps it, and 1 resets to Mistr
   process.env.MISTRAL_VIBE_CONSOLE = "https://console.example.com/base";
   await expect(
     loginPlan(
-      { onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : ""), onAuth: () => {} },
+      { onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : ""), onAuth: () => { } },
       "browser",
     ),
   ).rejects.toThrow("without a path");
@@ -1278,8 +1284,8 @@ test("the command reports the cached seat meters", async () => {
     const registered: Record<string, { description: string; handler: (args: string, ctx: unknown) => Promise<string> }> = {};
     const plugin = await loadPlugin();
     plugin({
-      registerProvider: () => {},
-      on: () => {},
+      registerProvider: () => { },
+      on: () => { },
       registerCommand: (name: string, def: { description: string; handler: (a: string, c: unknown) => Promise<string> }) => {
         registered[name] = def;
       },
@@ -1287,7 +1293,7 @@ test("the command reports the cached seat meters", async () => {
 
     const text = await registered["mistral-vibe"].handler("", {
       hasUI: false,
-      ui: { notify: () => {} },
+      ui: { notify: () => { } },
     });
 
     expect(text).toStartWith(logoText());
@@ -1298,22 +1304,22 @@ test("the command reports the cached seat meters", async () => {
     expect(text).toContain("2027/01/01");
     const status = await registered["mistral-vibe"].handler("status", {
       hasUI: false,
-      ui: { notify: () => {} },
+      ui: { notify: () => { } },
     });
     expect(status).toBe(text);
     const quota = await registered["mistral-vibe"].handler("quota", {
       hasUI: false,
-      ui: { notify: () => {} },
+      ui: { notify: () => { } },
     });
     expect(quota).toContain("$13.58/$150.00 (9.05% used) | Resets on 2027/01/01");
-    await expect(registered["mistral-vibe"].handler("bogus", { hasUI: false, ui: { notify: () => {} } })).resolves.toContain(
+    await expect(registered["mistral-vibe"].handler("bogus", { hasUI: false, ui: { notify: () => { } } })).resolves.toContain(
       "Unknown mistral-vibe argument: bogus",
     );
 
     globalThis.fetch = (async () => json({ ok: true })) as unknown as typeof fetch;
     const doctor = await registered["mistral-vibe"].handler("doctor", {
       hasUI: false,
-      ui: { notify: () => {} },
+      ui: { notify: () => { } },
       modelRegistry: { getApiKeyForProvider: async () => "token-here" },
       sessionManager: { getSessionId: () => "session-xyz" },
     });
@@ -1329,7 +1335,7 @@ test("the command reports the cached seat meters", async () => {
       })) as unknown as typeof fetch;
     const failed = await registered["mistral-vibe"].handler("doctor", {
       hasUI: false,
-      ui: { notify: () => {} },
+      ui: { notify: () => { } },
       modelRegistry: { getApiKeyForProvider: async () => "token-here" },
       sessionManager: { getSessionId: () => "session-xyz" },
     });
@@ -1378,8 +1384,8 @@ test("the plan name reaches status, quota and the status row", async () => {
   const registered: Record<string, { handler: (args: string, ctx: unknown) => Promise<string> }> = {};
   const plugin = await loadPlugin();
   plugin({
-    registerProvider: () => {},
-    on: () => {},
+    registerProvider: () => { },
+    on: () => { },
     registerCommand: (name: string, def: { handler: (a: string, c: unknown) => Promise<string> }) => {
       registered[name] = def;
     },
@@ -1396,7 +1402,7 @@ test("the plan name reaches status, quota and the status row", async () => {
     hasUI: true,
     ui: {
       setStatus: (_key: string, text: string | undefined) => painted.push(text ?? "(cleared)"),
-      notify: () => {},
+      notify: () => { },
     },
     getContextUsage: () => ({ tokens: 12_345, contextWindow: 200_000 }),
     model: { contextWindow: 200_000 },
@@ -1440,11 +1446,11 @@ test("the session status shows the cached seat meter", async () => {
   let cleared: unknown;
   const plugin = await loadPlugin();
   plugin({
-    registerProvider: () => {},
+    registerProvider: () => { },
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
       hooks[name] = handler;
     },
-    registerCommand: () => {},
+    registerCommand: () => { },
     getThinkingLevel: () => "high",
   } as never);
   await hooks.session_start({}, {
@@ -1503,8 +1509,8 @@ test("the display verb persists the chosen mode", async () => {
   let handler: ((args: string, ctx: unknown) => Promise<string>) | undefined;
   const plugin = await loadPlugin();
   plugin({
-    registerProvider: () => {},
-    on: () => {},
+    registerProvider: () => { },
+    on: () => { },
     registerCommand: (_name: string, options: { handler: typeof handler }) => {
       handler = options.handler;
     },
@@ -1514,6 +1520,29 @@ test("the display verb persists the chosen mode", async () => {
   expect(await handler!("display bar", ctx)).toContain("bar");
   expect(JSON.parse(readFileSync(process.env.MISTRAL_VIBE_UI!, "utf8"))).toMatchObject({ mode: "bar" });
   expect(await handler!("display nope", ctx)).toContain("Unknown display argument");
+});
+
+test("display preferences live in the active profile and inherit the shared legacy file", async () => {
+  delete process.env.MISTRAL_VIBE_UI;
+  process.env.HOME = cacheDir;
+  process.env.USERPROFILE = cacheDir;
+  mkdirSync(join(cacheDir, ".omp"), { recursive: true });
+  const legacy = join(cacheDir, ".omp", "mistral-vibe-ui.json");
+  writeFileSync(legacy, JSON.stringify({ mode: "off", context: true }));
+  let handler: ((args: string, ctx: unknown) => Promise<string>) | undefined;
+  const plugin = await loadPlugin();
+  plugin({
+    registerProvider: () => { },
+    on: () => { },
+    registerCommand: (_name: string, options: { handler: typeof handler }) => {
+      handler = options.handler;
+    },
+    getThinkingLevel: () => "high",
+  } as never);
+  await handler!("display bar", { cwd: cacheDir, hasUI: false, ui: {} });
+  expect(JSON.parse(readFileSync(join(cacheDir, "agent", "mistral-vibe-ui.json"), "utf8")))
+    .toEqual({ mode: "bar", context: true });
+  expect(JSON.parse(readFileSync(legacy, "utf8"))).toEqual({ mode: "off", context: true });
 });
 
 test("mini bar shows a battery cell and compact money", async () => {
@@ -1531,11 +1560,11 @@ test("mini bar shows a battery cell and compact money", async () => {
   let status: string | undefined;
   const plugin = await loadPlugin();
   plugin({
-    registerProvider: () => {},
+    registerProvider: () => { },
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
       hooks[name] = handler;
     },
-    registerCommand: () => {},
+    registerCommand: () => { },
     getThinkingLevel: () => "high",
   } as never);
   await hooks.session_start({}, {
@@ -1543,7 +1572,7 @@ test("mini bar shows a battery cell and compact money", async () => {
     ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } },
     getContextUsage: () => ({ tokens: 12_400, contextWindow: 400_000 }),
     setInterval: () => 1,
-    clearTimer: () => {},
+    clearTimer: () => { },
   });
   expect(status).toBe("● 🦊 Mistral Vibe: ▁ 9% $14/$150");
 });
@@ -1564,18 +1593,18 @@ test("the icon can be hidden without leaving a double space", async () => {
   let status: string | undefined;
   const plugin = await loadPlugin();
   plugin({
-    registerProvider: () => {},
+    registerProvider: () => { },
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
       hooks[name] = handler;
     },
-    registerCommand: () => {},
+    registerCommand: () => { },
     getThinkingLevel: () => "high",
   } as never);
   await hooks.session_start({}, {
     hasUI: true,
     ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } },
     setInterval: () => 1,
-    clearTimer: () => {},
+    clearTimer: () => { },
   });
   delete process.env.MISTRAL_VIBE_ICON;
 
@@ -1590,11 +1619,11 @@ test("battery fills from the bottom on the status track", async () => {
   const colors: string[] = [];
   const plugin = await loadPlugin();
   plugin({
-    registerProvider: () => {},
+    registerProvider: () => { },
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
       hooks[name] = handler;
     },
-    registerCommand: () => {},
+    registerCommand: () => { },
     getThinkingLevel: () => "high",
   } as never);
   const ui = {
@@ -1630,7 +1659,7 @@ test("battery fills from the bottom on the status track", async () => {
       hasUI: true,
       ui,
       setInterval: () => 1,
-      clearTimer: () => {},
+      clearTimer: () => { },
     });
     expect(status).toBe(expected);
   }
@@ -1652,18 +1681,18 @@ test("display off clears the status row", async () => {
   let status: string | undefined = "stale";
   const plugin = await loadPlugin();
   plugin({
-    registerProvider: () => {},
+    registerProvider: () => { },
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
       hooks[name] = handler;
     },
-    registerCommand: () => {},
+    registerCommand: () => { },
     getThinkingLevel: () => "high",
   } as never);
   await hooks.session_start({}, {
     hasUI: true,
     ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } },
     setInterval: () => 1,
-    clearTimer: () => {},
+    clearTimer: () => { },
   });
   expect(status).toBeUndefined();
 });
@@ -1672,8 +1701,8 @@ test("argument completions cover every verb and display mode", async () => {
   let options: { getArgumentCompletions?: (prefix: string) => Array<{ value: string }> | null } | undefined;
   const plugin = await loadPlugin();
   plugin({
-    registerProvider: () => {},
-    on: () => {},
+    registerProvider: () => { },
+    on: () => { },
     registerCommand: (_name: string, value: typeof options) => {
       options = value;
     },
@@ -1701,11 +1730,11 @@ test("bar display draws a fixed ten-cell meter with the live context size", asyn
   let status: string | undefined;
   const plugin = await loadPlugin();
   plugin({
-    registerProvider: () => {},
+    registerProvider: () => { },
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
       hooks[name] = handler;
     },
-    registerCommand: () => {},
+    registerCommand: () => { },
     getThinkingLevel: () => "high",
   } as never);
   await hooks.session_start({}, {
@@ -1713,7 +1742,7 @@ test("bar display draws a fixed ten-cell meter with the live context size", asyn
     ui: { setStatus: (_key: string, text: string) => { status = text; } },
     getContextUsage: () => ({ tokens: 12_400, contextWindow: 400_000 }),
     setInterval: () => 1,
-    clearTimer: () => {},
+    clearTimer: () => { },
   });
   expect(status).toBe("● 🦊 Mistral Vibe: ▉░░░░░░░░░ 9% · ctx 12.4k/400k");
   const bar = status!.split("Mistral Vibe: ")[1].split(" 9%")[0];
@@ -1750,7 +1779,7 @@ test("control-plane JSON is rejected past the byte cap before parsing", async ()
   expect(opened).toBe(false);
 });
 
-test("refresh does not replay a rate-limited rotating token and still caches discovery", async () => {
+test("a rate-limited refresh is not retried in-call, stays usable for OMP, and still caches discovery", async () => {
   const issuer = `https://issuer-${Math.random().toString(16).slice(2)}.test`;
   const local = createSigner(issuer, unitSigner.clientId);
   let discovery = 0;
@@ -1765,13 +1794,15 @@ test("refresh does not replay a rate-limited rotating token and still caches dis
     if (url.endsWith("/token")) {
       tokens += 1;
       if (tokens === 1) return new Response("", { status: 429, headers: { "retry-after": "0" } });
-      return json({ id_token: local.sign({
-        iss: issuer,
-        aud: local.clientId,
-        sub: "sub-1",
-        iat: Math.floor(Date.now() / 1_000),
-        exp: Math.floor(Date.now() / 1_000) + 3_600,
-      }), refresh_token: "refresh-2" });
+      return json({
+        id_token: local.sign({
+          iss: issuer,
+          aud: local.clientId,
+          sub: "sub-1",
+          iat: Math.floor(Date.now() / 1_000),
+          exp: Math.floor(Date.now() / 1_000) + 3_600,
+        }), refresh_token: "refresh-2"
+      });
     }
     if (url.includes("/billing/budget")) {
       return json({
@@ -1796,7 +1827,7 @@ test("refresh does not replay a rate-limited rotating token and still caches dis
     audience: "https://api.mistral.ai",
     subject: "sub-1",
   };
-  await expect(refreshPlan(credentials, undefined, scripted)).rejects.toThrow("did not answer");
+  await expect(refreshPlan(credentials, undefined, scripted)).rejects.toThrow("REFRESH_REJECTED");
   expect(tokens).toBe(1);
   expect(discovery).toBe(1);
   await discover(issuer, { fetch: scripted });
@@ -2826,8 +2857,8 @@ test("status reports active membership, not the enrichment length", async () => 
   const registered: Record<string, { handler: (args: string, ctx: unknown) => Promise<string> }> = {};
   const plugin = await loadPlugin();
   plugin({
-    registerProvider: () => {},
-    on: () => {},
+    registerProvider: () => { },
+    on: () => { },
     registerCommand: (name: string, def: { handler: (a: string, c: unknown) => Promise<string> }) => {
       registered[name] = def;
     },
@@ -2861,7 +2892,7 @@ test("the risk gate is its own prompt, then the method menu, browser first", asy
       prompts.push(prompt.message);
       return prompt.riskAcknowledgement ? "yes" : prompts.length === 2 ? "4" : "";
     },
-    onAuth: () => {},
+    onAuth: () => { },
   });
 
   expectApiKey(key, "https://console.mistral.ai-key");
@@ -2899,7 +2930,7 @@ test("method 2 runs the API-key login and method 3 the device grant", async () =
   }) as unknown as typeof fetch;
   const answers = ["yes", "2", "pasted-key-123456"];
   expectApiKey(
-    await loginPlan({ onPrompt: async () => answers.shift()!, onAuth: () => {} }),
+    await loginPlan({ onPrompt: async () => answers.shift()!, onAuth: () => { } }),
     "pasted-key-123456",
   );
   expect(calls).toBe(3);
@@ -2911,8 +2942,8 @@ test("method 2 runs the API-key login and method 3 the device grant", async () =
   const deviceAnswers = ["yes", "3"];
   const credentials = await loginPlan({
     onPrompt: async () => deviceAnswers.shift()!,
-    onDeviceCode: () => {},
-    onAuth: () => {},
+    onDeviceCode: () => { },
+    onAuth: () => { },
   });
   expect(typeof credentials).toBe("object");
   expect((credentials as PlanCredentials).access).toBe(token);
@@ -2926,7 +2957,7 @@ test("a host that refuses the method prompt keeps the configured legacy flow", a
       if (prompt.riskAcknowledgement) return "yes";
       throw new Error("Provider 'mistral-vibe' requires interactive prompts which are not supported in RPC mode.");
     },
-    onAuth: () => {},
+    onAuth: () => { },
   });
   expectApiKey(key, "https://console.mistral.ai-key");
 });
@@ -2944,7 +2975,7 @@ test("a cancelled prompt stops the sign-in instead of picking a flow", async () 
       onPrompt: async () => {
         throw new Error("Login cancelled");
       },
-      onAuth: () => {},
+      onAuth: () => { },
     }),
   ).rejects.toThrow("Login cancelled");
 
@@ -2956,7 +2987,7 @@ test("a cancelled prompt stops the sign-in instead of picking a flow", async () 
         if (prompt.message.startsWith(LOGIN_TEXT.methodTitle)) return "4";
         throw new Error("Login cancelled: stdin closed");
       },
-      onAuth: () => {},
+      onAuth: () => { },
     }),
   ).rejects.toThrow("Login cancelled: stdin closed");
   expect(calls).toBe(0);
@@ -2966,7 +2997,7 @@ test("a mistyped answer is not echoed back", async () => {
   const secret = "sk-live-SECRET-abc123";
   const error = await loginPlan({
     onPrompt: async (prompt) => (prompt.riskAcknowledgement ? "yes" : secret),
-    onAuth: () => {},
+    onAuth: () => { },
   }).catch((caught: Error) => caught);
 
   expect((error as Error).message).toBe(
@@ -2986,7 +3017,7 @@ test("the method prompt accepts the documented env spellings", async () => {
   }) as unknown as typeof fetch;
   const answers = ["yes", "api_key", "spelled-key-123456"];
   expectApiKey(
-    await loginPlan({ onPrompt: async () => answers.shift()!, onAuth: () => {} }),
+    await loginPlan({ onPrompt: async () => answers.shift()!, onAuth: () => { } }),
     "spelled-key-123456",
   );
 
@@ -2997,8 +3028,8 @@ test("the method prompt accepts the documented env spellings", async () => {
   const deviceAnswers = ["yes", "device_code"];
   const credentials = await loginPlan({
     onPrompt: async () => deviceAnswers.shift()!,
-    onDeviceCode: () => {},
-    onAuth: () => {},
+    onDeviceCode: () => { },
+    onAuth: () => { },
   });
   expect((credentials as PlanCredentials).access).toBe(token);
 });
@@ -3013,7 +3044,7 @@ for (const value of ["0", "false", "no", "off"]) {
         prompts.push(prompt.message);
         return prompt.riskAcknowledgement ? "yes" : "";
       },
-      onAuth: () => {},
+      onAuth: () => { },
     });
     expectApiKey(credentials, "https://console.mistral.ai-key");
     expect(prompts).toHaveLength(2);
@@ -3033,8 +3064,8 @@ test("VIBE_CLI_OIDC_FLOW=device selects the device grant without a method prompt
       prompts.push(prompt.message);
       return "yes";
     },
-    onDeviceCode: () => {},
-    onAuth: () => {},
+    onDeviceCode: () => { },
+    onAuth: () => { },
   });
   expect((credentials as PlanCredentials).access).toBe(token);
   expect(prompts).toHaveLength(1);
@@ -3052,15 +3083,15 @@ test("MISTRAL_VIBE_METHOD picks the method without a prompt and rejects junk", a
       asks.push(prompt.riskAcknowledgement ? "risk" : prompt.message);
       return "yes";
     },
-    onDeviceCode: () => {},
-    onAuth: () => {},
+    onDeviceCode: () => { },
+    onAuth: () => { },
   });
   expect((credentials as PlanCredentials).access).toBe(token);
   expect(asks).toEqual(["risk"]);
 
   process.env.MISTRAL_VIBE_METHOD = "bogus";
   await expect(
-    loginPlan({ onPrompt: async () => "yes", onAuth: () => {} }),
+    loginPlan({ onPrompt: async () => "yes", onAuth: () => { } }),
   ).rejects.toThrow("MISTRAL_VIBE_METHOD must be browser_oidc, api_key, device_code, or browser");
 });
 
@@ -3070,8 +3101,8 @@ test("the plugin registers one provider with one login entry", async () => {
   plugin({
     registerProvider: (id: string, config: { oauth?: { name?: string; login?: unknown } }) =>
       providers.push({ id, config }),
-    on: () => {},
-    registerCommand: () => {},
+    on: () => { },
+    registerCommand: () => { },
     getThinkingLevel: () => "high",
   } as never);
 
