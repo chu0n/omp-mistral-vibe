@@ -535,7 +535,7 @@ try {
     assert.equal("thinking" in sent.body, false);
     assert.equal(sent.headers.authorization, "Bearer smoke-access");
     assert.equal(sent.headers["x-affinity"], sent.body.metadata.session_id);
-    assert.equal(sent.headers["user-agent"], "mistral-client-python/Mistral-Vibe/3.2.2");
+    assert.equal(sent.headers["user-agent"], "mistral-client-python/Mistral-Vibe/3.2.4");
   }
 
   function lastChatRequest(since) {

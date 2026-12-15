@@ -288,7 +288,8 @@ metadata file can supply another account's headers.
 | OMP | 19.4.1–19.4.5 | Supported surface | Same extension surface; `19.4.5` is the negative control for the `model_length` stop |
 | OMP | 18.14.0 or newer | Minimum for typed thinking parts | The compat key exists from this release; older hosts lose reasoning text |
 | OMP type definitions | 1.7.0 | Reference only | Separate version scheme; describes keys the host never reads |
-| Vibe CLI | 3.2.3 | Current wire/auth reference | Browser callback and rejected-sign-in guidance; live catalogue temperature defaults |
+| Vibe CLI | 3.2.4 | Current wire/auth reference | Regional API origins, org/workspace selection, locked catalogue entries (`requires`), greedy `top_p` |
+| Vibe CLI | 3.2.3 | Historical wire/auth reference | Browser callback and rejected-sign-in guidance; live catalogue temperature defaults |
 | Vibe CLI | 3.2.2 | Historical wire/auth reference | Source-audited greedy sampling and OIDC; independent real browser login and rotating refresh validated |
 | Vibe CLI | 3.2.1 | Historical wire reference | Original request and billing captures |
 | Mistral API | `https://api.mistral.ai/v1` | Vendor contract | Field strictness and the allowance split are the vendor's |

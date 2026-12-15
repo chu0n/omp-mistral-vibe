@@ -26,6 +26,17 @@ export const DEFAULT_SCOPE = "openid offline_access email profile";
 export const DEFAULT_REDIRECT = "http://127.0.0.1:8766/callback";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * Regional API origins the issuer mints for the same audience. Vibe's own CLI
+ * registrations declare them (`vibe/setup/auth/_oidc_config.py`,
+ * `regional_api_origins`), so a seat signed in for the global host is valid
+ * there too. Nothing else is widened: an origin not listed here still fails.
+ */
+const REGIONAL_API_ORIGINS = new Map([
+  ["https://api.mistral.ai", new Set(["https://api.eu.mistral.ai", "https://api.us.mistral.ai"])],
+  ["https://api.globalaegis.net", new Set(["https://api.eu.globalaegis.net"])],
+]);
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_REQUEST_LINE = 8 * 1024;
 const MAX_KID_CANDIDATES = 16;
@@ -198,10 +209,13 @@ export function assertOidcDestination(baseUrl, audience) {
   if (aud.protocol !== "https:" || aud.username || aud.password || aud.search || aud.hash) {
     throw oidcError("DESTINATION", "destination");
   }
-  // An explicit loopback base is a capture/local override; everything else
-  // must be the exact HTTPS origin of the token's audience.
+  // An explicit loopback base is a capture/local override. Otherwise the base
+  // is the audience's own origin, or a regional origin the issuer declares for
+  // that audience; anything else would send the bearer where it is not valid.
   if (loopback) return base.origin;
-  if (base.origin !== aud.origin) throw oidcError("DESTINATION", "destination");
+  if (base.origin !== aud.origin && REGIONAL_API_ORIGINS.get(aud.origin)?.has(base.origin) !== true) {
+    throw oidcError("DESTINATION", "destination");
+  }
   return base.origin;
 }
 

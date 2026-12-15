@@ -1,6 +1,6 @@
 # Models, prices, and reasoning
 
-The extension **defaults to the seat's live roster** as membership. Vibe `3.2.2`
+The extension **defaults to the seat's live roster** as membership. Vibe `3.2.4`
 answers `/model-catalog?surface=vibe-code` with the ids the signed-in credential
 may run; `MISTRAL_VIBE_LIVE_MODELS=0` switches to the deterministic reviewed table
 below. The reviewed rows carry what that schema does not — prices, output policy,

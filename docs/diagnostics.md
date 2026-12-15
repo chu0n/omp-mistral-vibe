@@ -114,7 +114,7 @@ controlled comparison below and keep `inconclusive` as a valid result.
 | Sign-in method not recognized | The prompt answer names no available method | Select the displayed browser OIDC, API-key, device-code or legacy console-key method |
 
 All methods use the `mistral-vibe` provider and the same request contract.
-Browser OIDC follows Vibe 3.2.2's default; device code is the explicit headless
+Browser OIDC follows Vibe 3.2.4's default; device code is the explicit headless
 alternative. API keys remain an explicit long-lived option without rotation.
 A failed OIDC attempt does not silently switch to a key or a different account.
 

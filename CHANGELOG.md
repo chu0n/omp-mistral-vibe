@@ -8,6 +8,12 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+### Fixed
+
+- A seat signed in for the global Mistral API may use the regional API origins
+  Vibe's own registrations declare for it (`api.eu.mistral.ai`,
+  `api.us.mistral.ai`). Any other origin still refuses the bearer.
+
 ### Changed
 
 - Native requests use the live model catalogue's default temperature when OMP

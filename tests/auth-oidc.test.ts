@@ -79,7 +79,15 @@ test("OIDC destination policy keeps the bearer on its audience origin", () => {
   expect(assertOidcDestination("https://api.mistral.ai/v1", "https://api.mistral.ai")).toBe("https://api.mistral.ai");
   expect(assertOidcDestination("http://127.0.0.1:8899/v1", "https://api.mistral.ai")).toBe("http://127.0.0.1:8899");
   expect(assertOidcDestination("https://api.custom.test/v1", "https://api.custom.test")).toBe("https://api.custom.test");
-  expect(() => assertOidcDestination("https://api.eu.mistral.ai/v1", "https://api.mistral.ai"))
+  // Vibe's registrations declare the regional origins for the global audience.
+  expect(assertOidcDestination("https://api.eu.mistral.ai/v1", "https://api.mistral.ai"))
+    .toBe("https://api.eu.mistral.ai");
+  expect(assertOidcDestination("https://api.us.mistral.ai/v1", "https://api.mistral.ai"))
+    .toBe("https://api.us.mistral.ai");
+  // Only the declared origins: a lookalike host still carries no valid bearer.
+  expect(() => assertOidcDestination("https://api.foo.mistral.ai/v1", "https://api.mistral.ai"))
+    .toThrow("not this OIDC audience");
+  expect(() => assertOidcDestination("https://api.eu.mistral.ai/v1", "https://api.us.mistral.ai"))
     .toThrow("not this OIDC audience");
   expect(() => assertOidcDestination("http://api.mistral.ai/v1", "https://api.mistral.ai"))
     .toThrow("not this OIDC audience");
@@ -136,12 +144,12 @@ test("the code exchange makes exactly one POST and never retries an ambiguous re
   await issuer.close();
 });
 
-test("browser OIDC refuses a regional API base before any issuer or credential network", async () => {
+test("browser OIDC refuses an undeclared API base before any issuer or credential network", async () => {
+  process.env.MISTRAL_VIBE_BASE = "https://api.foo.mistral.ai/v1";
   const issuer = await startFakeIssuer({ clientId: CLIENT_ID });
   process.env.VIBE_CLI_OIDC_ISSUER = issuer.origin;
   process.env.VIBE_CLI_OIDC_CLIENT_ID = CLIENT_ID;
   process.env.VIBE_CLI_OIDC_AUDIENCE = AUDIENCE;
-  process.env.MISTRAL_VIBE_BASE = "https://api.eu.mistral.ai/v1";
   let calls = 0;
   const noFetch = (async () => {
     calls += 1;
@@ -149,7 +157,7 @@ test("browser OIDC refuses a regional API base before any issuer or credential n
   }) as typeof fetch;
   await expect(loginPlan({
     onPrompt: async () => "yes",
-    onAuth: () => {},
+    onAuth: () => { },
   }, "browser_oidc", noFetch, { oidcRedirect: "http://127.0.0.1:9876/callback" }))
     .rejects.toThrow("not this OIDC audience");
   expect(calls).toBe(0);

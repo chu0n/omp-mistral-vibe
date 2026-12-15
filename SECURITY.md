@@ -77,6 +77,12 @@ fifteen minutes. Signatures, issuer, client audience, authorized party, nonce an
 time claims are checked before initial storage; refresh also preserves the signed
 subject. The OAuth access token is not substituted for an API ID token.
 
+A bound ID token is sent only to the origin of its audience, or to a regional
+origin the issuer's own CLI registrations declare for that audience
+(`api.eu.mistral.ai`, `api.us.mistral.ai` for `api.mistral.ai`). Any other
+origin, scheme downgrade, or credential in the URL is refused before the token
+is attached.
+
 Refresh uses the stored issuer/client binding, not a changed environment setting.
 Discovery and signing keys are fetched before the single-use POST. After the POST
 starts, a bounded rotation and validation can finish despite a cancelled turn so

@@ -65,7 +65,7 @@ export function cancelPlanDiscovery(): void {
 }
 
 /** The Vibe build the requests claim to be; overridable to track the CLI. */
-const VIBE_VERSION = process.env.MISTRAL_VIBE_VERSION?.trim() || "3.2.2";
+const VIBE_VERSION = process.env.MISTRAL_VIBE_VERSION?.trim() || "3.2.4";
 /** Stable client affinity; selected-credential tenant headers belong to the stream. */
 const SESSION_ID = randomUUID();
 /** Static fallback identity; every shaped request replaces it with the turn's. */
