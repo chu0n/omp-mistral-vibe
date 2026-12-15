@@ -304,6 +304,12 @@ What OMP does with the rows:
 session to one row; `/session unpin` releases it. Use `status` to see which row
 the session is using and its own meter.
 
+A row written by a build before 0.5 keeps the older identity, which has no
+workspace in it. It keeps working, and its own refresh gives it the current
+identity. If you sign in to that workspace again first, the two rows describe one
+seat: the older one is removed at session start, and its refresh grant is never
+copied.
+
 ## Logout and uninstall
 
 ```text

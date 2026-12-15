@@ -11,8 +11,10 @@ import {
   liveModelsEnabled,
   PLAN_PROVIDER_ID,
   projectPlanModels,
+  resetRosterWarmAttempts,
   terminalOf,
   vibeMetadata,
+  warmPlanRosters,
 } from "../extensions/lib/provider.js";
 import {
   REVIEWED_CATALOG,
@@ -136,6 +138,7 @@ beforeEach(() => {
   resetCatalogueState();
   resetOidcCaches();
   resetRefreshBackoff();
+  resetRosterWarmAttempts();
 });
 
 afterEach(() => {
@@ -145,6 +148,36 @@ afterEach(() => {
     if (!(key in realEnv)) delete process.env[key];
   }
   Object.assign(process.env, realEnv);
+});
+
+test("warming a session's rows is bounded and never repeats a scope", async () => {
+  process.env.MISTRAL_VIBE_BASE = "http://127.0.0.1:8899/v1";
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response("{}", { status: 503 });
+  }) as unknown as typeof fetch;
+  const row = (workspaceId: string) => ({
+    access: `synthetic-${workspaceId}`,
+    refresh: "synthetic-grant",
+    expires: Date.now() + 3_600_000,
+    issuer: "https://issuer.test",
+    clientId: "client",
+    audience: "https://api.mistral.ai",
+    subject: "subject",
+    tenant: { organizationId: "org", workspaceId },
+  });
+  const rows = [row("a"), row("b"), row("c"), row("d")];
+  // One session warms at most its cap, so a large store must not burst.
+  expect(await warmPlanRosters(rows, 2)).toBe(true);
+  expect(calls).toBe(2);
+  // A later session picks up the scopes it has not tried yet.
+  expect(await warmPlanRosters(rows, 6)).toBe(true);
+  expect(calls).toBe(4);
+  // A scope is tried once per process: a failed fetch is not retried per request.
+  expect(await warmPlanRosters(rows, 6)).toBe(false);
+  expect(await warmPlanRosters([rows[0]!], 1)).toBe(false);
+  expect(calls).toBe(4);
 });
 
 /** Force the live-models switch for one call, restoring the shell's value even on failure. */
@@ -406,7 +439,7 @@ test("browser sign-in does not print a vendor-provided failure body", async () =
         expires_at: new Date(Date.now() + 60_000).toISOString(),
       })) as unknown as typeof fetch;
     const failure = await browserSignIn({
-      fetch: send, onAuth: () => {}, sleep: async () => {},
+      fetch: send, onAuth: () => { }, sleep: async () => { },
     }).catch((error) => error);
     expect(failure.message).toMatch(/^Mistral sign-in/);
     expect(failure.message).not.toContain(marker);

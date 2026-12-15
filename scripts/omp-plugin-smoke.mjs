@@ -916,13 +916,23 @@ try {
   ], { ...pooledEnv, MISTRAL_VIBE_LIVE_MODELS: "1" });
   assert.equal(assistantEnds(warmTurn.stdout).at(-1)?.stopReason, "stop");
   const warmedRows = stub.requests.slice(warmStart).filter(({ url }) => url.includes("/model-catalog"));
-  assert.deepEqual(warmedRows.map(({ headers }) => [
+  const scoped = warmedRows.map(({ headers }) => [
     headers["x-external-workspace-id"],
     headers.authorization,
-  ]).sort(), [
-    ["workspace-a", "Bearer smoke-ws-workspace-a"],
-    ["workspace-b", "Bearer smoke-ws-workspace-b"],
   ]);
+  // Each row's catalogue request must carry its own tenant, whoever sends it: a
+  // row warmed here, or the host discovering the row it will project. The host
+  // may discover the selected row again in one session, so its count is not the
+  // contract; leaking one row's bearer with another row's workspace is.
+  for (const [workspaceId, authorization] of scoped) {
+    assert.equal(
+      authorization,
+      `Bearer smoke-ws-${workspaceId}`,
+      "a catalogue request must use the bearer of the tenant it names",
+    );
+  }
+  assert.deepEqual([...new Set(scoped.map(([workspaceId]) => workspaceId))].sort(), ["workspace-a", "workspace-b"]);
+  assert.ok(scoped.length <= 4, `a session must not burst discovery: ${scoped.length} catalogue requests`);
   stub.setMode("live");
   console.log("PASS session startup warms both cold catalogue scopes with their own tenant headers");
 

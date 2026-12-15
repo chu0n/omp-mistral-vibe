@@ -29,6 +29,12 @@ counts and acceptance matrices are not repeated here.
   to one immediate caller for the same grant without another POST.
 - Only a single, positively identified legacy API key is migrated at session
   start. Rotating credentials are never copied to a new row during startup.
+- A row written before the workspace joined the row identity is removed at
+  session start once the row that replaced it exists, so one seat is one row.
+  Only that duplicate is dropped, by id, and its grant is never copied.
+- A session refreshes at most six stale catalogue scopes, each with its own
+  tenant headers and each once per process, so several accounts keep accurate
+  model lists without a burst of discovery calls.
 - Pasted and console-minted keys report their seat meter again: OMP hands a
   usage probe a projection that drops the credential mode.
 - A usage report no longer carries the workspace as `projectId`, which OMP uses

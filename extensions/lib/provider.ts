@@ -86,19 +86,50 @@ const LIVE_MODELS_ENV = "MISTRAL_VIBE_LIVE_MODELS";
 // Match the host's discovery freshness, not our longer outage fallback window.
 const ROSTER_REFRESH_MS = 2 * 60 * 60 * 1_000;
 
-export async function warmPlanRosters(rows: readonly PlanCredentials[]): Promise<boolean> {
+/**
+ * A cold row projects the reviewed table, and OMP's picker is built once per
+ * session from one row's roster. Warming a stale scope fixes its own row, so a
+ * session that switches accounts does not show the previous account's models.
+ * Every scope is tried at most once per process, and a session warms a bounded
+ * number: a store with many rows must not turn into a burst of discovery calls,
+ * and a failed scope must not be retried on every request.
+ */
+const MAX_SESSION_WARMS = 6;
+const rosterWarmAttempts = new Set<string>();
+
+export function resetRosterWarmAttempts(): void {
+  rosterWarmAttempts.clear();
+}
+
+/**
+ * One bearer belongs to one seat, so its digest names the scope that a
+ * discovery covers — whichever caller runs it, the host's own or this warm.
+ */
+function rosterWarmKey(access: string): string {
+  return createHash("sha256").update(access).digest("hex").slice(0, 16);
+}
+
+export async function warmPlanRosters(
+  rows: readonly PlanCredentials[],
+  limit = MAX_SESSION_WARMS,
+): Promise<boolean> {
   if (!liveModelsEnabled()) return false;
   const signal = boundedSignal(lifecycleDiscovery.signal, DISCOVERY_BUDGET_MS);
   let attempted = false;
+  let tried = 0;
   for (const row of rows) {
-    if (signal.aborted) break;
+    if (signal.aborted || tried >= limit) break;
     if (!row.access || !(row.expires > Date.now())) continue;
     try {
       assertPlanCredentialDestination(row);
       const tenant = credentialTenant(row);
       if (row.mode !== "api_key" && !tenant) continue;
+      const key = rosterWarmKey(row.access);
+      if (rosterWarmAttempts.has(key)) continue;
       const roster = readScopedRoster(row.access, tenant ?? null);
       if (roster && Date.now() - roster.at < ROSTER_REFRESH_MS) continue;
+      rosterWarmAttempts.add(key);
+      tried += 1;
       attempted = true;
       await fetchLiveCatalogue(row.access, {}, fetch, signal, tenant ?? null);
     } catch {
@@ -106,6 +137,11 @@ export async function warmPlanRosters(rows: readonly PlanCredentials[]): Promise
     }
   }
   return attempted;
+}
+
+/** Prime one row's own roster in the background when the session first uses it. */
+export function warmPlanRoster(credential: PlanCredentials): void {
+  void warmPlanRosters([credential], 1).catch(() => { });
 }
 
 export function liveModelsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -370,6 +406,8 @@ export function createPlanProvider(stream?: NonNullable<ProviderHooks["stream"]>
           const signal = context?.signal
             ? AbortSignal.any([context.signal, lifecycle.signal])
             : lifecycle.signal;
+          // This covers the scope, so a warm for the same row must not repeat it.
+          if (apiKey) rosterWarmAttempts.add(rosterWarmKey(apiKey));
           return fetchLiveCatalogue(apiKey, vibeMetadata(), fetch, signal);
         },
       }
@@ -387,6 +425,7 @@ export function createPlanProvider(stream?: NonNullable<ProviderHooks["stream"]>
           : identifyCredential(await refreshPlan(credentials, signal)),
       modifyModels: (models, credentials) => {
         rememberPlanCredential(credentials);
+        if (live) warmPlanRoster(credentials);
         return live ? projectLiveModels(models, credentials) : projectPlanModels(models);
       },
       // Record only this selected access token's tenant; never ambient state.
@@ -395,6 +434,8 @@ export function createPlanProvider(stream?: NonNullable<ProviderHooks["stream"]>
       getApiKey: (credentials) => {
         assertPlanCredentialDestination(credentials);
         rememberPlanCredential(credentials);
+        // A row the session is about to use with no fresh roster of its own.
+        if (live) warmPlanRoster(credentials);
         return credentials.access;
       },
     },

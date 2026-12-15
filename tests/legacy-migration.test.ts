@@ -19,7 +19,7 @@ mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
 mock.module("@oh-my-pi/pi-ai", () => ({
   createAssistantMessageEventStream: () => { throw new Error("No inference allowed in offline tests"); },
 }));
-const { migrateLegacyKey } = await import("../extensions/index.js");
+const { migrateLegacyKey, reconcileRowIdentities } = await import("../extensions/index.js");
 
 /** The `CredentialsApi` subset the migration uses. */
 function store(rows: Row[]): FixtureStore {
@@ -157,6 +157,53 @@ test("swallows an upsert rejection and keeps the legacy row", async () => {
   };
   await migrateLegacyKey(context(fake));
   expect(fake.rows[0]?.credential?.type).toBe("api_key");
+});
+
+const seat = (extra: Record<string, unknown>) => ({
+  type: "oauth",
+  access: "id-token",
+  refresh: "grant",
+  expires: 1,
+  subject: "subject-1",
+  tenant: { organizationId: "org", workspaceId: "ws" },
+  ...extra,
+});
+
+test("a pre-workspace duplicate row is dropped once the qualified row exists", async () => {
+  const fake = store([
+    { id: 1, credential: seat({ accountId: "subject-1" }) },
+    { id: 2, credential: seat({ accountId: "subject-1:ws" }) },
+  ]);
+  await reconcileRowIdentities(context(fake));
+  expect(fake.calls.removed).toEqual([1]);
+  // Removing the duplicate must never write a row: that would copy the grant.
+  expect(fake.calls.upserted).toEqual([]);
+  expect(fake.rows.map((row) => row.credential?.accountId)).toEqual(["subject-1:ws"]);
+});
+
+test("a pre-workspace row with no qualified twin is kept so its refresh can rekey it", async () => {
+  const fake = store([{ id: 1, credential: seat({ accountId: "subject-1" }) }]);
+  await reconcileRowIdentities(context(fake));
+  expect(fake.calls).toEqual({ upserted: [], removed: [] });
+});
+
+test("another workspace's qualified row does not orphan a legacy row", async () => {
+  const fake = store([
+    { id: 1, credential: seat({ accountId: "subject-1", tenant: { organizationId: "org", workspaceId: "ws-a" } }) },
+    { id: 2, credential: seat({ accountId: "subject-1:ws-b", tenant: { organizationId: "org", workspaceId: "ws-b" } }) },
+  ]);
+  await reconcileRowIdentities(context(fake));
+  expect(fake.calls).toEqual({ upserted: [], removed: [] });
+  expect(fake.rows).toHaveLength(2);
+});
+
+test("reconciliation leaves an already-qualified store untouched", async () => {
+  const fake = store([
+    { id: 1, credential: seat({ accountId: "subject-1:ws" }) },
+    { id: 2, credential: seat({ accountId: "subject-2:ws" }) },
+  ]);
+  await reconcileRowIdentities(context(fake));
+  expect(fake.calls).toEqual({ upserted: [], removed: [] });
 });
 
 test("a row another writer replaced during the key read is left alone", async () => {

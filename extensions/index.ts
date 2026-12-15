@@ -19,6 +19,7 @@ import {
 import { catalogueStatus, type CatalogueStatus } from "./lib/catalog.js";
 import {
   cachedTenantForAccess,
+  credentialTenant,
   persistPlanAudience,
   planBaseUrl,
   planHeaders,
@@ -108,7 +109,42 @@ export async function migrateLegacyKey(ctx: CommandContext): Promise<void> {
   }
 }
 
-/** One model provider and one login entry, no child process. */
+/**
+ * A row written before the workspace joined the row identity keeps the old
+ * `subject` id. OMP keys a row by `accountId` and replaces on an exact match, so
+ * that row and the one a later sign-in wrote both represent one seat. Only the
+ * duplicate is dropped, and only when the qualified row already exists: copying
+ * a rotating grant into a new row would let two rows exchange the same grant,
+ * and removing one row needs no upsert at all.
+ */
+export async function reconcileRowIdentities(ctx: CommandContext): Promise<void> {
+  try {
+    const storage = ctx.modelRegistry?.authStorage?.credentials;
+    if (!storage?.list || !storage.removeById) return;
+    const rows = storage.list(PLAN_PROVIDER_ID);
+    if (rows.length < 2) return;
+    const present = new Set<string>();
+    for (const row of rows) {
+      const account = (row.credential as { accountId?: unknown } | undefined)?.accountId;
+      if (typeof account === "string") present.add(account);
+    }
+    for (const row of rows) {
+      const stored = row.credential as PlanCredentials | undefined;
+      if (stored?.type !== "oauth" || typeof row.id !== "number") continue;
+      if (typeof stored.subject !== "string" || stored.subject === "") continue;
+      if (stored.accountId !== stored.subject) continue;
+      const tenant = credentialTenant(stored);
+      if (!tenant || !present.has(`${stored.subject}:${tenant.workspaceId}`)) continue;
+      await storage.removeById(PLAN_PROVIDER_ID, row.id);
+    }
+  } catch {
+    // A host without this API keeps the extra row; its own refresh rekeys it.
+  }
+}
+
+/**
+ * One model provider and one login entry, no child process.
+ */
 export default function(pi: ExtensionAPI): void {
   pi.registerFlag(MAX_TOKENS_FLAG, {
     description: "Explicit output token cap for Mistral Vibe requests",
@@ -156,6 +192,8 @@ export default function(pi: ExtensionAPI): void {
     const revision = ++sessionRevision;
     await migrateLegacyKey(host);
     if (revision !== sessionRevision) return;
+    await reconcileRowIdentities(host);
+    if (revision !== sessionRevision) return;
     const rows: PlanCredentials[] = [];
     for (const row of host.modelRegistry?.authStorage?.credentials?.list?.(PLAN_PROVIDER_ID) ?? []) {
       const credential = row.credential as PlanCredentials | undefined;
@@ -171,19 +209,23 @@ export default function(pi: ExtensionAPI): void {
           if (revision !== sessionRevision || bindingSignal.aborted) break;
           await persistPlanAudience(row, bindingSignal);
         }
-      })().catch(() => {});
+      })().catch(() => { });
     }
     discoveryRefresh = liveModelsEnabled()
       ? (async () => {
-          if (rows.length) {
-            if (await warmPlanRosters(rows) && revision === sessionRevision) {
-              // A cold offline discovery pass can skip projection when the host cache is empty.
-              await host.modelRegistry?.reapplyModelPolicies?.();
-            }
-          } else if ((await resolveSelectedKey(host))?.apiKey && revision === sessionRevision) {
-            await host.modelRegistry?.refreshDiscoverableProviders?.([PLAN_PROVIDER_ID], "online");
-          }
-        })().catch(() => {})
+        // The host discovers the row it will project, so warming that row here
+        // would only ask the same endpoint twice. Siblings have no such caller:
+        // they are warmed here, once per scope, and the host is asked to project
+        // the result so a session that switches accounts sees its own models.
+        const selected = await resolveSelectedKey(host);
+        if (revision !== sessionRevision) return;
+        const siblings = rows.filter((row) => row.access !== selected?.apiKey);
+        await warmPlanRosters(siblings);
+        if (revision !== sessionRevision) return;
+        if (selected?.apiKey) {
+          await host.modelRegistry?.refreshDiscoverableProviders?.([PLAN_PROVIDER_ID], "online");
+        }
+      })().catch(() => { })
       : undefined;
     if (ctx.hasUI) await paint(host);
   };
