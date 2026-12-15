@@ -187,7 +187,7 @@ const MAX_ROSTER_ENTRIES = 256;
  * aborts the socket. Finish first: the rejection is ours and the fetch is
  * actually cancelled, instead of racing the host's timer.
  */
-const DISCOVERY_BUDGET_MS = 12_000;
+export const DISCOVERY_BUDGET_MS = 12_000;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*$/;
 
 /** OMP's ladder, lowest compute first; Mistral's `none` is the lowest. */
@@ -740,9 +740,9 @@ function rosterPath(apiKey: string, tenant: PlanTenant | undefined): string {
 
 export function readScopedRoster(
   apiKey: string,
-  tenant: PlanTenant | undefined = cachedTenantForAccess(apiKey),
+  tenant: PlanTenant | null | undefined = cachedTenantForAccess(apiKey),
 ): StoredRoster | undefined {
-  const roster = readRoster(rosterPath(apiKey, tenant));
+  const roster = readRoster(rosterPath(apiKey, tenant ?? undefined));
   return roster?.entries.length || roster?.empty === true ? roster : undefined;
 }
 
@@ -835,14 +835,14 @@ export async function fetchLiveCatalogue(
   extraBody: Record<string, unknown> = {},
   doFetch: typeof fetch = fetch,
   signal?: AbortSignal,
+  tenant: PlanTenant | null | undefined = apiKey ? cachedTenantForAccess(apiKey) : undefined,
 ): Promise<PlanModelConfig[]> {
   if (!apiKey) return [];
   signal?.throwIfAborted();
   // Capture identity and cache path before any await: a login or tenant change
   // that lands mid-flight must not redirect this reply to another scope.
   const baseUrl = planBaseUrl();
-  const tenant = cachedTenantForAccess(apiKey);
-  const cachePath = rosterPath(apiKey, tenant);
+  const cachePath = rosterPath(apiKey, tenant ?? undefined);
   const headers: Record<string, string> = {
     authorization: `Bearer ${apiKey}`,
     accept: "application/json",

@@ -7,7 +7,8 @@
  */
 
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +18,9 @@ import {
   readScopedRoster,
   resetCatalogueState,
 } from "../extensions/lib/catalog.js";
-import { createPlanProvider } from "../extensions/lib/provider.js";
+import { rememberCredentialTenant } from "../extensions/lib/plan.js";
+import { PLAN_PROVIDER_ID, createPlanProvider, warmPlanRosters } from "../extensions/lib/provider.js";
+import { planUsageProvider } from "../extensions/lib/usage.js";
 
 type RegisteredProvider = {
   fetchDynamicModels?: (
@@ -206,6 +209,143 @@ test("a session shutdown aborts discovery and writes nothing", async () => {
   await stub!.closed();
   expect(readScopedRoster("key-shutdown")).toBeUndefined();
   expect(catalogueStatus("key-shutdown").outcome).toBe("unavailable");
+});
+
+test("session start persists a legacy row's audience for a cold usage reader", async () => {
+  process.env.MISTRAL_VIBE_LIVE_MODELS = "0";
+  process.env.MISTRAL_VIBE_BASE = "https://bound-api.test/v1";
+  const tenant = { organizationId: "org-legacy", workspaceId: "ws-legacy" };
+  const row = (id: string, audience: string) => ({
+    credential: {
+      type: "oauth", access: `synthetic-${id}`, expires: Date.now() + 900_000,
+      accountId: id, issuer: "https://issuer.test", clientId: "client", audience, tenant,
+    },
+  });
+  const rows = [
+    row("allowed", "https://bound-api.test"),
+    row("elsewhere", "https://other-api.test"),
+  ];
+  const access = rows[0]!.credential.access;
+  const oldHash = createHash("sha256").update(JSON.stringify([home, access])).digest("hex");
+  writeFileSync(`${process.env.MISTRAL_VIBE_TENANT}.${oldHash}.json`, JSON.stringify(tenant));
+  const { hooks } = await loadProviderConfig();
+  const saved = Promise.withResolvers<void>();
+  const watcher = watch(home, () => {
+    if (readdirSync(home).filter((entry) => entry.startsWith("tenant.json.") && entry.endsWith(".json")).length === 3) {
+      saved.resolve();
+    }
+  });
+  try {
+    await hooks.session_start!({}, {
+      hasUI: false,
+      modelRegistry: { authStorage: { credentials: { list: () => rows } } },
+    });
+    await saved.promise;
+  } finally {
+    watcher.close();
+  }
+  // A different process will have no bearer bindings in memory.
+  for (let index = 0; index < 64; index++) rememberCredentialTenant(`evict-${index}`, undefined);
+  const requests: string[] = [];
+  const send = (async (url: string, init?: RequestInit) => {
+    requests.push(url);
+    expect(new Headers(init?.headers).get("x-external-workspace-id")).toBe(tenant.workspaceId);
+    return Response.json({ vibe_budget: { usage_percentage: 25, initial_budget: 100 } });
+  }) as unknown as typeof fetch;
+  const probe = (index: number) => {
+    const { accountId, access } = rows[index]!.credential;
+    return planUsageProvider.fetchUsage({
+      provider: PLAN_PROVIDER_ID,
+      credential: { type: "oauth", accountId, accessToken: access },
+    }, { fetch: send });
+  };
+  expect((await probe(0))?.metadata?.vibeQuota).toMatchObject({ usedPercent: 25 });
+  expect(requests).toHaveLength(2);
+  expect(await probe(1)).toBeNull();
+  expect(requests).toHaveLength(2);
+});
+
+test("roster warming skips fresh rows, continues after failure, and uses one deadline", async () => {
+  const catalogue = (id: string) => Response.json({
+    models: [{ id, label: id, max_context_length: 16_000, capabilities: { function_calling: true } }],
+  });
+  await fetchLiveCatalogue("fresh", {}, async () => catalogue("fresh-roster"));
+  await fetchLiveCatalogue("stale", {}, async () => catalogue("old-roster"));
+  for (const name of readdirSync(home).filter((entry) => entry.startsWith("catalog.json.") && entry.endsWith(".json"))) {
+    const path = join(home, name);
+    const content = JSON.parse(readFileSync(path, "utf8"));
+    if (content.entries?.[0]?.id === "old-roster") {
+      writeFileSync(path, JSON.stringify({ ...content, at: Date.now() - 3 * 60 * 60_000 }));
+    }
+  }
+  const turn = (access: string) => ({
+    access, refresh: "", expires: Number.MAX_SAFE_INTEGER, mode: "api_key" as const,
+  });
+  const controller = new AbortController();
+  const first = Promise.withResolvers<Response>();
+  const entered = Promise.withResolvers<void>();
+  const hanging = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  const realFetch = globalThis.fetch;
+  const realTimeout = AbortSignal.timeout;
+  let wholePass = true;
+  AbortSignal.timeout = (ms) => {
+    if (!wholePass || ms !== 12_000) return realTimeout(ms);
+    wholePass = false;
+    return controller.signal;
+  };
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    const key = new Headers(init?.headers).get("authorization")!.slice(7);
+    requests.push(key);
+    if (key === "stale") {
+      entered.resolve();
+      return first.promise;
+    }
+    if (key === "failed") return new Response(null, { status: 502 });
+    hanging.resolve();
+    const pending = Promise.withResolvers<Response>();
+    init?.signal?.addEventListener("abort", () => pending.reject(init.signal!.reason), { once: true });
+    return pending.promise;
+  }) as unknown as typeof fetch;
+  try {
+    const warm = warmPlanRosters(["fresh", "stale", "failed", "cold", "past-deadline"].map(turn));
+    await entered.promise;
+    expect(requests).toEqual(["stale"]);
+    first.resolve(catalogue("new-roster"));
+    await hanging.promise;
+    expect(readScopedRoster("stale")?.entries.map((entry) => entry.id)).toEqual(["new-roster"]);
+    controller.abort();
+    await warm;
+    expect(requests).toEqual(["stale", "failed", "cold"]);
+    expect(readScopedRoster("cold")).toBeUndefined();
+  } finally {
+    controller.abort();
+    globalThis.fetch = realFetch;
+    AbortSignal.timeout = realTimeout;
+  }
+});
+
+test("session start never warms stored rows when live models are disabled", async () => {
+  process.env.MISTRAL_VIBE_LIVE_MODELS = "0";
+  const { hooks } = await loadProviderConfig();
+  const realFetch = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = (async () => {
+    requests += 1;
+    return Response.json({ models: [] });
+  }) as unknown as typeof fetch;
+  try {
+    await hooks.session_start!({}, {
+      hasUI: false,
+      modelRegistry: { authStorage: { credentials: { list: () => [
+        { credential: { type: "oauth", access: "cold-key", mode: "api_key", expires: Number.MAX_SAFE_INTEGER } },
+      ] } } },
+    });
+    expect(requests).toBe(0);
+    expect(readScopedRoster("cold-key")).toBeUndefined();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 /** Let the scheduled credential-lookup continuations run without a timer. */

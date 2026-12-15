@@ -13,7 +13,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -310,10 +310,11 @@ export async function retryCacheRename<T>(publish: () => T | Promise<T>, signal?
   }
 }
 
-export async function replaceCacheFile(path: string, content: string): Promise<void> {
+export async function replaceCacheFile(path: string, content: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   const temp = await stageCacheFile(path, content);
   try {
-    await retryCacheRename(() => renameSync(temp, path));
+    await retryCacheRename(() => renameSync(temp, path), signal);
   } finally {
     discardCacheTemp(temp);
   }
@@ -334,8 +335,10 @@ export function scopedCacheFile(
  * the name so a capture or a moved base still finds the audience that decides
  * whether a bound bearer may be sent there.
  */
-function tenantCache(access: string): string {
-  const identity = createHash("sha256").update(JSON.stringify([profileDir(), access])).digest("hex");
+function tenantCache(access: string, row?: BindingIdentity): string {
+  const parts = [profileDir(), access];
+  if (row?.accountId || row?.orgId) parts.push(row.accountId ?? "", row.orgId ?? "");
+  const identity = createHash("sha256").update(JSON.stringify(parts)).digest("hex");
   return `${process.env.MISTRAL_VIBE_TENANT?.trim() || join(profileDir(), "mistral-vibe-tenant")}.${identity}.json`;
 }
 
@@ -785,8 +788,10 @@ function refreshNeedsLogin(): Error {
 export async function refreshPlan(
   credentials: PlanCredentials,
   signal?: AbortSignal,
-  doFetch: typeof fetch = fetch,
+  transport?: typeof fetch,
 ): Promise<PlanCredentials> {
+  // Some OMP versions pass a refresh context in the transport slot.
+  const doFetch = typeof transport === "function" ? transport : fetch;
   // A Vibe API key is long-lived; there is no refresh grant to spend it on.
   signal?.throwIfAborted();
   if (credentials.mode === "api_key") {
@@ -1192,10 +1197,12 @@ export function credentialTenant(credentials: PlanCredentials): PlanTenant | und
   if (credentials.mode === "api_key") return undefined;
   return typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
     ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
-    : credentials.tenant ?? readTenantBinding(credentials.access)?.tenant;
+    : credentials.tenant ?? readTenantBinding(credentials.access, credentialIdentity(credentials))?.tenant
+      ?? readTenantBinding(credentials.access)?.tenant;
 }
 
 type BindingIdentity = { accountId?: string; orgId?: string };
+type StoredTenantBinding = { tenant: PlanTenant; audience?: string };
 const credentialBindings = new Map<string, { tenant?: PlanTenant; audience?: string }>();
 
 function bindingKey(path: string, identity: BindingIdentity | undefined): string {
@@ -1214,16 +1221,41 @@ export function rememberCredentialTenant(access: string, tenant: PlanTenant | un
   rememberBinding(tenantCache(access), { tenant, audience });
 }
 
+function credentialIdentity(credential: PlanCredentials): BindingIdentity {
+  return {
+    accountId: typeof credential.accountId === "string" ? credential.accountId : undefined,
+    orgId: typeof credential.orgId === "string" ? credential.orgId : undefined,
+  };
+}
+
 export function rememberPlanCredential(credential: PlanCredentials): void {
   const path = tenantCache(credential.access);
   const binding = { tenant: credentialTenant(credential), audience: credential.audience };
   rememberBinding(path, binding);
-  const identity = {
-    accountId: typeof credential.accountId === "string" ? credential.accountId : undefined,
-    orgId: typeof credential.orgId === "string" ? credential.orgId : undefined,
-  };
-  const key = bindingKey(path, identity);
+  const key = bindingKey(path, credentialIdentity(credential));
   if (key !== path) rememberBinding(key, binding);
+}
+
+export async function persistPlanAudience(credential: PlanCredentials, signal: AbortSignal): Promise<void> {
+  const { access, audience } = credential;
+  if (signal.aborted || credential.mode === "api_key" || !audience) return;
+  const tenant = credentialTenant(credential);
+  if (!tenant) return;
+  const path = tenantCache(access, credentialIdentity(credential));
+  const info = await stat(path).catch(() => undefined);
+  if (info) {
+    if (!info.isFile() || info.size > 4_096) return;
+    const text = await readFile(path, { encoding: "utf8", signal }).catch(() => undefined);
+    const existing = text ? parseTenantBinding(text) : undefined;
+    if (existing?.audience === audience &&
+      existing.tenant.organizationId === tenant.organizationId && existing.tenant.workspaceId === tenant.workspaceId) return;
+  }
+  try {
+    await replaceCacheFile(path, JSON.stringify({ ...tenant, audience }), signal);
+    pruneCacheSiblings(path);
+  } catch {
+    // OMP still has the authoritative binding if this cache cannot be written.
+  }
 }
 
 export function tenantForAccess(access: string, identity?: BindingIdentity): PlanTenant | undefined {
@@ -1235,7 +1267,7 @@ export function cachedTenantForAccess(access: string, identity?: BindingIdentity
   const path = tenantCache(access);
   const key = bindingKey(path, identity);
   const binding = credentialBindings.get(key);
-  return binding ? binding.tenant : key === path ? readTenantBinding(access)?.tenant : undefined;
+  return binding ? binding.tenant : readTenantBinding(access, identity)?.tenant;
 }
 
 /**
@@ -1243,16 +1275,34 @@ export function cachedTenantForAccess(access: string, identity?: BindingIdentity
  * recorded it. A reader that must not send a bound token to another origin
  * cannot recover it from the credential projection OMP hands a usage probe.
  */
-export function cachedAudienceForAccess(access: string, identity?: BindingIdentity): string | undefined {
+export function cachedAudienceForAccess(access: string, identity?: BindingIdentity, tenant?: PlanTenant): string | undefined {
   const path = tenantCache(access);
-  return credentialBindings.get(bindingKey(path, identity))?.audience ?? readTenantBinding(access)?.audience;
+  const remembered = credentialBindings.get(bindingKey(path, identity))?.audience;
+  if (remembered) return remembered;
+  const exact = readTenantBinding(access, identity);
+  if (exact?.audience && (!tenant ||
+    (exact.tenant.organizationId === tenant.organizationId && exact.tenant.workspaceId === tenant.workspaceId))) {
+    return exact.audience;
+  }
+  if ((!identity?.accountId && !identity?.orgId) || !tenant) return undefined;
+  const legacy = readTenantBinding(access);
+  return legacy?.tenant.organizationId === tenant.organizationId && legacy.tenant.workspaceId === tenant.workspaceId
+    ? legacy.audience
+    : undefined;
 }
 
-function readTenantBinding(access: string): { tenant: PlanTenant; audience?: string } | undefined {
+function readTenantBinding(access: string, identity?: BindingIdentity): StoredTenantBinding | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(tenantCache(access), "utf8")) as
-      Partial<PlanTenant> & { audience?: unknown };
-    if (typeof parsed.organizationId !== "string" || typeof parsed.workspaceId !== "string") return undefined;
+    return parseTenantBinding(readFileSync(tenantCache(access, identity), "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+function parseTenantBinding(text: string): StoredTenantBinding | undefined {
+  try {
+    const parsed = JSON.parse(text) as (Partial<PlanTenant> & { audience?: unknown }) | null;
+    if (typeof parsed?.organizationId !== "string" || typeof parsed.workspaceId !== "string") return undefined;
     return {
       tenant: { organizationId: parsed.organizationId, workspaceId: parsed.workspaceId },
       ...(typeof parsed.audience === "string" && parsed.audience !== "" ? { audience: parsed.audience } : {}),

@@ -1207,6 +1207,15 @@ test("refresh does not probe the budget of the expired bearer", async () => {
   expect(calls.some((url) => url.includes("/billing/"))).toBe(false);
 });
 
+test("refresh tolerates a host context in the optional fetch slot", async () => {
+  const token = idToken("sub-1", 2_000_100_000);
+  globalThis.fetch = scriptFetch({
+    tokens: () => ({ id_token: token, refresh_token: "synthetic-rotated", token_type: "Bearer" }),
+  }) as unknown as typeof fetch;
+  const refreshed = await refreshPlan(oidcCredentials(), undefined, "auth-recovery" as never);
+  expect(refreshed.access).toBe(token);
+});
+
 test("refresh never replays an ambiguous token-endpoint failure", async () => {
   let calls = 0;
   const token = idToken("sub-1", 2_000_000_000);

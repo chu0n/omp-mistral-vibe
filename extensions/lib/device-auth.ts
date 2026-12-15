@@ -112,7 +112,7 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
       return { status: "failed", detail: "device authorization returned no code" };
     }
     // RFC 8628 does not specify a fallback when the issuer omits the lifetime.
-    const expiresIn = timingSeconds(started.expires_in, 600);
+    const expiresIn = started.expires_in === undefined ? 600 : timingSeconds(started.expires_in ?? 0, 600);
     if (expiresIn <= 0) return { status: "timeout", detail: "device approval did not finish in time" };
     const intervalSeconds = Math.max(0, timingSeconds(started.interval, 5));
     options.onDeviceCode?.({

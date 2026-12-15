@@ -242,8 +242,10 @@ provider one picker. It projects the first stored OAuth row's roster, never a
 sibling's, even if the session uses a sibling. Use a separate OMP profile for an
 independent picker. A successful empty roster stays empty during an outage.
 Authentication rejection retires the cached roster. If the projected row has no
-usable roster, the picker uses the reviewed table.
-`MISTRAL_VIBE_LIVE_MODELS=0` uses that table without discovery.
+usable roster, the picker uses the reviewed table. Opening a session warms
+missing or stale rosters for usable rows within one discovery deadline, without
+waiting to start your turn.
+`MISTRAL_VIBE_LIVE_MODELS=0` uses the reviewed table without discovery.
 [models.md](models.md) owns the rules, and
 [docs/omp.md](omp.md#catalogue-limits-on-stock-omp) owns the display limits.
 

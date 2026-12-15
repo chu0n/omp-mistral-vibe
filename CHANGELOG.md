@@ -34,9 +34,12 @@ counts and acceptance matrices are not repeated here.
 - A usage report no longer carries the workspace as `projectId`, which OMP uses
   to merge reports: two accounts in one workspace keep separate meters.
 - Usage probes require an OIDC audience from the stored row or its bound metadata.
-  A missing audience or moved API origin sends no usage request.
+  Opening a session saves the stored binding so later `omp usage` processes can
+  probe older sign-ins safely. A missing audience or moved origin sends nothing.
 - The shared model picker no longer borrows another account's roster, even in the
   same workspace. `status` reports the selected credential's discovery separately.
+  On session start, missing or stale rosters for usable stored rows are fetched
+  in order under one deadline before the shared picker is rebuilt.
 - Refresh failures now say whether the grant was sent, instead of claiming it was
   not consumed when the exchange had already run.
 - Status-row preferences are saved per profile. A profile without its own file
@@ -66,7 +69,8 @@ counts and acceptance matrices are not repeated here.
 - An authoritative empty catalogue stays empty during an outage. Cache
   publication no longer blocks OMP while retrying Windows rename failures, and
   subsequent writes remove abandoned temporary files.
-- An expired device code is not displayed or polled. An unreadable successful
+- An explicitly expired device code is not displayed or polled. If the issuer
+  omits the lifetime, the client allows ten minutes. An unreadable successful
   poll asks for a new sign-in without replaying the code.
 - The standalone proxy keeps unspent grants, removes rejected grants, and gives
   ambiguous rotations one deciding retry.

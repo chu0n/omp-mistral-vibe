@@ -152,19 +152,21 @@ test("device login aborts a pending wait promptly", async () => {
   }
 });
 
-test("an unreadable device expiry keeps the local fallback window", async () => {
-  const transport = deviceTransport({
-    device: { expires_in: "unknown", interval: 0 },
-    onToken: () => json({ id_token: token("rfc"), refresh_token: "synthetic-refresh" }),
-  });
-  const prompts: Array<{ expiresInSeconds: number }> = [];
-  const result = await startDeviceLogin({
-    fetch: transport.send,
-    onDeviceCode: (prompt) => prompts.push({ expiresInSeconds: prompt.expiresInSeconds }),
-  });
-  expect(result.status).toBe("completed");
-  expect(prompts[0]?.expiresInSeconds).toBe(600);
-  expect(transport.counts().polls).toBe(1);
+test("an omitted or unreadable device expiry uses the 600-second client window", async () => {
+  for (const expires_in of [undefined, "unknown"]) {
+    const transport = deviceTransport({
+      device: { interval: 0, expires_in },
+      onToken: () => json({ id_token: token("rfc"), refresh_token: "synthetic-refresh" }),
+    });
+    const prompts: Array<{ expiresInSeconds: number }> = [];
+    const result = await startDeviceLogin({
+      fetch: transport.send,
+      onDeviceCode: (prompt) => prompts.push({ expiresInSeconds: prompt.expiresInSeconds }),
+    });
+    expect(result.status).toBe("completed");
+    expect(prompts[0]?.expiresInSeconds).toBe(600);
+    expect(transport.counts().polls).toBe(1);
+  }
 });
 
 test("an exhausted 5xx poll keeps the grant alive instead of ending it", async () => {
@@ -306,16 +308,18 @@ test("an unreadable successful device poll requires fresh approval without repla
   expect(transport.counts().polls).toBe(1);
 });
 
-test("an expired device code is never shown or polled", async () => {
-  const transport = deviceTransport({
-    device: { expires_in: 0, interval: 1 },
-    onToken: () => json({}),
-  });
-  let shown = false;
-  const result = await startDeviceLogin({ fetch: transport.send, onDeviceCode: () => { shown = true; } });
-  expect(result.status).toBe("timeout");
-  expect(shown).toBe(false);
-  expect(transport.counts().polls).toBe(0);
+test("an explicitly expired device code is never shown or polled", async () => {
+  for (const expires_in of [0, -1, null]) {
+    const transport = deviceTransport({
+      device: { expires_in, interval: 1 },
+      onToken: () => json({}),
+    });
+    let shown = false;
+    const result = await startDeviceLogin({ fetch: transport.send, onDeviceCode: () => { shown = true; } });
+    expect(result.status).toBe("timeout");
+    expect(shown).toBe(false);
+    expect(transport.counts().polls).toBe(0);
+  }
 });
 
 test("a hanging poll is bounded by the request timeout, not the grant window", async () => {

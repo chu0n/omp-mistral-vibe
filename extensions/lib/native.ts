@@ -147,7 +147,7 @@ export function createPlanStream(
 ): NonNullable<ProviderHooks["stream"]> {
   return (model, context, options) => {
     const tenant = options.apiKey ? tenantForAccess(options.apiKey, options.oauthIdentity) : undefined;
-    const audience = options.apiKey ? cachedAudienceForAccess(options.apiKey, options.oauthIdentity) : undefined;
+    const audience = options.apiKey ? cachedAudienceForAccess(options.apiKey, options.oauthIdentity, tenant) : undefined;
     if (audience) assertOidcDestination(model.baseUrl, audience);
     // The row's own ladder: discovery for another credential must not change
     // an in-flight request's effort clamp.

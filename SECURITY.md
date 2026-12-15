@@ -256,8 +256,10 @@ OMP profile rather than relying on strict mode.
   extension. OIDC requests require the bound HTTPS origin or an explicit loopback
   capture override. Usage refuses to send a bearer whose audience cannot be
   established; an issuer's discovery document does not prove the bearer belongs
-  to a particular API resource. API keys follow the configured base. Use a
-  loopback capture proxy only if you trust it with the bearer and prompts.
+  to a particular API resource. Session start can save a legacy row's known
+  audience for later usage probes; the cache keeps metadata, not the bearer.
+  API keys follow the configured base. Use a loopback capture proxy only if
+  you trust it with the bearer and prompts.
 - **OIDC issuer.** `VIBE_CLI_OIDC_ISSUER` and its siblings choose the issuer for
   a new browser/device sign-in. Stored grants retain their binding, so an
   environment change cannot redirect their refresh traffic. Leave overrides unset

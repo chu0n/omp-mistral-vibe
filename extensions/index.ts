@@ -14,10 +14,12 @@ import {
   identifyCredential,
   liveModelsEnabled,
   planSessionId,
+  warmPlanRosters,
 } from "./lib/provider.js";
 import { catalogueStatus, type CatalogueStatus } from "./lib/catalog.js";
 import {
   cachedTenantForAccess,
+  persistPlanAudience,
   planBaseUrl,
   planHeaders,
   profileDir,
@@ -62,6 +64,7 @@ interface CommandContext {
     getApiKeyForProvider?: (provider: string, sessionId?: string, options?: { modelId?: string }) => Promise<string | undefined>;
     getApiKeyWithCredentialForProvider?: (provider: string, sessionId?: string, options?: { modelId?: string }) => Promise<ResolvedApiKey | undefined>;
     refreshDiscoverableProviders?: (providers: string[], strategy: "online" | "offline" | "online-if-uncached") => Promise<void>;
+    reapplyModelPolicies?: () => Promise<void>;
   };
   models?: { list?: () => Array<{ provider?: string; id?: string }> };
   sessionManager?: { getSessionId?: () => string };
@@ -83,6 +86,7 @@ export async function migrateLegacyKey(ctx: CommandContext): Promise<void> {
     const rows = storage.list(PLAN_PROVIDER_ID);
     if (rows.length !== 1) return;
     const [{ id, credential }] = rows;
+    // CredentialsApi has no atomic row update; never copy a rotating grant across rows.
     if (typeof id !== "number" || credential?.type !== "api_key") return;
     // Resolved keys may come from overrides or other rows, not the stored slot.
     const selected = await resolveSelectedKey(ctx);
@@ -152,20 +156,34 @@ export default function(pi: ExtensionAPI): void {
     const revision = ++sessionRevision;
     await migrateLegacyKey(host);
     if (revision !== sessionRevision) return;
+    const rows: PlanCredentials[] = [];
     for (const row of host.modelRegistry?.authStorage?.credentials?.list?.(PLAN_PROVIDER_ID) ?? []) {
       const credential = row.credential as PlanCredentials | undefined;
       if (credential?.type === "oauth" && typeof credential.access === "string") {
         rememberPlanCredential(credential);
+        rows.push(credential);
       }
     }
+    if (rows.length) {
+      const bindingSignal = AbortSignal.timeout(200);
+      void (async () => {
+        for (const row of rows) {
+          if (revision !== sessionRevision || bindingSignal.aborted) break;
+          await persistPlanAudience(row, bindingSignal);
+        }
+      })().catch(() => {});
+    }
     discoveryRefresh = liveModelsEnabled()
-      ? Promise.resolve()
-          .then(() => resolveSelectedKey(host))
-          .then((resolved) => {
-            if (revision !== sessionRevision || !resolved?.apiKey) return;
-            return host.modelRegistry?.refreshDiscoverableProviders?.([PLAN_PROVIDER_ID], "online");
-          })
-          .catch(() => { })
+      ? (async () => {
+          if (rows.length) {
+            if (await warmPlanRosters(rows) && revision === sessionRevision) {
+              // A cold offline discovery pass can skip projection when the host cache is empty.
+              await host.modelRegistry?.reapplyModelPolicies?.();
+            }
+          } else if ((await resolveSelectedKey(host))?.apiKey && revision === sessionRevision) {
+            await host.modelRegistry?.refreshDiscoverableProviders?.([PLAN_PROVIDER_ID], "online");
+          }
+        })().catch(() => {})
       : undefined;
     if (ctx.hasUI) await paint(host);
   };

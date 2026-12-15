@@ -31,7 +31,9 @@ import {
 } from "./plan.js";
 import type { ProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
 import { planUsageProvider } from "./usage.js";
+import { boundedSignal } from "./http.js";
 import {
+  DISCOVERY_BUDGET_MS,
   REVIEWED_CATALOG,
   catalogueFromLive,
   fetchLiveCatalogue,
@@ -81,6 +83,30 @@ const PLAN_REQUEST_HEADERS: Record<string, string> = {
  * deterministic reviewed table.
  */
 const LIVE_MODELS_ENV = "MISTRAL_VIBE_LIVE_MODELS";
+// Match the host's discovery freshness, not our longer outage fallback window.
+const ROSTER_REFRESH_MS = 2 * 60 * 60 * 1_000;
+
+export async function warmPlanRosters(rows: readonly PlanCredentials[]): Promise<boolean> {
+  if (!liveModelsEnabled()) return false;
+  const signal = boundedSignal(lifecycleDiscovery.signal, DISCOVERY_BUDGET_MS);
+  let attempted = false;
+  for (const row of rows) {
+    if (signal.aborted) break;
+    if (!row.access || !(row.expires > Date.now())) continue;
+    try {
+      assertPlanCredentialDestination(row);
+      const tenant = credentialTenant(row);
+      if (row.mode !== "api_key" && !tenant) continue;
+      const roster = readScopedRoster(row.access, tenant ?? null);
+      if (roster && Date.now() - roster.at < ROSTER_REFRESH_MS) continue;
+      attempted = true;
+      await fetchLiveCatalogue(row.access, {}, fetch, signal, tenant ?? null);
+    } catch {
+      // Warming is advisory; a failed row must not block other accounts.
+    }
+  }
+  return attempted;
+}
 
 export function liveModelsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const value = env[LIVE_MODELS_ENV]?.trim().toLowerCase();

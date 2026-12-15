@@ -137,6 +137,8 @@ const issuerKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.
 
 function startStub() {
   const state = { mode: "live", token: "reset", requests: [], toolCalls: 0 };
+  const warmed = Promise.withResolvers();
+  const warmedWorkspaces = new Set();
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -211,6 +213,10 @@ function startStub() {
       }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(state.mode === "empty" ? { models: [] } : LIVE_CATALOGUE));
+      if (state.mode === "warm") {
+        warmedWorkspaces.add(req.headers["x-external-workspace-id"]);
+        if (warmedWorkspaces.has("workspace-a") && warmedWorkspaces.has("workspace-b")) warmed.resolve();
+      }
       return;
     }
 
@@ -228,6 +234,20 @@ function startStub() {
       res.writeHead(401, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: { message: "Invalid API key" } }));
       return;
+    }
+    if (state.mode === "warm") {
+      // Keep the non-interactive session open until the background pass reaches both rows.
+      let timer;
+      const timeout = Promise.withResolvers();
+      try {
+        timer = setTimeout(() => timeout.resolve(false), 3_000);
+        if (!await Promise.race([warmed.promise.then(() => true), timeout.promise])) {
+          res.writeHead(503).end("session did not warm both workspaces");
+          return;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
     }
     const base = {
       id: "chatcmpl-omp-smoke",
@@ -887,6 +907,24 @@ try {
   );
   assert.equal((await pooledRows()).length, 2, "a turn must leave both rows in place");
   console.log("PASS pooled rows: two workspaces keep two credentials and the turn names one");
+
+  stub.setMode("warm");
+  const warmStart = stub.requests.length;
+  const warmTurn = await ompRun(pooled.profile, [
+    "--no-session", "--offline", "-p", "smoke", "--mode", "json",
+    "--model", "mistral-vibe/mistral-large-4-0",
+  ], { ...pooledEnv, MISTRAL_VIBE_LIVE_MODELS: "1" });
+  assert.equal(assistantEnds(warmTurn.stdout).at(-1)?.stopReason, "stop");
+  const warmedRows = stub.requests.slice(warmStart).filter(({ url }) => url.includes("/model-catalog"));
+  assert.deepEqual(warmedRows.map(({ headers }) => [
+    headers["x-external-workspace-id"],
+    headers.authorization,
+  ]).sort(), [
+    ["workspace-a", "Bearer smoke-ws-workspace-a"],
+    ["workspace-b", "Bearer smoke-ws-workspace-b"],
+  ]);
+  stub.setMode("live");
+  console.log("PASS session startup warms both cold catalogue scopes with their own tenant headers");
 
   // The first stored OAuth row cannot serve discovery, so the host peeks its
   // sibling in the same workspace. The shared picker must not copy that roster.

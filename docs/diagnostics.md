@@ -101,7 +101,7 @@ controlled comparison below and keep `inconclusive` as a valid result.
 |---|---|---|
 | `Vibe API key rejected (HTTP 401)` | The pasted key is invalid, revoked, or not a Vibe key | Generate a new key from Code › Vibe CLI; the plugin validates with `GET /models` before storing anything |
 | Budget meter unavailable after sign-in | The credential authenticated, but usage is hidden by permissions or temporarily unavailable | The meter stays unknown; do not infer billing or re-login solely to make a meter appear |
-| Legacy OIDC row has no usage meter | No audience can be established from the stored row or its bound metadata, or the API base moved | Use the bound API base. If the original binding is unavailable, sign in again |
+| Legacy OIDC row has no usage meter | The API base moved, or `omp usage` cannot establish the original audience | Open a normal session on the bound API base to save the stored binding. Sign in again only if the original binding is unavailable |
 | `device token response was unreadable; start a new sign-in` | The issuer answered successfully but did not deliver a readable grant | Start a new sign-in; the prior device code may already have been consumed |
 | Browser approval followed by an OIDC error | Callback, code exchange, signature/claim validation, tenant lookup or storage did not finish | Read the sanitized stage/code; approval alone is not successful credential storage |
 | OIDC callback port `8766` is busy | Another local listener already owns the registered redirect port | Stop only your own stale login or choose device code; do not kill an unrelated listener or reuse an old authorization URL |
@@ -342,7 +342,7 @@ Through the standalone proxy the same failure arrives as a `400` with code
 | One malformed catalogue row is missing while the rest appear | Vibe's parser skips one bad entry rather than failing the catalogue | Vendor or proxy fault; the valid rows remain live |
 | A whole catalogue falls back to the reviewed rows | The top level was not a catalogue object, the request failed, or the stored roster is older than 30 days | Read the status detail; the fallback is the safe state |
 | One invalid stored row shrinks the cached roster | Stored rows are revalidated and skipped individually | Expected; a live success rewrites the roster. Do not hand-edit the cache |
-| A live id is missing from a plain `omp models` | The provider cache can suppress discovery, or the first stored row lacks a scoped roster | A Vibe session requests online discovery. Only the first row's own roster can replace the reviewed table |
+| A live id is missing from a plain `omp models` | The provider cache can suppress discovery, or the first stored row lacks a scoped roster | Open a session to fetch missing or stale rosters for usable rows. Only the first row's own roster can replace the reviewed table |
 | The reviewed free row shows unknown pricing in live mode | The credential is a legacy API-key row, or a multi-account store the migration skipped | Sign in once more; `MISTRAL_VIBE_LIVE_MODELS=0` labels it free without that hook |
 | A proxy client receives `model_not_found` | The requested id is not in the active roster and matches no public alias | Read `/v1/models`; the error lists the available ids |
 

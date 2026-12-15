@@ -20,8 +20,8 @@ export function usageCredentialKey(access: string, tenant?: PlanTenant): string 
 }
 
 /** A bound bearer may only be spent where its recorded audience allows. */
-function audienceAllows(access: string, identity: { accountId?: string; orgId?: string }): boolean {
-  const audience = cachedAudienceForAccess(access, identity);
+function audienceAllows(access: string, identity: { accountId?: string; orgId?: string }, tenant: PlanTenant): boolean {
+  const audience = cachedAudienceForAccess(access, identity, tenant);
   try {
     assertOidcDestination(planBaseUrl(), audience);
     return true;
@@ -59,8 +59,7 @@ export const planUsageProvider: UsageProvider = {
     // An OIDC bearer needs its selected workspace, and may only be spent where
     // its audience allows: the turn path refuses a moved API origin, and this
     // probe must not be the one place that still sends it there.
-    if (!longLived && !tenant) return null;
-    if (!longLived && !audienceAllows(access, credential)) return null;
+    if (!longLived && (!tenant || !audienceAllows(access, credential, tenant))) return null;
     const quota = await refreshQuota(access, tenant, ctx.fetch as typeof fetch, signal);
     if (!quota) return null;
     // The plan name is a secondary read; keep the one this credential already had.
