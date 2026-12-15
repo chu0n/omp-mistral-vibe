@@ -10,6 +10,9 @@ counts and acceptance matrices are not repeated here.
 
 ### Fixed
 
+- The tenant binding is written under one name per bearer and read under the
+  same rule, so a catalogue discovery in a later process finds the workspace
+  instead of sending the seat token without tenant headers.
 - Native requests now ask for the stream's usage chunk and drop
   `parallel_tool_calls`, matching a captured Vibe 3.2.4 request. OMP's cost and
   context accounting gets the numbers the CLI reports.

@@ -225,6 +225,11 @@ function refreshSpent(detail: string): Error {
   );
 }
 
+/** Test seam: forget in-process bindings so a read must come from the cache. */
+export function forgetCredentialBindings(): void {
+  credentialBindings.clear();
+}
+
 export function resetRefreshBackoff(): void {
   refreshFailures.clear();
 }
@@ -1198,7 +1203,7 @@ export function credentialTenant(credentials: PlanCredentials): PlanTenant | und
   return typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
     ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
     : credentials.tenant ?? readTenantBinding(credentials.access, credentialIdentity(credentials))?.tenant
-      ?? readTenantBinding(credentials.access)?.tenant;
+    ?? readTenantBinding(credentials.access)?.tenant;
 }
 
 type BindingIdentity = { accountId?: string; orgId?: string };
@@ -1241,7 +1246,9 @@ export async function persistPlanAudience(credential: PlanCredentials, signal: A
   if (signal.aborted || credential.mode === "api_key" || !audience) return;
   const tenant = credentialTenant(credential);
   if (!tenant) return;
-  const path = tenantCache(access, credentialIdentity(credential));
+  // One canonical name per bearer. A row-identity suffix would make this write
+  // invisible to discovery, which resolves the tenant without a row.
+  const path = tenantCache(access);
   const info = await stat(path).catch(() => undefined);
   if (info) {
     if (!info.isFile() || info.size > 4_096) return;
@@ -1292,11 +1299,16 @@ export function cachedAudienceForAccess(access: string, identity?: BindingIdenti
 }
 
 function readTenantBinding(access: string, identity?: BindingIdentity): StoredTenantBinding | undefined {
-  try {
-    return parseTenantBinding(readFileSync(tenantCache(access, identity), "utf8"));
-  } catch {
-    return undefined;
+  const exact = tenantCache(access, identity);
+  const plain = tenantCache(access);
+  for (const path of exact === plain ? [plain] : [exact, plain]) {
+    try {
+      return parseTenantBinding(readFileSync(path, "utf8"));
+    } catch {
+      // Older builds named this file after the row; try the canonical name.
+    }
   }
+  return undefined;
 }
 
 function parseTenantBinding(text: string): StoredTenantBinding | undefined {

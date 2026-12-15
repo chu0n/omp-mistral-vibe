@@ -8,7 +8,7 @@
 
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ import {
   readScopedRoster,
   resetCatalogueState,
 } from "../extensions/lib/catalog.js";
-import { rememberCredentialTenant } from "../extensions/lib/plan.js";
+import { cachedAudienceForAccess, forgetCredentialBindings, rememberCredentialTenant } from "../extensions/lib/plan.js";
 import { PLAN_PROVIDER_ID, createPlanProvider, warmPlanRosters } from "../extensions/lib/provider.js";
 import { planUsageProvider } from "../extensions/lib/usage.js";
 
@@ -226,24 +226,22 @@ test("session start persists a legacy row's audience for a cold usage reader", a
     row("elsewhere", "https://other-api.test"),
   ];
   const access = rows[0]!.credential.access;
-  const oldHash = createHash("sha256").update(JSON.stringify([home, access])).digest("hex");
-  writeFileSync(`${process.env.MISTRAL_VIBE_TENANT}.${oldHash}.json`, JSON.stringify(tenant));
   const { hooks } = await loadProviderConfig();
-  const saved = Promise.withResolvers<void>();
-  const watcher = watch(home, () => {
-    if (readdirSync(home).filter((entry) => entry.startsWith("tenant.json.") && entry.endsWith(".json")).length === 3) {
-      saved.resolve();
-    }
+  await hooks.session_start!({}, {
+    hasUI: false,
+    modelRegistry: { authStorage: { credentials: { list: () => rows } } },
   });
-  try {
-    await hooks.session_start!({}, {
-      hasUI: false,
-      modelRegistry: { authStorage: { credentials: { list: () => rows } } },
-    });
-    await saved.promise;
-  } finally {
-    watcher.close();
+  // The contract is that a later process can read the binding, not that a
+  // particular number of cache files exists. Session start writes it on a
+  // bounded background budget, so poll rather than assume it has landed.
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    forgetCredentialBindings();
+    if (cachedAudienceForAccess(access, { accountId: "allowed" })) break;
+    await Bun.sleep(10);
   }
+  forgetCredentialBindings();
+  expect(cachedAudienceForAccess(access, { accountId: "allowed" })).toBe("https://bound-api.test");
+  expect(cachedAudienceForAccess(access)).toBe("https://bound-api.test");
   // A different process will have no bearer bindings in memory.
   for (let index = 0; index < 64; index++) rememberCredentialTenant(`evict-${index}`, undefined);
   const requests: string[] = [];

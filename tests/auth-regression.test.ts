@@ -6,8 +6,9 @@ import { createSigner } from "./fixtures/oidc.mjs";
 import { browserSignIn } from "../extensions/lib/browser-signin.js";
 import { createPlanProvider, identifyCredential, PLAN_PROVIDER_ID } from "../extensions/lib/provider.js";
 import {
-  loginPlan, OAuthInvalidGrantError, planHeaders, readQuota, refreshPlan, refreshQuota,
-  rememberCredentialTenant, resetRefreshBackoff, tenantForAccess, type LoginMethod,
+  cachedTenantForAccess, forgetCredentialBindings, loginPlan, OAuthInvalidGrantError, persistPlanAudience,
+  planHeaders, readQuota, refreshPlan, refreshQuota, rememberCredentialTenant, resetRefreshBackoff,
+  tenantForAccess, type LoginMethod,
 } from "../extensions/lib/plan.js";
 import { planUsageProvider, usageCredentialKey } from "../extensions/lib/usage.js";
 
@@ -291,6 +292,15 @@ test("a pre-POST failure does not arm the retry memo", async () => {
   }));
   expect(second.refresh).toBe("synthetic-refresh");
   expect(tokenCalls).toBe(1);
+});
+
+test("a binding persisted at session start is visible to discovery, which has no row identity", async () => {
+  const credential = credentials({ expires: Date.now() + 3_600_000, accountId: "synthetic-subject:synthetic-workspace" });
+  await persistPlanAudience(credential, new AbortController().signal);
+  // Discovery resolves a tenant from the bearer alone, so the cache name must
+  // not depend on the row that happened to write it.
+  forgetCredentialBindings();
+  expect(cachedTenantForAccess(credential.access)).toEqual(tenant);
 });
 
 test("a rotation keeps the row's workspace on the credential", async () => {

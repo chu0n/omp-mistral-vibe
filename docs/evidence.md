@@ -1177,7 +1177,20 @@ account. Both statements are recorded; neither cancels the other.
   `parallel_tool_calls` when tools were present; 3.2.4 does the opposite, so the
   stream's usage chunk is requested and `parallel_tool_calls` is not sent.
   `MISTRAL_VIBE_VERSION` reports `3.2.4`.
-- **Not established:** a `200` seat-path response and stream, because the API key
-  is metered separately from the seat and its usage is exhausted. Streamed
-  content, tool-call deltas and usage-chunk handling still rest on the vendors'
-  published schemas and the loopback smoke.
+- **Seat path, established:** after a browser OIDC sign-in the plugin's row holds
+  the ID token (`iss https://auth.mistral.ai`, `aud` = the CLI client id) and a
+  rotating refresh grant. With both tenant headers, that token answers
+  `200` on `/v1/users/me/workspaces`, `/v1/users/me/organizations`,
+  `/v1/model-catalog?surface=vibe-code`, `/v1/models`,
+  `/v1/billing/subscription` and `/v1/billing/budget`; without the headers the
+  API endpoints answer `401`, which is why discovery must resolve the tenant
+  before it can read a roster.
+- **Seat turn, established:** `omp -p` with `mistral-vibe/mistral-large-4-0`
+  returned `stop`, streamed thinking and text, and reported
+  `usage {input 14381, output 31, reasoningTokens 27, cost 0.0101}` — the
+  `stream_options.include_usage` chunk is parsed by the host. The seat's
+  `vibe_budget` moved for the turn (80.59 % → 80.69 % of the plan), so the
+  request is billed to the seat, not to the exhausted API allowance.
+- **Catalogue, established:** the seat's roster listed six ids, including
+  `zai-glm-5-3-flash-vibe-free` priced `free` from the catalogue's zero-rate
+  hint and the rest `fixed`.
