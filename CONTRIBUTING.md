@@ -39,9 +39,9 @@ toolchain is OMP, Bun for the extension and capture tool, and Node `20.10` or
 newer for the proxy.
 
 1. Clone the repository and work from the checkout root.
-2. Link the extension: `omp plugin link .`, then `omp plugin list`.
-3. Keep the default profile on the published package and test unreleased work in
-   its own profile:
+2. Keep the default profile on the published package and test unreleased work in
+   its own profile. `plugin install` and `plugin link` act on the profile named by
+   `--profile`, and on the default profile when it is omitted:
 
    ```sh
    omp plugin install omp-mistral-vibe     # default profile: npm copy
@@ -50,6 +50,9 @@ newer for the proxy.
    omp --profile omp-dev
    ```
 
+   See [AGENTS.md](AGENTS.md) for what each profile must contain and how to
+   verify it.
+
    `omp-dev` keeps its own credentials, sessions, and settings under
    `~/.omp/profiles/omp-dev`; its plugin entry is a symlink to the checkout, so
    uncommitted edits load on the next session. It needs its own
@@ -57,7 +60,7 @@ newer for the proxy.
    `omp --profile omp-dev plugin uninstall omp-mistral-vibe`, or delete the profile
    directory. Both profiles report the same version string, so name the profile,
    not the version, when recording a result.
-4. Sign in through `/login` or `omp login mistral-vibe`. The sheet asks for the
+3. Sign in through `/login` or `omp login mistral-vibe`. The sheet asks for the
    risk first, then the method. All three methods store the one credential; see
    [docs/user-guide.md](docs/user-guide.md#alternate-sign-in).
 5. Run from source: `omp -p 'hi' --model mistral-vibe/mistral-large-4-0`. Model
