@@ -6,7 +6,10 @@ All notable changes are documented here. The format follows
 results behind these entries live in [docs/evidence.md](docs/evidence.md); suite
 counts and acceptance matrices are not repeated here.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-16
+
+Commits: [`904c3ab`](https://github.com/chu0n/omp-mistral-vibe/commit/904c3ab95d9fb9a41c3170486365d5d5551d6026), [`045cf56`](https://github.com/chu0n/omp-mistral-vibe/commit/045cf566d191cfd49d86124da4759021bc273f41), [`50525f4`](https://github.com/chu0n/omp-mistral-vibe/commit/50525f41db8d859338f2ad4db5cf8236a195a5e2), [`09b1d89`](https://github.com/chu0n/omp-mistral-vibe/commit/09b1d89a8fbffcf71937c0abbd3a580948fadbd9), [`3bf4eb5`](https://github.com/chu0n/omp-mistral-vibe/commit/3bf4eb5462ad3998ea85af1b603c7d8441851d62), [`4c7c509`](https://github.com/chu0n/omp-mistral-vibe/commit/4c7c509efc28c57ac885ba29e88b0bbeb93f4555), [`37fdd1e`](https://github.com/chu0n/omp-mistral-vibe/commit/37fdd1e1f7d81e7c6a562844c116a1f47d30c686), [`f6f2043`](https://github.com/chu0n/omp-mistral-vibe/commit/f6f204322e269531ee28a71f9a28fe759c2b5eb2)
+Commits: [`fb137e8`](https://github.com/chu0n/omp-mistral-vibe/commit/fb137e8841b2718b8b840b7516be9cd9327060ab), [`5af20d6`](https://github.com/chu0n/omp-mistral-vibe/commit/5af20d61cd88166f77aff8a8b0723df484a0eff0), [`ac4f398`](https://github.com/chu0n/omp-mistral-vibe/commit/ac4f3985213a9d94784f33116265d1bcdb4de0ce), [`8ea067f`](https://github.com/chu0n/omp-mistral-vibe/commit/8ea067f5d3ecae2e0ff4c7de2231336c3e40c228), [`1d13129`](https://github.com/chu0n/omp-mistral-vibe/commit/1d131294ca5bc085d107b95a456aa70ac250dcb3), [`e3cc5ef`](https://github.com/chu0n/omp-mistral-vibe/commit/e3cc5ef10dd74aeb3c47d50c0b5dc9d0c19e9904), [`9b7ba79`](https://github.com/chu0n/omp-mistral-vibe/commit/9b7ba79a665f4cf025a65ef88d221d5affe79056), [`be65fac`](https://github.com/chu0n/omp-mistral-vibe/commit/be65fac9186c3d1e6714e1c7c29ae84ea3b4e28d), [`bf513db`](https://github.com/chu0n/omp-mistral-vibe/commit/bf513db8268c48a0f6a10903cbf672571684103e)
 
 ### Fixed
 
