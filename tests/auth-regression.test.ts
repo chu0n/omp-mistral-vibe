@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_BINDING } from "../extensions/lib/oidc.mjs";
 import { createSigner } from "./fixtures/oidc.mjs";
 import { browserSignIn } from "../extensions/lib/browser-signin.js";
-import { createPlanProvider, PLAN_PROVIDER_ID } from "../extensions/lib/provider.js";
+import { createPlanProvider, identifyCredential, PLAN_PROVIDER_ID } from "../extensions/lib/provider.js";
 import {
   loginPlan, OAuthInvalidGrantError, planHeaders, readQuota, refreshPlan, refreshQuota,
   rememberCredentialTenant, tenantForAccess, type LoginMethod,
@@ -234,165 +233,69 @@ test("refresh pages workspace discovery and honors a pinned workspace", async ()
   expect(offsets).toEqual([0, 100]);
 });
 
-test("a refresh killed after the POST leaves one pending fence for its grant", async () => {
-  const reached = Promise.withResolvers<void>();
+test("a failed attempt is not repeated for its grant, but a new grant is tried", async () => {
   let tokenCalls = 0;
-  const stalled = transport((url) => {
+  const failing = transport((url) => {
     if (!url.endsWith("/token")) return undefined;
     tokenCalls += 1;
-    reached.resolve();
-    return new Promise<Response>(() => { }) as unknown as Response;
+    return new Response("{}", { status: 503 });
   });
-  const pending = refreshPlan(credentials(), undefined, stalled);
-  await reached.promise;
-  expect(refreshQuarantineFiles()).toHaveLength(1);
-
-  const retried = await refreshPlan(credentials(), undefined, transport((url) => {
-    if (url.endsWith("/token")) tokenCalls += 1;
-    return undefined;
-  })).catch((caught) => caught);
-  expect(retried).toBeInstanceOf(OAuthInvalidGrantError);
-  expect(retried.message).toMatch(HOST_DEFINITIVE);
+  const first = await refreshPlan(credentials(), undefined, failing).catch((caught) => caught);
+  expect(first.message).toContain("not consumed");
   expect(tokenCalls).toBe(1);
-  void pending;
-});
+  // OMP's usage prefetch runs before the row's block, so this is the same grant.
+  const second = await refreshPlan(credentials(), undefined, failing).catch((caught) => caught);
+  expect(second.message).toContain("an attempt moments ago did not complete");
+  expect(tokenCalls).toBe(1);
 
-test("fences are per grant; a non-rotating success clears only its own", async () => {
-  const ambiguous = transport((url) => url.endsWith("/token")
-    ? new Response("{", { status: 200 })
-    : undefined);
-  await refreshPlan(credentials(), undefined, ambiguous).catch(() => { });
-  expect(refreshQuarantineFiles()).toHaveLength(1);
-  await refreshPlan(credentials({ refresh: "synthetic-second" }), undefined, ambiguous).catch(() => { });
-  expect(refreshQuarantineFiles()).toHaveLength(2);
-
-  const next = await refreshPlan(
+  // A rotation replaced the grant; the new one is sent.
+  await refreshPlan(
     credentials({ refresh: "synthetic-rotated" }),
     undefined,
     transport((url) => url.endsWith("/token")
       ? json(tokenBody({}, { refresh_token: "synthetic-rotated" }))
       : undefined),
   );
-  expect(next.refresh).toBe("synthetic-rotated");
-  expect(refreshQuarantineFiles()).toHaveLength(2);
-  await expect(refreshPlan(credentials(), undefined, transport())).rejects.toBeInstanceOf(OAuthInvalidGrantError);
-});
-
-test("a successful rotation fences the old grant until the host stores its replacement", async () => {
-  let tokenCalls = 0;
-  const send = (refresh: string) => transport((url) => {
-    if (!url.endsWith("/token")) return undefined;
-    tokenCalls += 1;
-    return json(tokenBody({}, { refresh_token: refresh }));
-  });
-  const original = credentials();
-  const next = await refreshPlan(original, undefined, send("synthetic-next"));
-  expect(next.refresh).toBe("synthetic-next");
-  expect(refreshQuarantineFiles()).toHaveLength(1);
-
-  // The hook returned, but a crashed host may still hold the original row.
-  await expect(refreshPlan(original, undefined, send("must-not-be-issued")))
-    .rejects.toBeInstanceOf(OAuthInvalidGrantError);
   expect(tokenCalls).toBe(1);
-
-  const newer = await refreshPlan(next, undefined, send("synthetic-newer"));
-  expect(newer.refresh).toBe("synthetic-newer");
-  expect(tokenCalls).toBe(2);
-  expect(refreshQuarantineFiles()).toHaveLength(1);
 });
 
-test("a grant's fence holds whichever workspace the refresh resolves", async () => {
-  const ambiguous = transport((url) => url.endsWith("/token")
-    ? new Response("{", { status: 200 })
-    : undefined);
-  await refreshPlan(credentials(), undefined, ambiguous).catch(() => { });
-  let tokenCalls = 0;
-  await expect(refreshPlan(credentials({
+test("a rotation keeps the row's workspace on the credential", async () => {
+  const next = await refreshPlan(
+    credentials({ orgId: "synthetic-org", projectId: "synthetic-workspace" }),
+    undefined,
+    transport((url) => url.endsWith("/token")
+      ? json(tokenBody({}, { refresh_token: "synthetic-next" }))
+      : undefined),
+  );
+  expect(next).toMatchObject({
+    refresh: "synthetic-next",
     orgId: "synthetic-org",
-    projectId: "synthetic-workspace-b",
-  }), undefined, transport((url) => {
-    if (url.endsWith("/token")) tokenCalls += 1;
-    return undefined;
-  }))).rejects.toBeInstanceOf(OAuthInvalidGrantError);
-  expect(tokenCalls).toBe(0);
-});
-
-test("unconfirmed grants keep at most eight fences", async () => {
-  const ambiguous = transport((url) => url.endsWith("/token")
-    ? new Response("{", { status: 200 })
-    : undefined);
-  for (let index = 0; index < 12; index += 1) {
-    await refreshPlan(credentials({ refresh: `synthetic-${index}` }), undefined, ambiguous).catch(() => { });
-  }
-  expect(refreshQuarantineFiles()).toHaveLength(8);
-  // The newest survive.
-  await expect(refreshPlan(credentials({ refresh: "synthetic-11" }), undefined, transport()))
-    .rejects.toBeInstanceOf(OAuthInvalidGrantError);
-});
-
-test("malformed pending state fails closed without a token POST", async () => {
-  const ambiguous = transport((url) => url.endsWith("/token")
-    ? new Response("{", { status: 200 })
-    : undefined);
-  await refreshPlan(credentials(), undefined, ambiguous).catch(() => { });
-  const [file] = refreshQuarantineFiles();
-  expect(file).toBeString();
-  const account = "a".repeat(64);
-  const malformed = [
-    "{",
-    JSON.stringify({ version: 1, grant: "f".repeat(64), reason: "refresh_pending" }),
-    JSON.stringify({ version: 2, reason: "refresh_pending" }),
-    ...["", "not-a-digest", "f".repeat(63), "g".repeat(64), "F".repeat(64)].map(
-      (digest) => JSON.stringify({ version: 2, account: digest, reason: "refresh_pending" }),
-    ),
-    JSON.stringify({ version: 2, account, next: "F".repeat(64), reason: "rotated" }),
-  ];
-  for (const raw of malformed) {
-    writeFileSync(join(root, "profile-a", file as string), raw);
-    let tokenCalls = 0;
-    const error = await refreshPlan(credentials(), undefined, transport((url) => {
-      if (url.endsWith("/token")) tokenCalls += 1;
-      return undefined;
-    })).catch((caught) => caught);
-    expect(error.message).toContain("refresh state is unreadable");
-    expect(tokenCalls).toBe(0);
-  }
-});
-
-test("account-scoped markers from earlier builds still fence their grant until sign-in", async () => {
-  const sha = (parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
-  const stored = credentials();
-  const account = sha([join(root, "profile-a"), stored.issuer, stored.clientId, stored.audience, stored.subject,
-  tenant.organizationId, tenant.workspaceId]);
-  const legacy = join(root, "profile-a", `mistral-vibe-refresh-quarantine.${account}.json`);
-  mkdirSync(join(root, "profile-a"), { recursive: true });
-  let tokenCalls = 0;
-  const counting = transport((url) => {
-    if (url.endsWith("/token")) tokenCalls += 1;
-    return undefined;
+    projectId: "synthetic-workspace",
+    tenant,
   });
-  for (const marker of [
-    { version: 1, reason: "REFRESH_UNKNOWN" },
-    { version: 1, grant: sha([account, stored.refresh]), reason: "refresh_pending" },
-  ]) {
-    writeFileSync(legacy, JSON.stringify(marker));
-    const error = await refreshPlan(stored, undefined, counting).catch((caught) => caught);
-    expect(error).toBeInstanceOf(OAuthInvalidGrantError);
-    expect(error.message).toMatch(HOST_DEFINITIVE);
-  }
-  expect(tokenCalls).toBe(0);
-  // A marker for another grant of the same account is inert.
-  writeFileSync(legacy, JSON.stringify({ version: 1, grant: sha([account, "older"]), reason: "refresh_pending" }));
-  await refreshPlan(stored, undefined, counting);
-  expect(tokenCalls).toBe(1);
-
-  await loginPlan({
-    onPrompt: async () => "yes",
-    onProgress: () => { },
-    onDeviceCode: () => { },
-    onAuth: () => { },
-  }, "device_code", transport());
   expect(refreshQuarantineFiles()).toHaveLength(0);
+});
+
+test("two workspaces of one account are two pooled rows", () => {
+  const workspaceA = identifyCredential({
+    ...credentials({ refresh: "synthetic-a" }),
+    tenant: { organizationId: "synthetic-org", workspaceId: "workspace-a" },
+  });
+  const workspaceB = identifyCredential({
+    ...credentials({ refresh: "synthetic-b" }),
+    tenant: { organizationId: "synthetic-org", workspaceId: "workspace-b" },
+  });
+  expect(workspaceA).toMatchObject({ accountId: "synthetic-subject:workspace-a", projectId: "workspace-a" });
+  expect(workspaceB).toMatchObject({ accountId: "synthetic-subject:workspace-b", projectId: "workspace-b" });
+  // The same workspace signs in again: one row, updated in place.
+  expect(identifyCredential({ ...workspaceA, access: "rotated" }).accountId).toBe("synthetic-subject:workspace-a");
+  // A pasted key has no subject; its digest names the row, so a re-paste replaces it.
+  const key = identifyCredential({ access: "synthetic-pasted-key", refresh: "", mode: "api_key", expires: 1 });
+  expect(key.accountId).toMatch(/^api-key:[0-9a-f]{16}$/);
+  expect(identifyCredential({ access: "synthetic-pasted-key", refresh: "", mode: "api_key", expires: 1 }).accountId)
+    .toBe(key.accountId);
+  expect(identifyCredential({ access: "other-pasted-key", refresh: "", mode: "api_key", expires: 1 }).accountId)
+    .not.toBe(key.accountId);
 });
 
 for (const [label, reply] of [
@@ -410,8 +313,9 @@ for (const [label, reply] of [
     expect(error).not.toBeInstanceOf(OAuthInvalidGrantError);
     expect(error.message).not.toMatch(HOST_DEFINITIVE);
     expect(error.message).toContain("not consumed");
-    expect(refreshQuarantineFiles()).toHaveLength(0);
-    await refreshPlan(credentials(), undefined, transport((url) => {
+    // OMP blocks the row and tries it again after that block; a later rotation
+    // of the same account is a new grant and is sent.
+    await refreshPlan(credentials({ refresh: `synthetic-${label}` }), undefined, transport((url) => {
       if (url.endsWith("/token")) tokenCalls += 1;
       return undefined;
     }));
@@ -426,24 +330,7 @@ test("a refused connection keeps the grant usable for OMP's next retry", async (
   })).catch((caught) => caught);
   expect(error.message).toContain("not consumed");
   expect(error.message).not.toMatch(HOST_DEFINITIVE);
-  expect(refreshQuarantineFiles()).toHaveLength(0);
-});
-
-test("fresh sign-in clears the account's pending marker", async () => {
-  const ambiguous = transport((url) => url.endsWith("/token")
-    ? new Response("{", { status: 200 })
-    : undefined);
-  await refreshPlan(credentials(), undefined, ambiguous).catch(() => { });
-  expect(refreshQuarantineFiles()).toHaveLength(1);
-
-  const signedIn = await loginPlan({
-    onPrompt: async () => "yes",
-    onProgress: () => { },
-    onDeviceCode: () => { },
-    onAuth: () => { },
-  }, "device_code", transport());
-  expect(signedIn.subject).toBe("synthetic-subject");
-  expect(refreshQuarantineFiles()).toHaveLength(0);
+  expect(OAuthInvalidGrantError.prototype.isPrototypeOf(error)).toBe(false);
 });
 
 test("refresh takes its lifetime from the validated id token", async () => {
@@ -590,18 +477,20 @@ test("browser exchange never returns a key after response-body cancellation", as
   })).rejects.toThrow("synthetic cancellation");
 });
 
-test("refresh never replays a rotating token after a dropped response", async () => {
+test("a dropped rotating response keeps the grant for OMP's next attempt", async () => {
   let tokenCalls = 0;
   const error = await refreshPlan(credentials(), undefined,
     transport((url) => {
       if (url.endsWith("/token")) { tokenCalls += 1; throw new Error("synthetic dropped response"); }
       return undefined;
     })).catch((error) => error);
-  expect(error).toBeInstanceOf(OAuthInvalidGrantError);
+  // OMP retries the row after its block; if the POST did spend the grant, the
+  // issuer answers invalid_grant then, which is the only verdict that disables.
+  expect(error).not.toBeInstanceOf(OAuthInvalidGrantError);
   expect(error.message).toBe(
-    "Vibe plan refresh token cannot be used (invalid_grant: the token endpoint gave no usable answer; the token may already be spent, so it is not sent again) — run /login mistral-vibe again",
+    "Vibe plan refresh failed (the token endpoint gave no usable answer); the refresh token was not consumed, so OMP retries it later.",
   );
-  expect(error.message).toMatch(HOST_DEFINITIVE);
+  expect(error.message).not.toMatch(HOST_DEFINITIVE);
   expect(error.message).not.toContain("synthetic dropped response");
   expect(tokenCalls).toBe(1);
 });

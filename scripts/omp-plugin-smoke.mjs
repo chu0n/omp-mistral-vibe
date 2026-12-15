@@ -152,10 +152,11 @@ function startStub() {
     if (String(req.url).startsWith("/issuer/")) {
       const issuer = `http://127.0.0.1:${server.address().port}/issuer`;
       if (req.url === "/issuer/token") {
-        // "reset": the POST left, no answer came back. "429": a refusal that spends nothing.
+        // "reset": the POST left, no answer came back. "429": a refusal that
+        // spends nothing. "dead": the issuer rejects the grant.
         if (state.token === "reset") return req.socket.destroy();
-        res.writeHead(429, { "content-type": "application/json" });
-        res.end("{}");
+        res.writeHead(state.token === "dead" ? 400 : 429, { "content-type": "application/json" });
+        res.end(state.token === "dead" ? JSON.stringify({ error: "invalid_grant" }) : "{}");
         return;
       }
       res.writeHead(200, { "content-type": "application/json" });
@@ -778,10 +779,11 @@ try {
     ["mistral-large-4-0", "deepseek-v4-1-flash-1017"]);
   console.log("PASS upstream retry veto switches directly to the configured fallback");
 
-  // Refresh outcomes reach OMP's own credential handling: a possibly spent grant
-  // disables the row, a refusal that spent nothing leaves it for a later retry.
+  // Refresh outcomes reach OMP's own credential handling: only the issuer's
+  // verdict disables the row; a refusal or an unreadable answer keeps it for a
+  // later attempt, and one process exchanges one grant once.
   stub.setMode("live");
-  for (const token of ["reset", "429"]) {
+  for (const token of ["reset", "429", "dead"]) {
     stub.setToken(token);
     const credentialFile = join(tempRoot, `refresh-${token}.json`);
     writeFileSync(credentialFile, JSON.stringify({
@@ -813,22 +815,73 @@ try {
     assert.equal(first.code, 1);
     assert.match(String(first.stderr), /No API key found for mistral-vibe/);
     const afterFirst = posts();
-    assert.ok(afterFirst > before, "the expired credential must reach the token endpoint");
-    const fences = readdirSync(env.PI_CODING_AGENT_DIR)
-      .filter((name) => name.startsWith("mistral-vibe-refresh-quarantine."));
+    assert.equal(afterFirst - before, 1, "one process exchanges one grant once");
+    assert.deepEqual(
+      readdirSync(env.PI_CODING_AGENT_DIR).filter((name) => name.startsWith("mistral-vibe-refresh-quarantine.")),
+      [],
+      "a refresh attempt writes no local state",
+    );
+    // A second run is another process: its own attempt decides the row.
     await turn();
-    if (token === "reset") {
-      assert.equal(afterFirst - before, 1, "an unanswered POST is never replayed");
-      assert.equal(fences.length, 1, "the unanswered grant stays fenced");
-      assert.deepEqual(await authProviders(scenario.profile, env), [], "OMP disables the possibly spent credential");
-      assert.equal(posts(), afterFirst, "a disabled credential sends no further POST");
+    const providers = await authProviders(scenario.profile, env);
+    if (token === "dead") {
+      assert.deepEqual(providers, [], "the issuer's invalid_grant disables the row");
+      assert.equal(posts(), afterFirst, "a disabled row sends no further POST");
     } else {
-      assert.deepEqual(fences, [], "a refusal leaves no fence");
-      assert.deepEqual(await authProviders(scenario.profile, env), ["mistral-vibe"], "OMP keeps the unspent credential");
-      assert.ok(posts() > afterFirst, "the unspent grant is retried on a later run");
+      assert.deepEqual(providers, ["mistral-vibe"], `${token} keeps the credential`);
+      assert.equal(posts(), afterFirst + 1, `${token} is retried by the next process`);
     }
   }
-  console.log("PASS refresh: a possibly spent grant disables the credential, a 4xx refusal keeps it");
+  console.log("PASS refresh: invalid_grant disables the row, a refusal or a lost answer keeps it");
+
+  // Two workspaces of one account are two pooled rows OMP routes between, and
+  // re-importing one replaces that row instead of creating a third.
+  stub.setToken("429");
+  const workspaceRow = (workspace) => ({
+    provider: "mistral-vibe",
+    credential: {
+      type: "oauth",
+      access: `smoke-ws-${workspace}`,
+      refresh: "",
+      expires: 4_102_444_800_000,
+      issuer: `http://127.0.0.1:${stub.port}/issuer`,
+      clientId: "smoke",
+      audience: "https://api.mistral.ai",
+      subject: "smoke-subject",
+      accountId: `smoke-subject:${workspace}`,
+      orgId: "smoke-org",
+      projectId: workspace,
+    },
+  });
+  const pooledFile = join(tempRoot, "pooled.json");
+  writeFileSync(pooledFile, JSON.stringify({ version: 1, credentials: [workspaceRow("workspace-a")] }));
+  const pooled = await prepareProfile("pooled", packedDir, pooledFile);
+  const pooledEnv = { ...pooled.env, MISTRAL_VIBE_BASE: baseUrl, MISTRAL_VIBE_LIVE_MODELS: "0" };
+  const pooledRows = async () => (JSON.parse((await ompRun(pooled.profile, ["auth", "export"], pooledEnv)).stdout)
+    .credentials ?? []).map((entry) => entry.credential?.accountId);
+  writeFileSync(pooledFile, JSON.stringify({ version: 1, credentials: [workspaceRow("workspace-b")] }));
+  await ompRun(pooled.profile, ["auth", "import", pooledFile], pooledEnv);
+  assert.deepEqual((await pooledRows()).sort(), ["smoke-subject:workspace-a", "smoke-subject:workspace-b"]);
+  writeFileSync(pooledFile, JSON.stringify({ version: 1, credentials: [workspaceRow("workspace-a")] }));
+  await ompRun(pooled.profile, ["auth", "import", pooledFile], pooledEnv);
+  assert.equal((await pooledRows()).length, 2, "signing in to one workspace must not add a row");
+
+  stub.setMode("live");
+  const pooledStart = stub.requests.length;
+  const pooledTurn = await ompRun(pooled.profile, [
+    "--no-session", "--offline", "-p", "smoke", "--mode", "json",
+    "--model", "mistral-vibe/mistral-large-4-0",
+  ], pooledEnv);
+  const pooledEnd = assistantEnds(pooledTurn.stdout).at(-1);
+  assert.equal(pooledEnd?.stopReason, "stop");
+  const routed = stub.requests.slice(pooledStart).filter(({ url }) => url.endsWith("/chat/completions"));
+  assert.equal(routed.length, 1);
+  assert.ok(
+    ["workspace-a", "workspace-b"].includes(routed[0].headers["x-external-workspace-id"]),
+    "the turn must name the pooled row's workspace",
+  );
+  assert.equal((await pooledRows()).length, 2, "a turn must leave both rows in place");
+  console.log("PASS pooled rows: two workspaces keep two credentials and the turn names one");
 
   // A decline is a real terminal choice: no request and no stored credential.
   const decline = await preparePluginProfile("login-decline", packedDir);

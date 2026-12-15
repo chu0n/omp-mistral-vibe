@@ -14,7 +14,7 @@
  * still decides which allowance pays for a request.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { release } from "node:os";
 import {
   PLAN_BASE_URL,
@@ -33,6 +33,7 @@ import {
   REVIEWED_CATALOG,
   catalogueFromLive,
   fetchLiveCatalogue,
+  readNewestRoster,
   readScopedRoster,
   reviewedCatalogue,
   type PlanModelConfig,
@@ -187,13 +188,14 @@ export function projectLiveModels<T extends ModelRow>(models: T[], credentials: 
   if (!template) return models;
   // Use the same tenant resolution as discovery; otherwise the projection can
   // read a different cache file than the fetch just wrote.
-  const scoped = readScopedRoster(credentials.access, cachedTenantForAccess(credentials.access));
-  // A missing scoped roster uses the reviewed floor, not the host's fresh rows:
-  // the host cache is provider-keyed, so those rows may be another account's.
-  // A marked empty answer is membership (none). An unmarked empty file is not:
-  // 0.3.0 wrote one on a transient rejection, and 0.3.1 wrote one on a real
-  // empty answer, so an upgrade cannot tell them apart and uses the reviewed
-  // floor until the next fetch rewrites the file.
+  const scoped = readScopedRoster(credentials.access, cachedTenantForAccess(credentials.access)) ??
+    readNewestRoster();
+  // A missing roster of any kind uses the reviewed floor, not the host's fresh
+  // rows: the host cache is provider-keyed, so those rows may be another
+  // account's. A marked empty answer is membership (none). An unmarked empty
+  // file is not: 0.3.0 wrote one on a transient rejection, and 0.3.1 wrote one
+  // on a real empty answer, so an upgrade cannot tell them apart and uses the
+  // reviewed floor until the next fetch rewrites the file.
   const usable = scoped !== undefined && (scoped.entries.length > 0 || scoped.empty === true);
   const configs = usable
     ? catalogueFromLive(scoped!.entries, vibeMetadata()).models
@@ -350,15 +352,15 @@ export function createPlanProvider(stream?: NonNullable<ProviderHooks["stream"]>
     ...(live ? {} : { rules: { "pricing-status": "free" } }),
     ...(live
       ? {
-          fetchDynamicModels: (apiKey: string | undefined, context?: CatalogueDiscoveryContext) => {
-            // Snapshot the epoch first: a switch creates the next one.
-            const lifecycle = lifecycleDiscovery;
-            const signal = context?.signal
-              ? AbortSignal.any([context.signal, lifecycle.signal])
-              : lifecycle.signal;
-            return fetchLiveCatalogue(apiKey, vibeMetadata(), fetch, signal);
-          },
-        }
+        fetchDynamicModels: (apiKey: string | undefined, context?: CatalogueDiscoveryContext) => {
+          // Snapshot the epoch first: a switch creates the next one.
+          const lifecycle = lifecycleDiscovery;
+          const signal = context?.signal
+            ? AbortSignal.any([context.signal, lifecycle.signal])
+            : lifecycle.signal;
+          return fetchLiveCatalogue(apiKey, vibeMetadata(), fetch, signal);
+        },
+      }
       : {}),
     oauth: {
       name: "Mistral Vibe",
@@ -390,12 +392,26 @@ export function createPlanProvider(stream?: NonNullable<ProviderHooks["stream"]>
   };
 }
 
-/** Standard host identity exists only for the OAuth device credential. */
-function identifyCredential<T extends PlanCredentials | string>(credentials: T): T {
-  if (typeof credentials === "string" || credentials.mode === "api_key") return credentials;
+/**
+ * OMP pools credentials of one provider by row and keys a row by `accountId`
+ * (only a catalog policy can make it organization-scoped). The workspace
+ * therefore belongs in that id: two workspaces of one account become two rows
+ * OMP can route between, and signing in again to the same workspace replaces
+ * its row instead of rebinding another workspace's. A pasted key has no
+ * subject, so the key's digest names it and a second paste replaces it.
+ */
+export function identifyCredential<T extends PlanCredentials | string>(credentials: T): T {
+  if (typeof credentials === "string") return credentials;
+  const accountId = credentials.mode === "api_key"
+    ? `api-key:${createHash("sha256").update(credentials.access).digest("hex").slice(0, 16)}`
+    : typeof credentials.subject === "string" && credentials.subject !== ""
+      ? credentials.tenant?.workspaceId
+        ? `${credentials.subject}:${credentials.tenant.workspaceId}`
+        : credentials.subject
+      : undefined;
   return {
     ...credentials,
-    ...(credentials.subject ? { accountId: credentials.subject } : {}),
+    ...(accountId ? { accountId } : {}),
     ...(credentials.tenant ? {
       orgId: credentials.tenant.organizationId,
       projectId: credentials.tenant.workspaceId,

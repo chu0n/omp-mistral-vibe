@@ -12,7 +12,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -196,209 +196,59 @@ function cacheFile(env: string | undefined, name: string, access: string, tenant
 }
 
 /**
- * A POST that may spend a rotating grant is fenced before it is sent: one file
- * per grant, named by a digest of the grant and its binding, never the token.
- * The file sits in the profile it protects, so the name leaves out the profile
- * path and the workspace: however the tenant resolves, one grant has one fence.
+ * OMP already guards a rotating grant: a per-row refresh lease, a re-read of the
+ * row under that lease, compare-and-set persistence, a handback when another
+ * refresher's lease lapsed, and a five-minute block on any non-definitive
+ * failure. Its built-in providers therefore keep no local "maybe spent" state,
+ * and neither does this one: an ambiguous outcome is simply retried, which is
+ * how the grant's fate is learned (a spent grant then answers `invalid_grant`).
+ *
+ * What it does need is a memo for OMP's own double attempt: the usage prefetch
+ * runs before the row's block is consulted, so without this the same grant is
+ * exchanged twice, milliseconds apart, on a failing token endpoint.
+ * shortcut: the memo is per process and lasts one block; another process sends
+ * its own attempt, which is what its own block permits anyway.
  */
-const FENCE_PREFIX = "mistral-vibe-refresh-quarantine";
-const DIGEST = /^[0-9a-f]{64}$/;
+const REFRESH_BACKOFF_MS = 60_000;
+const MAX_REFRESH_BACKOFF = 32;
+const refreshBackoff = new Map<string, number>();
 
-interface Fence {
-  version: 2;
-  reason: string;
-  /** The sign-in this grant belongs to, so a fresh sign-in can retire it. */
-  account: string;
-  /** Digest of the grant a successful rotation returned. */
-  next?: string;
+/** Identity of the grant a POST would spend; neither token ever reaches a name. */
+function grantKey(credentials: PlanCredentials): string {
+  return createHash("sha256").update(JSON.stringify([credentials.issuer, credentials.refresh])).digest("hex");
 }
 
-function digest(parts: unknown[]): string {
-  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
-}
-
-type GrantBinding = { issuer?: unknown; clientId?: unknown; audience?: unknown; subject?: unknown };
-
-function grantDigest(credentials: GrantBinding, refresh: string): string {
-  return digest([credentials.issuer, credentials.clientId, credentials.audience, credentials.subject, refresh]);
-}
-
-function accountDigest(credentials: PlanCredentials, tenant: PlanTenant | undefined): string {
-  return digest([
-    credentials.issuer,
-    credentials.clientId,
-    credentials.audience,
-    credentials.subject,
-    tenant?.organizationId ?? null,
-    tenant?.workspaceId ?? null,
-  ]);
-}
-
-function fencePath(grant: string): string {
-  return join(profileDir(), `${FENCE_PREFIX}.${grant}.json`);
-}
-
-/** Earlier builds kept one file per account and workspace, holding the attempted grant's digest. */
-function legacyFence(credentials: PlanCredentials, tenant: PlanTenant | undefined): { path: string; grant: string } {
-  const account = digest([
-    profileDir(),
-    credentials.issuer,
-    credentials.clientId,
-    credentials.audience,
-    credentials.subject,
-    tenant?.organizationId ?? null,
-    tenant?.workspaceId ?? null,
-  ]);
-  return {
-    path: join(profileDir(), `${FENCE_PREFIX}.${account}.json`),
-    grant: digest([account, credentials.refresh]),
-  };
-}
-
-function isFence(value: unknown): value is Fence {
-  const fence = value as Partial<Fence> | null;
-  return (
-    fence?.version === 2 &&
-    typeof fence.reason === "string" &&
-    typeof fence.account === "string" &&
-    DIGEST.test(fence.account) &&
-    (fence.next === undefined || (typeof fence.next === "string" && DIGEST.test(fence.next)))
-  );
-}
-
-function refreshStateUnreadable(): Error {
+/** The grant may still be usable: OMP blocks the row and tries it later. */
+function refreshDeferred(detail: string): Error {
   return new Error(
-    "Vibe plan refresh state is unreadable; no token was sent. Make the profile readable and writable, then run /login mistral-vibe again.",
+    `Vibe plan refresh failed (${detail}); the refresh token was not consumed, so OMP retries it later.`,
   );
 }
 
-/** A fence file's JSON, or undefined when it does not exist. */
-function readFence(path: string): unknown {
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw refreshStateUnreadable();
-  }
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw refreshStateUnreadable();
-  }
+function assertFreshAttempt(credentials: PlanCredentials): void {
+  const key = grantKey(credentials);
+  const until = refreshBackoff.get(key);
+  if (until === undefined) return;
+  if (Date.now() < until) throw refreshDeferred("an attempt moments ago did not complete");
+  refreshBackoff.delete(key);
 }
 
-function refreshFenced(credentials: PlanCredentials, tenant: PlanTenant | undefined): boolean {
-  const current = readFence(fencePath(grantDigest(credentials, credentials.refresh)));
-  if (current !== undefined) {
-    if (!isFence(current)) throw refreshStateUnreadable();
-    return true;
-  }
-  const legacy = legacyFence(credentials, tenant);
-  const old = readFence(legacy.path) as { version?: unknown; grant?: unknown; reason?: unknown } | undefined;
-  if (old === undefined) return false;
-  if (old?.version !== 1 || typeof old.reason !== "string") throw refreshStateUnreadable();
-  // Pre-release builds wrote no digest; such a record cannot clear this grant.
-  if (!("grant" in old)) return true;
-  if (typeof old.grant !== "string" || !DIGEST.test(old.grant)) throw refreshStateUnreadable();
-  return old.grant === legacy.grant;
+/** Test hook: one process, one attempt per grant. */
+export function resetRefreshBackoff(): void {
+  refreshBackoff.clear();
 }
 
-/** Fences matching `retire`, removed best effort: a leftover only keeps a dead grant fenced. */
-function retireFences(retire: (fence: Fence) => boolean): void {
-  const dir = profileDir();
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return;
+function noteRefreshFailure(credentials: PlanCredentials): void {
+  if (refreshBackoff.size >= MAX_REFRESH_BACKOFF) {
+    const oldest = refreshBackoff.keys().next().value;
+    if (oldest !== undefined) refreshBackoff.delete(oldest);
   }
-  for (const name of names) {
-    if (!name.startsWith(`${FENCE_PREFIX}.`) || !CACHE_FILE_PATTERN.test(name)) continue;
-    try {
-      const fence = JSON.parse(readFileSync(join(dir, name), "utf8"));
-      if (isFence(fence) && retire(fence)) unlinkSync(join(dir, name));
-    } catch {
-      // Unreadable or already gone: leave it to the sibling cap.
-    }
-  }
-}
-
-/** Refuse to spend the grant unless a write-ahead attempt can be persisted. */
-function assertRefreshQuarantineWritable(): void {
-  try {
-    // Check the nearest existing ancestor without creating the profile: a
-    // cancelled refresh must leave no filesystem side effect.
-    let probe = profileDir();
-    while (!existsSync(probe)) {
-      const parent = dirname(probe);
-      if (parent === probe) break;
-      probe = parent;
-    }
-    accessSync(probe, fsConstants.W_OK);
-  } catch {
-    throw new Error(
-      "Vibe plan refresh needs a writable profile to record the attempt before it is sent; the refresh token was not used. Make the profile writable, then run /login mistral-vibe again.",
-    );
-  }
-}
-
-/**
- * The pre-POST write must succeed; otherwise the grant is never sent.
- * shortcut: the newest 8 fences are kept, so 8 later unconfirmed grants evict an
- * older fence; that grant may then be sent once more, and a spent one is
- * refused by the issuer, which OMP turns into a disabled credential anyway.
- */
-function writeFence(
-  credentials: PlanCredentials,
-  tenant: PlanTenant | undefined,
-  reason: string,
-  next?: string,
-): void {
-  const path = fencePath(grantDigest(credentials, credentials.refresh));
-  const fence: Fence = { version: 2, reason, account: accountDigest(credentials, tenant), ...(next ? { next } : {}) };
-  replaceCacheFile(path, JSON.stringify(fence));
-  pruneCacheSiblings(path);
-}
-
-/** After a POST, keep the existing pending fence even if this update fails. */
-function updateFence(
-  credentials: PlanCredentials,
-  tenant: PlanTenant | undefined,
-  reason: string,
-  next?: string,
-): void {
-  try {
-    writeFence(credentials, tenant, reason, next);
-  } catch {
-    // The pre-POST fence already blocks replay; a read-only update cannot
-    // improve it, and the original outcome remains the useful diagnostic.
-  }
-}
-
-/** The grant was not spent, or came back unchanged: nothing left to guard. */
-function dropFence(credentials: PlanCredentials): void {
-  try {
-    unlinkSync(fencePath(grantDigest(credentials, credentials.refresh)));
-  } catch {
-    // Already absent; an unremovable fence fails the next refresh closed.
-  }
-}
-
-/** A fresh sign-in replaced this account's grant; its old fences guard nothing. */
-function clearAccountFences(credentials: PlanCredentials, tenant: PlanTenant | undefined): void {
-  const account = accountDigest(credentials, tenant);
-  retireFences((fence) => fence.account === account);
-  try {
-    unlinkSync(legacyFence(credentials, tenant).path);
-  } catch {
-    // Absent, or unremovable: an unreadable profile fails the next refresh closed.
-  }
+  refreshBackoff.set(grantKey(credentials), Date.now() + REFRESH_BACKOFF_MS);
 }
 
 /** Rotation mints a new bearer and with it a new cache file; keep a handful. */
 const CACHE_SIBLINGS_KEPT = 8;
-const CACHE_FILE_PATTERN = /^(.*)\.[0-9a-f]{64}\.json$/;
+export const CACHE_FILE_PATTERN = /^(.*)\.[0-9a-f]{64}\.json$/;
 
 /** Sibling paths rotation housekeeping would delete; empty on any failure. */
 export function prunableCacheSiblings(path: string): string[] {
@@ -761,9 +611,7 @@ async function loginWithBrowserOidc(
   callbacks.signal?.throwIfAborted();
   writeTenant(tenant, credentials.access);
   rememberCredentialTenant(credentials.access, tenant);
-  const stored = { ...credentials, tenant };
-  clearAccountFences(stored, stored.tenant);
-  return stored;
+  return { ...credentials, tenant };
 }
 
 /** The legacy console flow: browser approval, then a long-lived Vibe key. */
@@ -884,15 +732,16 @@ async function loginWithDeviceCode(
     clientId: tokens.clientId,
     audience: tokens.audience,
   };
-  clearAccountFences(stored, stored.tenant);
   return stored;
 }
 
 /**
- * The stored grant can never be used again: the issuer rejected it, or an
- * earlier POST may have spent it. OMP classifies the `invalid_grant` text as
- * definitive, so it disables the row and asks for a sign-in instead of
- * retrying the same dead grant every five minutes.
+ * The stored grant can never be used again: the issuer refused it, or the stored
+ * credential cannot address a grant at all. OMP reads the `invalid_grant` text as
+ * definitive, so it disables that row and asks for a sign-in instead of retrying
+ * the same dead grant every five minutes. Nothing else may use this class: a
+ * failure that could still succeed with the same grant would otherwise cost the
+ * user a sign-in.
  */
 export class OAuthInvalidGrantError extends Error {
   readonly code = "invalid_grant";
@@ -958,8 +807,7 @@ export async function refreshPlan(
   // discovery failure afterwards would lose the only usable refresh token.
   // Standard org/project ids survive host refresh even without a custom tenant,
   // and win over the extension's shadow field: the host can update the selected
-  // workspace while the shadow still names the previous one. This normalized
-  // workspace only names the sign-in in the fence; the fence itself is per grant.
+  // workspace while the shadow still names the previous one.
   const hostTenant = typeof credentials.orgId === "string" && typeof credentials.projectId === "string"
     ? { organizationId: credentials.orgId, workspaceId: credentials.projectId }
     : undefined;
@@ -968,10 +816,7 @@ export async function refreshPlan(
     credentials.tenant ??
     readTenant(credentials.access) ??
     (await tenantBeforeRefresh(credentials.access, send, signal));
-  if (refreshFenced(credentials, tenant)) {
-    throw new OAuthInvalidGrantError("an earlier refresh may have spent it and was not confirmed, so it is not sent again");
-  }
-  assertRefreshQuarantineWritable();
+  assertFreshAttempt(credentials);
   // Read convenience metadata before spending the single-use refresh token.
   await refreshQuota(credentials.access, tenant, send, signal);
   let next;
@@ -987,61 +832,48 @@ export async function refreshPlan(
       },
       fetch: send,
       signal,
-      beforePost: () => {
-        try {
-          writeFence(credentials, tenant, "refresh_pending");
-        } catch {
-          throw new OidcError("REFRESH_STORAGE", "exchange");
-        }
-      },
     });
   } catch (error) {
-    if (error instanceof OidcError) {
-      // Any failure the shared module marked after POST may have spent the old
-      // rotating grant even though no rotation was returned.
-      const spent = (error as OidcError & { afterPost?: boolean }).afterPost === true;
-      if (spent) updateFence(credentials, tenant, error.code);
-      // A pre-POST cancellation keeps its host identity; after the POST starts
-      // the accepted outcome is the bounded rotation result, not the cancel.
-      if (error.code === "CALLBACK_ABORTED") signal?.throwIfAborted();
-      if (error.code === "REFRESH_INVALID_GRANT") throw new OAuthInvalidGrantError();
-      if (!spent && (error.code === "MIGRATION_RELOGIN" || error.code === "JWT_SUBJECT")) {
-        throw new OAuthInvalidGrantError(UNBOUND);
-      }
-      if (error.code === "REFRESH_STORAGE") {
-        throw new Error("Vibe plan refresh could not record the attempt safely; no token was sent. Make the profile writable, then run /login mistral-vibe again.");
-      }
-      const detail = error.code === "JWT_EXPIRED" || error.code === "JWT_NOT_YET_VALID" || error.code === "JWT_IAT_FUTURE"
+    if (!(error instanceof OidcError)) throw error;
+    // A pre-POST cancellation keeps its host identity.
+    if (error.code === "CALLBACK_ABORTED") signal?.throwIfAborted();
+    // Only a verdict that can never change disables the row: the issuer refused
+    // the grant, or the stored credential cannot address a grant at all. Every
+    // other failure keeps the grant, including an ambiguous POST, so OMP's next
+    // attempt decides it — a spent grant then answers invalid_grant.
+    if (
+      error.code === "REFRESH_INVALID_GRANT" ||
+      error.code === "MIGRATION_RELOGIN" ||
+      error.code === "JWT_SUBJECT"
+    ) {
+      throw new OAuthInvalidGrantError(
+        error.code === "REFRESH_INVALID_GRANT" ? "the token endpoint rejected the stored grant" : UNBOUND,
+      );
+    }
+    noteRefreshFailure(credentials);
+    throw refreshDeferred(
+      error.code === "JWT_EXPIRED" || error.code === "JWT_NOT_YET_VALID" || error.code === "JWT_IAT_FUTURE"
         ? `${error.code}; ${error.message}`
         : error.code === "REFRESH_UNKNOWN"
           ? "the token endpoint gave no usable answer"
           : error.code === "REFRESH_SCHEMA"
             ? "the response was missing a usable id_token"
-            : error.code;
-      // The grant may be spent; replaying it could trip reuse detection.
-      if (spent) throw new OAuthInvalidGrantError(`${detail}; the token may already be spent, so it is not sent again`);
-      dropFence(credentials);
-      throw new Error(`Vibe plan refresh failed (${detail}); the refresh token was not consumed, so OMP retries it later.`);
-    }
-    throw error;
+            : error.code,
+    );
   }
+  refreshBackoff.delete(grantKey(credentials));
   writeTenant(tenant, next.idToken);
   rememberCredentialTenant(next.idToken, tenant);
-  // The host persists a rotated result only after this hook returns: a rotated
-  // grant keeps its fence, pointing at its successor, until that one refreshes.
-  if (next.refreshToken === credentials.refresh) {
-    dropFence(credentials);
-  } else {
-    updateFence(credentials, tenant, "rotated", grantDigest(next, next.refreshToken));
-  }
-  const used = grantDigest(credentials, credentials.refresh);
-  retireFences((fence) => fence.next === used);
+  // The host persists the rotation only after this hook returns, and its role
+  // fields follow the row: a workspace in the credential keeps its own row.
   return {
     ...credentials,
     access: next.idToken,
     refresh: next.refreshToken,
     expires: next.idTokenExpiresAt,
     tenant,
+    orgId: tenant.organizationId,
+    projectId: tenant.workspaceId,
     subject: next.subject,
     issuer: next.issuer,
     clientId: next.clientId,

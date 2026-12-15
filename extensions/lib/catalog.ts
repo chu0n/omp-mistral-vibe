@@ -12,7 +12,8 @@
  * unknown rather than free.
  */
 
-import { closeSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync, unlinkSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import {
   allocateGeneration,
   cacheStoreScope,
@@ -22,11 +23,13 @@ import {
 } from "./cache-store.js";
 import { boundedSignal } from "./http.js";
 import {
+  CACHE_FILE_PATTERN,
   cachedTenantForAccess,
   planBaseUrl,
   planHeaders,
   prunableCacheSiblings,
   replaceCacheFile,
+  profileDir,
   scopedCacheFile,
   type PlanTenant,
 } from "./plan.js";
@@ -403,11 +406,11 @@ function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string
     reasoning: reasoning !== undefined,
     ...(reasoning
       ? {
-          thinking: {
-            mode: "effort" as const,
-            efforts: reasoning.filter((level) => level !== "none"),
-          },
-        }
+        thinking: {
+          mode: "effort" as const,
+          efforts: reasoning.filter((level) => level !== "none"),
+        },
+      }
       : {}),
     compat: {
       supportsStore: false,
@@ -492,7 +495,7 @@ function readRosterFile(path: string): Partial<StoredRoster> | undefined {
 }
 
 function readRoster(path: string): StoredRoster | undefined {
-  if (cacheUntrusted || retiredScopes.has(path)) return undefined;
+  if (retiredScopes.has(path) || untrustedPaths.has(path)) return undefined;
   try {
     const parsed = readRosterFile(path);
     if (!parsed) return undefined;
@@ -562,10 +565,10 @@ const catalogueScopes = new Map<string, ScopeState>();
  */
 const retiredScopes = new Map<string, { order: number }>();
 /**
- * A retirement that could not remove its file makes every cached roster
- * suspect; refusing them all is the bounded way to stay honest.
+ * A retirement that could not remove its file makes only that file suspect, so
+ * one account's locked file cannot blank every account's membership.
  */
-let cacheUntrusted = false;
+const untrustedPaths = new Set<string>();
 let attemptOrder = 0;
 
 function boundScopes(): void {
@@ -600,10 +603,11 @@ function retireScope(path: string, order: number): void {
     const oldest = retiredScopes.keys().next().value;
     if (oldest === undefined) break;
     retiredScopes.delete(oldest);
+    untrustedPaths.delete(oldest);
     try {
       unlinkSync(oldest);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") cacheUntrusted = true;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") untrustedPaths.add(oldest);
     }
   }
 }
@@ -743,6 +747,39 @@ export function readScopedRoster(
   return readRoster(scopedCacheFile(process.env.MISTRAL_VIBE_CATALOG, "mistral-vibe-catalog", apiKey, tenant));
 }
 
+/**
+ * Any fresh roster of this provider. OMP discovers with one row's key and
+ * projects the catalogue for another, and the host cache is provider-keyed, so
+ * a per-credential miss must fall back to the provider's newest fetched
+ * membership instead of the reviewed floor.
+ */
+export function readNewestRoster(): StoredRoster | undefined {
+  const base = process.env.MISTRAL_VIBE_CATALOG?.trim() || join(profileDir(), "mistral-vibe-catalog");
+  const dir = dirname(base);
+  const prefix = `${basename(base)}.`;
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return undefined;
+  }
+  const newest: Array<{ path: string; at: number }> = [];
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !CACHE_FILE_PATTERN.test(name)) continue;
+    try {
+      newest.push({ path: join(dir, name), at: statSync(join(dir, name)).mtimeMs });
+    } catch {
+      // Vanished between the listing and the stat.
+    }
+  }
+  newest.sort((a, b) => b.at - a.at);
+  for (const candidate of newest) {
+    const roster = readRoster(candidate.path);
+    if (roster !== undefined) return roster;
+  }
+  return undefined;
+}
+
 let lastStatus: CatalogueStatus = { outcome: "unavailable", at: 0, ids: [] };
 /** Only the newest discovery attempt may publish status; older replies still return. */
 let statusGeneration = 0;
@@ -763,7 +800,7 @@ export function resetCatalogueState(): void {
   lastStatus = { outcome: "unavailable", at: 0, ids: [] };
   catalogueScopes.clear();
   retiredScopes.clear();
-  cacheUntrusted = false;
+  untrustedPaths.clear();
   attemptOrder = 0;
 }
 
@@ -792,13 +829,13 @@ async function readBoundedText(response: Response, signal?: AbortSignal): Promis
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
-    for (;;) {
+    for (; ;) {
       signal?.throwIfAborted();
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
       if (total > MAX_RESPONSE_BYTES) {
-        await reader.cancel().catch(() => {});
+        await reader.cancel().catch(() => { });
         throw new Error("oversized");
       }
       chunks.push(value);
@@ -869,7 +906,7 @@ export async function fetchLiveCatalogue(
     return failureRoster(cachePath, extraBody, "unreachable", signal, generation);
   }
   if (response.status === 401 || response.status === 403) {
-    await response.body?.cancel().catch(() => {});
+    await response.body?.cancel().catch(() => { });
     signal?.throwIfAborted();
     await retireRoster(cachePath, rosterOrder, rosterGeneration, signal);
     signal?.throwIfAborted();
@@ -878,7 +915,7 @@ export async function fetchLiveCatalogue(
     return [];
   }
   if (!response.ok) {
-    await response.body?.cancel().catch(() => {});
+    await response.body?.cancel().catch(() => { });
     signal?.throwIfAborted();
     return failureRoster(cachePath, extraBody, `HTTP ${response.status}`, signal, generation);
   }

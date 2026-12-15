@@ -12,12 +12,21 @@ counts and acceptance matrices are not repeated here.
 
 - Native requests use the live model catalogue's default temperature when OMP
   leaves temperature unset. An explicit temperature still wins.
-- A refresh token that may already be spent, or that has no issuer binding, is
-  reported to OMP as `invalid_grant`. OMP now disables the credential and asks
-  for `/login` instead of retrying it every five minutes.
-- Refresh markers are kept per grant instead of per account and workspace, so a
-  workspace change cannot unfence a grant. Rotated grants' markers are removed
-  once the replacement refreshes, and the profile keeps at most eight.
+- A sign-in is filed under its subject and workspace, so several accounts, and
+  several workspaces of one account, are separate rows that OMP pools and routes
+  between. Signing in again to the same workspace replaces that row, and a pasted
+  key is filed by a digest of the key.
+- Each stored row reports its own seat meter, so `/usage` shows a column per
+  account and OMP's routing sees every seat.
+- The plugin keeps no local "maybe spent" record of a refresh attempt: OMP's
+  per-row lease, row re-read and compare-and-set persistence are the guard, as
+  for its built-in providers. Markers written by earlier builds are no longer
+  read.
+- A refresh failure that cannot change disables the credential; everything else
+  keeps the grant for OMP's next attempt, so a lost rotation response costs one
+  retry instead of a fresh sign-in.
+- A second exchange of the same grant within a process is refused, so a failing
+  token endpoint is POSTed once rather than once per OMP attempt.
 - Status-row preferences are saved per profile. A profile without its own file
   still reads the shared file earlier builds wrote.
 
@@ -38,10 +47,9 @@ counts and acceptance matrices are not repeated here.
   instead of reporting an invalid API key. OMP still owns credential recovery.
 - The footer discards a pending quota read if the selected workspace changes,
   even when OMP keeps the same credential row.
-- A refresh marker left by a pre-release build now reports the unconfirmed
-  rotation and asks for `/login`, instead of claiming the profile is unreadable.
-- A token-endpoint 4xx without `invalid_grant` (rate limit, firewall page) and a
-  connection that never opened no longer fence the refresh token; OMP retries it.
+- A token-endpoint 4xx without `invalid_grant` (rate limit, firewall page), a 5xx
+  and a connection that never opened keep the refresh token usable, so OMP
+  retries the row instead of asking for a sign-in.
 - The uninstall guide lists every local file the plugin writes.
 
 ## [0.4.0] - 2026-12-13

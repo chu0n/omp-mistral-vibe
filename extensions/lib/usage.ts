@@ -4,6 +4,7 @@ import {
   cachedTenantForAccess,
   PLAN_PROVIDER_ID,
   planBaseUrl,
+  profileDir,
   refreshQuota,
   tenantForAccess,
   type PlanTenant,
@@ -12,23 +13,26 @@ import {
 /** Match a native cached report to the selected bearer without exposing the bearer. */
 export function usageCredentialKey(access: string, tenant: PlanTenant | undefined = tenantForAccess(access)): string {
   return createHash("sha256").update(JSON.stringify([
-    process.env.PI_CODING_AGENT_DIR, planBaseUrl(), access, tenant?.organizationId, tenant?.workspaceId,
+    profileDir(), planBaseUrl(), access, tenant?.organizationId, tenant?.workspaceId,
   ])).digest("hex");
 }
 
-/** PAYG and API guard are information, never credential-exhaustion signals. */
+/**
+ * One report per stored row, never only the key inference would send: OMP
+ * routes between rows, and each seat's meter is that row's own evidence.
+ * PAYG and the API guard are information, never credential-exhaustion signals.
+ */
 export const planUsageProvider: UsageProvider = {
   id: PLAN_PROVIDER_ID,
-  cacheVersion: 2,
+  // The report shape gained the workspace-bearing account id.
+  cacheVersion: 3,
   retainLastGoodOnFailure: true,
-  usesRequestKey: true,
   supports: ({ provider, credential }) => provider === PLAN_PROVIDER_ID && Boolean(credential.type === "oauth" ? credential.accessToken : credential.apiKey),
   async fetchUsage({ provider, credential, baseUrl, signal }, ctx) {
     const access = credential.type === "oauth" ? credential.accessToken : credential.apiKey;
     if (provider !== PLAN_PROVIDER_ID || !access || (baseUrl && baseUrl !== planBaseUrl())) return null;
     // Standard host ids win; a legacy row falls back to its own credential-bound
-    // tenant cache, never to another account's or an ambient one. A request-key
-    // probe re-types the OIDC bearer as api_key, so the memo serves both types.
+    // tenant cache, never to another account's or an ambient one.
     const tenant = credential.type === "oauth" && credential.orgId && credential.projectId
       ? { organizationId: credential.orgId, workspaceId: credential.projectId }
       : cachedTenantForAccess(access);

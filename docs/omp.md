@@ -370,10 +370,12 @@ outcome comes before adjusting the provider.
     with an `id` and confirm the reply arrives without a model request. With a UI,
     confirm the row appears and late display work cannot repaint after shutdown.
 11. **Exercise auth and the meters.** Sign-in and a refresh must work. A
-    token-endpoint failure that left the grant unspent must block for five
-    minutes rather than loop; a rejected or possibly spent grant must disable the
-    credential and ask for `/login`. The seat meter must move on a normal turn
-    and the API meter must stay flat.
+    token-endpoint failure that left the grant unspent must block that row for
+    five minutes rather than loop; only a refusal the plugin cannot recover from
+    (`invalid_grant`, an unbound credential) may disable it and ask for `/login`.
+    Two sign-ins for one provider must stay two rows that OMP routes between, each
+    with its own meter. The seat meter must move on a normal turn and the API
+    meter must stay flat.
 12. **Confirm the watchdog.** A silent stream must still be bounded and retried. The
     effective value under the default is unknown, so name an explicit value.
 

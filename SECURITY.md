@@ -80,33 +80,31 @@ subject. The OAuth access token is not substituted for an API ID token.
 Refresh uses the stored issuer/client binding, not a changed environment setting.
 Discovery and signing keys are fetched before the single-use POST. After the POST
 starts, a bounded rotation and validation can finish despite a cancelled turn so
-the host can retain the replacement. An ambiguous outcome is never replayed. A
-missing fresh ID token is not permission to keep using an expired bearer.
+the host can retain the replacement. A missing fresh ID token is not permission
+to keep using an expired bearer.
 
-Refresh attempts need writable local state. Before the token POST, native refresh
-writes one marker per grant, named by a digest of the grant and its binding; the
-proxy marks its existing credential pending under its lock. A failed write sends
-no token. A rotated native result keeps the old grant's marker, which records the
-replacement's digest and is removed once that replacement refreshes. The proxy
-clears pending only when it saves the new pair.
-Restarting cannot make that recorded old grant safe to replay. A marked grant is
-reported to OMP as `invalid_grant`, so OMP disables the credential and asks for a
-sign-in instead of retrying it. A 4xx refusal without `invalid_grant`, or a
-connection that never opened, did not consume the grant: no marker stays, and
-OMP retries after its five-minute block.
+The single-use grant itself is guarded by OMP, not by this plugin. The host holds
+a per-row refresh lease, re-reads the row under that lease, persists the rotation
+with compare-and-set, hands the lease back when another refresher's lease lapsed,
+and blocks the row for five minutes after any failure it cannot read as
+definitive. Its built-in providers keep no local "maybe spent" state, and neither
+does this plugin: nothing about a refresh attempt is written beside the
+credential. The proxy still marks its existing credential pending under its own
+lock and clears that flag only when it saves the new pair.
 
-Quarantine stores digests or a flag on the proxy's existing credential,
-not a plaintext native refresh token. It is safety state, not a disposable usage
-cache: do not delete it to retry an old grant. Sign in afresh instead; that
-removes the account's markers. The profile keeps the newest eight markers; an
-evicted marker lets its grant be sent once more, and a spent grant is then
-refused by the issuer. Markers no stored credential maps to are inert and may be
-deleted after `/logout`.
+What the plugin decides is the verdict OMP acts on. Only a failure that cannot
+change disables the row: the token endpoint refused the grant (`invalid_grant`),
+or the stored credential cannot address a grant at all (pre-OIDC row, missing
+issuer/client binding, or a minted token with no subject). Every other failure —
+a refused connection, a 4xx without `invalid_grant`, a 5xx, a dropped or
+unreadable answer, a rotated token that failed validation — keeps the grant, and
+OMP retries the row after its block. A spent grant then answers `invalid_grant`,
+which is the only way the plugin learns the grant is dead.
 
-A lost rotation response cannot be recovered atomically by this plugin; one fresh sign-in
-may be needed. OMP can also block a provider temporarily after a refresh failure.
-An old grant whose issuer/client binding cannot be established safely needs a
-fresh sign-in; the plugin does not send it to a guessed issuer or delete it first.
+A lost rotation response therefore needs one retry rather than a fresh sign-in;
+only a genuinely dead grant asks for `/login`. An old grant whose
+issuer/client binding cannot be established safely needs a fresh sign-in: the
+plugin does not send it to a guessed issuer.
 
 The TUI `/login` prompt masks the API key because the provider marks the prompt
 `secret: true`. The terminal login path uses the host's standard input handling,

@@ -69,7 +69,7 @@ Then, inside a new OMP session:
 The default browser flow uses Mistral's OIDC authorization code with PKCE. OMP
 stores the validated ID token and rotating refresh token; the plugin does not
 borrow Vibe CLI credentials. Device code and explicit API-key methods remain
-available. Turns through **Mistral Vibe** carry the client shape that reached the Vibe seat in the dated
+available, and signing in again adds a row OMP can route to. Turns through **Mistral Vibe** carry the client shape that reached the Vibe seat in the dated
 [billing control](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/evidence.md#r1-billing-attribution).
 This is measured behavior, not a routing guarantee. Working on the source instead?
 `git clone https://github.com/chu0n/omp-mistral-vibe` and run `omp plugin link .`
@@ -149,7 +149,9 @@ evidence, not the idea.
 | Node.js `20.10` or newer | Only for the optional standalone proxy |
 | Network | `https://api.mistral.ai`, `https://auth.mistral.ai` for OIDC, and the console origin for legacy key sign-in |
 
-Scope is one account holder using their own Vibe plan. Membership is the live
+Scope is one account holder per sign-in using their own Vibe plan; OMP pools
+several sign-ins of one provider, so several accounts or workspaces can be
+stored and routed between. Membership is the live
 seat roster by default, with reviewed enrichment and `MISTRAL_VIBE_LIVE_MODELS=0`
 as the static opt-out; prices and policy are in
 [docs/models.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/models.md).

@@ -581,7 +581,7 @@ test("a reset on the rotating POST is attempted once and never replayed", async 
   await settled.promise;
   expect(error).toBeInstanceOf(Error);
   expect(error.message).toBe(
-    "Vibe plan refresh token cannot be used (invalid_grant: the token endpoint gave no usable answer; the token may already be spent, so it is not sent again) — run /login mistral-vibe again",
+    "Vibe plan refresh failed (the token endpoint gave no usable answer); the refresh token was not consumed, so OMP retries it later.",
   );
   expect(error.message).not.toContain("ECONNRESET");
   expect(error.message).not.toContain("127.0.0.1");

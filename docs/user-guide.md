@@ -278,6 +278,28 @@ for browser/device OIDC.
 Credentials live in OMP's store; the local caches hold no token. The proxy has its
 own `--privacy` flag. See [SECURITY.md](../SECURITY.md).
 
+## Several accounts or workspaces
+
+OMP pools credentials per provider and routes between them, so one profile can
+hold more than one `mistral-vibe` sign-in. Run `/login mistral-vibe` again for
+each account, or for another workspace of the same account: a sign-in is filed
+under its subject and workspace, so a second workspace adds a row instead of
+replacing the first, and signing in to the same workspace again replaces that
+row. Pasted API keys are separate rows too, filed by a digest of the key.
+
+What OMP does with the rows:
+
+| Behaviour | Detail |
+|---|---|
+| Selection | A session sticks to its row while the row is usable; sessions spread across rows by session id |
+| Per-row meters | Each row's seat meter is probed, so `/usage` shows a column per account and `/mistral-vibe status` follows the session's row |
+| Failover | A 401, a 402 or a usage-limit 429 moves the turn to a sibling row, and that row is parked for the reset the server names |
+| Dead grant | A row whose grant cannot be refreshed is disabled; the others keep working |
+
+`/logout` lists the rows and removes the one you choose. `/session pin` holds a
+session to one row; `/session unpin` releases it. Use `status` to see which row
+the session is using and its own meter.
+
 ## Logout and uninstall
 
 ```text
@@ -304,11 +326,9 @@ Remove-Item "$env:USERPROFILE\.omp\mistral-vibe-ui.json" -ErrorAction SilentlyCo
 ```
 
 `mistral-vibe-*` covers the tenant, quota and catalogue caches, the catalogue
-coordination file `mistral-vibe-catalog.sqlite`, the status-row preferences, and
-refresh markers
-`mistral-vibe-refresh-quarantine.*.json`. Delete the refresh markers only after
-`/logout`; while a credential is stored they stop a possibly spent grant from
-being sent again.
+coordination file `mistral-vibe-catalog.sqlite`, and the status-row preferences.
+Builds before 0.4.1 also left `mistral-vibe-refresh-quarantine.*.json` markers,
+which nothing reads now; remove them after `/logout`.
 
 | Step | Effect |
 |---|---|

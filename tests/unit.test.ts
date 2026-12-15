@@ -42,6 +42,7 @@ import {
   rememberCredentialTenant,
   planHeaders,
   pruneCacheSiblings,
+  resetRefreshBackoff,
   readQuota,
   refreshPlan,
   refreshQuota,
@@ -134,6 +135,7 @@ beforeEach(() => {
   process.env.MISTRAL_VIBE_CATALOG = join(cacheDir, "catalog.json");
   resetCatalogueState();
   resetOidcCaches();
+  resetRefreshBackoff();
 });
 
 afterEach(() => {

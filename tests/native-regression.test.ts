@@ -101,10 +101,12 @@ test("native wrapper delegates once, composes onPayload, and keeps each selected
   const context = { messages: [] };
   let payloadCalls = 0;
   for (const key of ["oauth-a", "oauth-b", "plain-key"]) {
-    stream(model, context, { apiKey: key, sessionId: "native-session", cacheRetention: "none", onPayload: () => {
-      payloadCalls++;
-      return { ...body("low"), messages: [{ role: "user" }, { role: "assistant", reasoning_content: "strip" }] };
-    } });
+    stream(model, context, {
+      apiKey: key, sessionId: "native-session", cacheRetention: "none", onPayload: () => {
+        payloadCalls++;
+        return { ...body("low"), messages: [{ role: "user" }, { role: "assistant", reasoning_content: "strip" }] };
+      }
+    });
   }
   expect(captured).toHaveLength(3);
   for (const [index, [, , options]] of captured.entries()) {
@@ -193,17 +195,20 @@ for (const payg of [false, true, undefined, "false"]) {
   });
 }
 
-test("usage opts into request-key aggregation and last-good retention", () => {
-  expect(planUsageProvider.usesRequestKey).toBe(true);
+test("usage probes every pooled row and keeps its last good report", () => {
+  // Per-row probes: OMP routes between accounts, so each seat needs its own meter.
+  expect(planUsageProvider.usesRequestKey).toBeUndefined();
   expect(planUsageProvider.retainLastGoodOnFailure).toBe(true);
 });
 
 test("OAuth usage scopes identity and never substitutes an ambient tenant", async () => {
   rememberCredentialTenant("oauth-other", tenantB);
   const headers: Headers[] = [];
-  const report = await planUsageProvider.fetchUsage({ provider: PLAN_PROVIDER_ID, credential: {
-    type: "oauth", accessToken: "oauth-selected", accountId: "account-a", orgId: "org-a", projectId: "ws-a",
-  } }, { fetch: usageFetch(false, headers) });
+  const report = await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID, credential: {
+      type: "oauth", accessToken: "oauth-selected", accountId: "account-a", orgId: "org-a", projectId: "ws-a",
+    }
+  }, { fetch: usageFetch(false, headers) });
   expect(report?.limits[0].scope).toMatchObject({ accountId: "account-a", orgId: "org-a", projectId: "ws-a" });
   for (const header of headers) expect(header.get("x-external-organization-id")).toBe("org-a");
   let calls = 0;
@@ -222,12 +227,16 @@ test("usage respects abort and endpoint/profile identity changes", async () => {
   expect(usageCredentialKey("synthetic-key")).not.toBe(key);
   let calls = 0;
   const noFetch = async () => { calls++; throw new Error("must not fetch"); };
-  expect(await planUsageProvider.fetchUsage({ provider: PLAN_PROVIDER_ID, baseUrl: "http://127.0.0.1:2/v1", credential: {
-    type: "api_key", apiKey: "synthetic-key",
-  } }, { fetch: noFetch })).toBeNull();
-  await expect(planUsageProvider.fetchUsage({ provider: PLAN_PROVIDER_ID, signal: AbortSignal.abort(), credential: {
-    type: "api_key", apiKey: "synthetic-key",
-  } }, { fetch: noFetch })).rejects.toThrow();
+  expect(await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID, baseUrl: "http://127.0.0.1:2/v1", credential: {
+      type: "api_key", apiKey: "synthetic-key",
+    }
+  }, { fetch: noFetch })).toBeNull();
+  await expect(planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID, signal: AbortSignal.abort(), credential: {
+      type: "api_key", apiKey: "synthetic-key",
+    }
+  }, { fetch: noFetch })).rejects.toThrow();
   expect(calls).toBe(0);
 });
 
@@ -239,15 +248,27 @@ test("footer reads native cache, invalidates only matching disabled credential, 
   let selected: string | undefined = "selected-key";
   let reportsRead = 0;
   const quota = { usedPercent: 25, budget: 100, currency: "USD", resetAt: "", payg: false, fetchedAt: 1 };
-  plugin({ registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined, registerCommand: () => {}, on: (event: string, handler: typeof handlers[string]) => {
-    handlers[event] = handler;
-  } } as never);
-  const ctx = { hasUI: true, ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } }, modelRegistry: {
-    getApiKeyForProvider: async () => selected,
-    authStorage: { usage: { reports: async () => { reportsRead++; return [{ provider: PLAN_PROVIDER_ID, limits: [], fetchedAt: 1, metadata: {
-      credentialId: 42, credentialKey: usageCredentialKey("selected-key"), vibeQuota: quota,
-    } }]; } } },
-  } };
+  plugin({
+    registerProvider: () => { }, registerFlag: () => { }, getFlag: () => undefined, registerCommand: () => { }, on: (event: string, handler: typeof handlers[string]) => {
+      handlers[event] = handler;
+    }
+  } as never);
+  const ctx = {
+    hasUI: true, ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } }, modelRegistry: {
+      getApiKeyForProvider: async () => selected,
+      authStorage: {
+        usage: {
+          reports: async () => {
+            reportsRead++; return [{
+              provider: PLAN_PROVIDER_ID, limits: [], fetchedAt: 1, metadata: {
+                credentialId: 42, credentialKey: usageCredentialKey("selected-key"), vibeQuota: quota,
+              }
+            }];
+          }
+        }
+      },
+    }
+  };
   await handlers.session_start({}, ctx);
   expect(status).toContain("25.00%");
   await handlers.credential_disabled({ provider: PLAN_PROVIDER_ID, credentialId: 99 }, ctx);
@@ -276,7 +297,7 @@ test("cached usage survives access rotation only for the selected credential and
     },
   };
   plugin({
-    registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined, registerCommand: () => {},
+    registerProvider: () => { }, registerFlag: () => { }, getFlag: () => undefined, registerCommand: () => { },
     on: (event: string, handler: typeof handlers[string]) => { handlers[event] = handler; },
   } as never);
   const ctx = {
@@ -321,7 +342,7 @@ test("a pending usage read cannot paint a workspace that the same credential jus
     },
   };
   plugin({
-    registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined, registerCommand: () => {},
+    registerProvider: () => { }, registerFlag: () => { }, getFlag: () => undefined, registerCommand: () => { },
     on: (event: string, handler: typeof handlers[string]) => { handlers[event] = handler; },
   } as never);
   const ctx = {
@@ -329,10 +350,14 @@ test("a pending usage read cannot paint a workspace that the same credential jus
     ui: { setStatus: (_key: string, value: string | undefined) => { status = value; } },
     modelRegistry: {
       getApiKeyWithCredentialForProvider: async () => ({ apiKey: access, credentialId: 42 }),
-      authStorage: { usage: { reports: async () => {
-        if (switchDuringRead) rememberCredentialTenant(access, tenantB);
-        return [report];
-      } } },
+      authStorage: {
+        usage: {
+          reports: async () => {
+            if (switchDuringRead) rememberCredentialTenant(access, tenantB);
+            return [report];
+          }
+        }
+      },
     },
   };
   rememberCredentialTenant(access, tenantA);
@@ -369,7 +394,7 @@ test("empty native reports never bypass host refresh policy or revive scoped dis
   }) as typeof fetch;
   try {
     plugin({
-      registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined,
+      registerProvider: () => { }, registerFlag: () => { }, getFlag: () => undefined,
       registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
       on: (event: string, handler: typeof hooks[string]) => { hooks[event] = handler; },
     } as never);
@@ -416,13 +441,13 @@ for (const stalled of ["credential", "reports"] as const) {
     const key = Promise.withResolvers<string>();
     const reports = Promise.withResolvers<unknown[]>();
     plugin({
-      registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined,
+      registerProvider: () => { }, registerFlag: () => { }, getFlag: () => undefined,
       registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
-      on: () => {},
+      on: () => { },
     } as never);
     const ctx = {
       hasUI: true,
-      ui: { setStatus: (_key: string, value: string | undefined) => { status = value; }, notify: () => {} },
+      ui: { setStatus: (_key: string, value: string | undefined) => { status = value; }, notify: () => { } },
       modelRegistry: {
         getApiKeyForProvider: () => stalled === "credential" ? key.promise : Promise.resolve("selected-key"),
         authStorage: { usage: { reports: () => { reportReads++; return reports.promise; } } },
@@ -432,9 +457,13 @@ for (const stalled of ["credential", "reports"] as const) {
     expect(status).toBeUndefined();
     expect(reportReads).toBe(stalled === "reports" ? 1 : 0);
     key.resolve("selected-key");
-    reports.resolve([{ metadata: { credentialKey: usageCredentialKey("selected-key"), vibeQuota: {
-      usedPercent: 99, budget: 150, currency: "USD", resetAt: "", fetchedAt: Date.now(),
-    } } }]);
+    reports.resolve([{
+      metadata: {
+        credentialKey: usageCredentialKey("selected-key"), vibeQuota: {
+          usedPercent: 99, budget: 150, currency: "USD", resetAt: "", fetchedAt: Date.now(),
+        }
+      }
+    }]);
     await Promise.resolve();
     await Promise.resolve();
     expect(status).toBeUndefined();
@@ -451,14 +480,14 @@ for (const style of ["mini", "full"]) {
     const quota = { usedPercent: 100, budget: 150, currency: "USD", resetAt: "", fetchedAt: Date.now(), payg: undefined as boolean | undefined };
     process.env.MISTRAL_VIBE_BAR = style;
     plugin({
-      registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined,
+      registerProvider: () => { }, registerFlag: () => { }, getFlag: () => undefined,
       registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
-      on: () => {},
+      on: () => { },
     } as never);
     const ctx = {
       hasUI: true,
       ui: {
-        notify: () => {},
+        notify: () => { },
         setStatus: (_key: string, value: string | undefined) => { status = value; },
         theme: { fg: (color: string, value: string) => { colors.push([color, value]); return value; } },
       },
@@ -485,9 +514,9 @@ test("doctor reports status codes without echoing upstream bodies or identifiers
   const plugin = (await import("../extensions/index.js")).default;
   let command: ((args: string, ctx: unknown) => Promise<string>) | undefined;
   plugin({
-    registerProvider: () => {}, registerFlag: () => {}, getFlag: () => undefined,
+    registerProvider: () => { }, registerFlag: () => { }, getFlag: () => undefined,
     registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
-    on: () => {},
+    on: () => { },
   } as never);
   const originalFetch = globalThis.fetch;
   try {
@@ -525,15 +554,21 @@ test("caller payload overrides survive even when equal to local planning default
     headers: { ...provider.headers },
   } as Parameters<typeof native>[0];
   const context = { messages: [] };
-  stream(model, context, { apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
-    ...body("low"), max_tokens: model.maxTokens,
-  }) });
-  stream(model, context, { apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
-    ...body("low"), max_tokens: 64,
-  }) });
-  stream(model, context, { apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
-    ...body("low"), max_tokens: 128_000,
-  }) });
+  stream(model, context, {
+    apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
+      ...body("low"), max_tokens: model.maxTokens,
+    })
+  });
+  stream(model, context, {
+    apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
+      ...body("low"), max_tokens: 64,
+    })
+  });
+  stream(model, context, {
+    apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
+      ...body("low"), max_tokens: 128_000,
+    })
+  });
   const policyOverride = await captured[0][2]?.onPayload?.(body("low"));
   const explicit = await captured[1][2]?.onPayload?.(body("low"));
   const published = await captured[2][2]?.onPayload?.(body("low"));
@@ -658,14 +693,14 @@ test("the extension registers the explicit cap flag under its public CLI spellin
   let name: string | undefined;
   let options: { description?: string; type: string } | undefined;
   plugin({
-    registerProvider: () => {},
+    registerProvider: () => { },
     registerFlag: (flag: string, definition: { description?: string; type: string }) => {
       name = flag;
       options = definition;
     },
     getFlag: () => undefined,
-    registerCommand: () => {},
-    on: () => {},
+    registerCommand: () => { },
+    on: () => { },
   } as never);
   expect(name).toBe("mistral-vibe-max-tokens");
   expect(options).toEqual({
@@ -747,7 +782,7 @@ test("native wrapper forwards lifecycle controls and reuses one composed payload
   const stall = new AbortController();
   let responses = 0;
   const onResponse = () => { responses += 1; };
-  const onProviderRetry = () => {};
+  const onProviderRetry = () => { };
   stream(model, { messages: [] }, {
     apiKey: "plain-key", sessionId: "lifecycle", signal: abort.signal, stallSignal: stall.signal,
     onResponse, onProviderRetry, maxHttpAttempts: 2,
@@ -793,12 +828,16 @@ test("turn identity follows the newest user message instead of a call count", ()
     .not.toBe(userTurnId([image(10, "image/png", "BBBB")], "identity-session"));
   expect(userTurnId([image(10, "image/png", "AAAA")], "identity-session"))
     .not.toBe(userTurnId([image(10, "image/jpeg", "AAAA")], "identity-session"));
-  expect(userTurnId([{ role: "user", timestamp: 10, content: [
-    { type: "text", text: "ab" }, { type: "text", text: "c" },
-  ] }], "identity-session"))
-    .not.toBe(userTurnId([{ role: "user", timestamp: 10, content: [
-      { type: "text", text: "a" }, { type: "text", text: "bc" },
-    ] }], "identity-session"));
+  expect(userTurnId([{
+    role: "user", timestamp: 10, content: [
+      { type: "text", text: "ab" }, { type: "text", text: "c" },
+    ]
+  }], "identity-session"))
+    .not.toBe(userTurnId([{
+      role: "user", timestamp: 10, content: [
+        { type: "text", text: "a" }, { type: "text", text: "bc" },
+      ]
+    }], "identity-session"));
   expect(userTurnId([{ role: "user", timestamp: 20, synthetic: true, content: "summary a" }], "identity-session"))
     .not.toBe(userTurnId([{ role: "user", timestamp: 20, synthetic: true, content: "summary b" }], "identity-session"));
   expect(userTurnId([text(10, "hi")], "other-session")).not.toBe(first);

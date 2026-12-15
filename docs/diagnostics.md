@@ -84,8 +84,8 @@ allowance a turn would bill. They also never refresh: an expired token reads as
 | `No API key found for mistral-vibe`, clears within five minutes | OMP blocked the provider after a refresh failed without spending the grant | Wait for the block to expire |
 | `No API key found for mistral-vibe`, does not clear | OMP disabled the credential after a definitive refresh failure (the rows below) | One `/login` |
 | `Vibe plan refresh rejected (invalid_grant) — run /login mistral-vibe again` | The token endpoint definitively rejected the grant | `/login`; retrying the same credential cannot succeed |
-| `Vibe plan refresh token cannot be used (invalid_grant: <reason>) — run /login mistral-vibe again` | The grant may already be spent (no answer, a non-token reply, an unreadable body, an earlier unconfirmed attempt) or has no issuer binding. OMP disables the credential instead of retrying it | Check connectivity, then `/login`. This is not proof the grant was killed; the client did not replay it |
-| `Vibe plan refresh failed (<code>); the refresh token was not consumed, so OMP retries it later.` | Discovery, signing keys, a refused connection, or a 4xx refusal without `invalid_grant` (rate limit, firewall page) | Wait; OMP retries after its five-minute block. Persisting: check connectivity and the issuer |
+| `Vibe plan refresh token cannot be used (invalid_grant: <reason>) — run /login mistral-vibe again` | The verdict cannot change: the token endpoint refused the grant, or the stored credential has no issuer binding or subject. OMP disables the credential instead of retrying it | `/login`; this is the only failure that needs one |
+| `Vibe plan refresh failed (<code>); the refresh token was not consumed, so OMP retries it later.` | Discovery, signing keys, a refused connection, a 4xx without `invalid_grant` (rate limit, firewall page), a 5xx, or an answer the plugin could not read. The grant may or may not have been spent | Wait; OMP retries after its five-minute block, and a spent grant then answers `invalid_grant`. Persisting: check connectivity and the issuer |
 | `Vibe tenant is not cached (<detail>). Run /login mistral-vibe again; the refresh token was not used.` | The tenant could not be read, so the refresh was not attempted | `/login`; the stored refresh token is still usable |
 | `Billing unknown — run /login` in `status` | No live meter and no readable cache | Not an error: a meter read never fails a session |
 
@@ -193,26 +193,22 @@ order is deliberate and the failure is reported without spending the token:
 Vibe tenant is not cached (<detail>). Run /login mistral-vibe again; the refresh token was not used.
 ```
 
-Before every token POST the provider writes
-`mistral-vibe-refresh-quarantine.<grant>.json` in the profile directory. The name
-is a digest of the grant and its binding, never the token, so the same grant maps
-to the same file whichever workspace the refresh resolves. Until a fresh sign-in
-removes it, a grant whose outcome was not confirmed is never sent again; the
-plugin reports it as `invalid_grant` and OMP disables the credential. Do not
-delete a marker or copy the old grant to another profile to bypass it. A refusal
-that left the grant unspent removes its marker at once. After a rotation the old
-grant's marker records its replacement and is removed when that replacement
-refreshes. Files left by other profiles or a logged-out account are inert; once
-`/logout` removed every `mistral-vibe` credential, they can be deleted. Earlier
-builds wrote one `<account>` file per workspace; it is still honoured and removed
-by sign-in. A read-only profile directory must be made writable before refresh.
+The plugin writes nothing about a refresh attempt: OMP's own lease, row re-read
+and compare-and-set persistence are the guard, and its built-in providers add no
+local record either. Builds before 0.4.1 wrote
+`mistral-vibe-refresh-quarantine.*.json` markers in the profile directory; they
+are no longer read, and a stale one can be deleted once `/logout` removed the
+`mistral-vibe` credentials. Do not copy a possibly spent grant to another profile
+to retry it: the issuer's `invalid_grant` is the only honest verdict, and one
+retry after OMP's block is what obtains it.
 
-A refresh that fails without spending the grant makes OMP block the provider for
-five minutes, with scope `oauth-refresh-failure`. While the block is active, OMP
+A refresh failure that leaves the grant usable makes OMP block that row for five
+minutes, with scope `oauth-refresh-failure`. While the block is active, OMP
 answers `No API key found for mistral-vibe` without calling Mistral. The block
 lapses on its own: wait five minutes, or sign in again, which replaces the
 credential and clears the block. A definitive failure (`invalid_grant`) instead
-disables the credential; only `/login` recovers it.
+disables the credential; only `/login` recovers it. With several rows stored, the
+block is per row, so OMP routes the turn to a sibling account.
 
 Optional, with the `sqlite3` command-line tool installed, inspect the rows:
 
