@@ -401,22 +401,24 @@ export function createPlanProvider(stream?: NonNullable<ProviderHooks["stream"]>
  * subject, so the key's digest names it and a second paste replaces it.
  */
 export function identifyCredential<T extends PlanCredentials | string>(credentials: T): T {
+  // A fresh host signature may hand the login a bare key; it has no row identity.
   if (typeof credentials === "string") return credentials;
-  const accountId = credentials.mode === "api_key"
-    ? `api-key:${createHash("sha256").update(credentials.access).digest("hex").slice(0, 16)}`
-    : typeof credentials.subject === "string" && credentials.subject !== ""
-      ? credentials.tenant?.workspaceId
-        ? `${credentials.subject}:${credentials.tenant.workspaceId}`
-        : credentials.subject
+  const stored = credentials as PlanCredentials;
+  const accountId = stored.mode === "api_key"
+    ? `api-key:${createHash("sha256").update(stored.access).digest("hex").slice(0, 16)}`
+    : typeof stored.subject === "string" && stored.subject !== ""
+      ? stored.tenant?.workspaceId
+        ? `${stored.subject}:${stored.tenant.workspaceId}`
+        : stored.subject
       : undefined;
   return {
-    ...credentials,
+    ...stored,
     ...(accountId ? { accountId } : {}),
-    ...(credentials.tenant ? {
-      orgId: credentials.tenant.organizationId,
-      projectId: credentials.tenant.workspaceId,
+    ...(stored.tenant ? {
+      orgId: stored.tenant.organizationId,
+      projectId: stored.tenant.workspaceId,
     } : {}),
-  };
+  } as T;
 }
 
 /** The session identity the requests carry; the hook stamps it per call. */
