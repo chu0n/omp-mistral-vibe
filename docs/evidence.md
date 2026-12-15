@@ -1142,26 +1142,41 @@ account. Both statements are recorded; neither cancels the other.
 
 ## R40 Vibe 3.2.4 live request capture, 2026-12-16
 
-- **Method:** the shipped 3.2.4 client (`vibe -p`) pointed at a local reverse
-  proxy with a temporary `VIBE_HOME`; the proxy forwarded to
-  `https://api.mistral.ai` and logged both directions. One turn, connectors off,
-  a third-party API key. The account's monthly included API usage was exhausted,
-  so the upstream answered `402` after accepting the body; the request is
-  observed, the response is the vendor's refusal.
+- **Method:** the shipped 3.2.4 client (`vibe -p`) behind a local reverse proxy
+  that forwarded to `https://api.mistral.ai` and logged both directions. Two
+  setups: a temporary `VIBE_HOME` with a custom provider and an explicit env key,
+  and the real home with a trusted project `.vibe/config.toml` overriding
+  `api_base`. The first reached the vendor and got `402` (its monthly included API
+  usage is exhausted); the second refused to send credentials to the non-Mistral
+  origin (`401 Missing or unsupported credentials`), the same rule this plugin
+  enforces.
 - **Request observed:** `POST /v1/chat/completions` with `model`, `messages`,
   `stream: true`, `stream_options: {include_usage: true}`, `temperature: 1`,
-  `reasoning_effort`, and `tools` (13). 51,119 bytes: a 31,534-byte system
-  message and one user message. No `metadata`, no `x-affinity`, no
+  `reasoning_effort`, and `tools` (13). Bodies of 51,119 and 52,556 bytes, both
+  dominated by a ~31 KB system message. No `metadata`, no
   `parallel_tool_calls` (even with tools), no `top_p` (temperature 1 is an
-  override, so the harness sends none), no `prompt_cache_key`.
+  override, so none is sent), no `prompt_cache_key`.
+- **Identity:** the model-server path sent `user-agent: Mistral-Vibe/3.2.4` and a
+  per-launch `x-affinity`; the TUI binary carries
+  `mistral-client-python/Mistral-Vibe/3.2.4`, which is what the plugin claims.
+  Only the generic-provider path omitted `x-affinity`.
+- **Not adopted:** `stream_options.stream_tool_calls`, seen in one capture. OMP
+  parses standard tool-call deltas and owns that framing, so a vendor-specific
+  switch would risk changing the stream for no gain. Also not adopted: the
+  harness `user-agent`, which differs from the TUI string the plugin uses.
+- **Billing:** an API-key call shaped like a third-party client was refused with
+  "monthly included API usage is used up", while the official CLI kept answering.
+  Billing attribution is the vendor's; the request identity is the only difference
+  observed here.
 - **Catalogue:** with a non-platform provider the CLI does not fetch
   `/model-catalog`. The platform path was captured separately against the shipped
   client: `GET /v1/model-catalog?surface=vibe-code` with `Authorization` and both
   tenant headers, `Accept: */*`; the parser keeps `requires` and `group`, which
   the plugin already treats as ineligible.
-- **Corrected:** the plugin deleted `stream_options` and kept
-  `parallel_tool_calls` when tools were present. 3.2.4 does the opposite. Both
-  now follow the capture; `MISTRAL_VIBE_VERSION` reports `3.2.4`.
+- **Adopted:** the plugin deleted `stream_options` and kept
+  `parallel_tool_calls` when tools were present; 3.2.4 does the opposite, so the
+  stream's usage chunk is requested and `parallel_tool_calls` is not sent.
+  `MISTRAL_VIBE_VERSION` reports `3.2.4`.
 - **Not established:** a `200` seat-path response and stream, because the API key
   is metered separately from the seat and its usage is exhausted. Streamed
   content, tool-call deltas and usage-chunk handling still rest on the vendors'
