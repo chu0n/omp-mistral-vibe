@@ -8,6 +8,11 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-16
+
+Commits: [`57ae386`](https://github.com/chu0n/omp-mistral-vibe/commit/57ae38630b08eb9a0e6b8354e528e6b5f37a6adc), [`c5249ed`](https://github.com/chu0n/omp-mistral-vibe/commit/c5249edc4d9d8b673909883ac6dd6ee49d1adc44), [`85976a1`](https://github.com/chu0n/omp-mistral-vibe/commit/85976a1321183d49756283269fe4e0ea2eed4d05), [`3367cf8`](https://github.com/chu0n/omp-mistral-vibe/commit/3367cf80154bd0818bcee64852e5c7b39bae9041), [`ff1d8a8`](https://github.com/chu0n/omp-mistral-vibe/commit/ff1d8a8afdd10655253242032f7433ac4a13a18b)
+Commits: [`d349587`](https://github.com/chu0n/omp-mistral-vibe/commit/d349587dc5d88cd7edbc95fff4c211e02957b95a), [`ee62321`](https://github.com/chu0n/omp-mistral-vibe/commit/ee6232116c8f30423e8db69da4bd1aafafa6e7c6), [`9972b0a`](https://github.com/chu0n/omp-mistral-vibe/commit/9972b0a35b2e87e587b3cf1d2dc4493c3ac98d19), [`6621b78`](https://github.com/chu0n/omp-mistral-vibe/commit/6621b78ae1ae731103d4141e18950fa544e26510), [`8b929df`](https://github.com/chu0n/omp-mistral-vibe/commit/8b929df2c168a12302125f97b649c8e4f2019595)
+
 ### Fixed
 
 - Sampling follows the host: a provider-default temperature stays omitted
