@@ -76,7 +76,8 @@ pi.registerProvider("mistral-vibe", {
 Stock `19.7.0` does not expose a cache scope for a custom provider.
 The account-aware `discoverModels` override wraps existing built-in managers,
 not the manager installed by the custom provider's `fetchDynamicModels`; a 19.7.0
-probe confirmed a custom provider's `discoverModels` is never called ([R42](evidence.md#r42-omp-1970-extension-capability-probes-2026-12-16)).
+probe confirmed a custom provider's `discoverModels` is never called, though the
+same hook runs for a built-in provider ([R42](evidence.md#r42-omp-1970-extension-capability-probes-2026-12-16)).
 
 Handler signatures are looser in practice than the types suggest. The host calls
 `login` as `(providerId, callbacks)`, and a host that passes only callbacks also

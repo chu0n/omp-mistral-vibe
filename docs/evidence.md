@@ -1236,9 +1236,12 @@ account. Both statements are recorded; neither cancels the other.
   fetched row. A provider with only `discoverModels` produced no discovery at
   all. Source agrees: `#withRuntimeDiscovery` wraps descriptor-created options
   (`model-registry.ts` 4189, 4311), runtime managers are appended separately
-  (4354) and take precedence over built-in descriptors (4268, 4342). The hook
-  remains limited to built-in providers; using it for the seat would mean
-  replacing the built-in `mistral` provider, which this plugin does not do.
+  (4354) and take precedence over built-in descriptors (4268, 4342).
+  The hook itself is live for built-in providers: with the model cache removed,
+  a fresh session called an overlay's `discoverModels:mistral` with
+  `accounts=0` and used its rows. Using it for the seat would mean registering
+  the built-in `mistral` provider itself, which would replace that provider's
+  roster for every user; this plugin does not do that.
 - **`searchSelect` is reachable inside provider login:** the session hook stored
   `ctx.ui` (`ui=object searchSelect=function`), and a provider login then called
   `ui.searchSelect` with the documented source object. The picker rendered over
@@ -1249,9 +1252,17 @@ account. Both statements are recorded; neither cancels the other.
   itself renders every `OAuthPrompt` as a text field, so the cached session UI is
   the only path to a native picker.
 - **`/reload-plugins`:** the host answers "Extension hooks and tools are
-  unchanged; restart omp to apply their changes", and the command reloads skills,
-  commands, agents and MCP only. TUI automation did not reliably type commands
-  after the reload, so no runtime claim beyond the host's own message is made.
+  unchanged; restart omp to apply their changes". `reloadTuiPluginState` clears
+  plugin roots and caches and refreshes agent discovery, skills, slash commands
+  and MCP; it never re-imports an extension module. TUI automation did not
+  reliably type commands after the reload, so the source and the host's own
+  message carry this conclusion.
+- **Other hooks, inspected and not adopted:** `rules` feeds the catalog's
+  directive axes (`requires-native-tools` and peers), none of which describe
+  Mistral chat; `credentials` is a `CredentialSource` for lending logins from an
+  external store, which conflicts with this plugin's rule that it never borrows
+  CLI credentials; `remoteCompaction` is forward-only config that no built-in
+  descriptor sets and Mistral exposes no server-side compaction endpoint.
 - **Result:** the sign-in accept step uses the session picker when present,
   keeps the numbered prompt as the fallback, and treats a cancelled picker as a
   cancelled sign-in.
