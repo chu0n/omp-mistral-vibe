@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +25,13 @@ import {
   tenantForAccess,
 } from "../extensions/lib/plan.js";
 import { startFakeIssuer } from "./fixtures/oidc.mjs";
+
+mock.module("@oh-my-pi/pi-ai/providers/register-builtins", () => ({
+  streamOpenAICompletions: () => { throw new Error("Unit tests must not invoke inference"); },
+}));
+mock.module("@oh-my-pi/pi-ai", () => ({
+  createAssistantMessageEventStream: () => { throw new Error("Unit tests must not invoke inference"); },
+}));
 
 /** The browser and device paths return credentials; a string is a pasted API key. */
 function oidcCredentials(result: PlanCredentials | string): PlanCredentials {
@@ -757,14 +764,38 @@ test("browser login accepts a hidden budget but rejects identity, catalogue and 
       { id: "ws-2", organization_id: "org-2", name: "Beta" },
     ],
   };
+  // The session handler installs the host UI; a provider login then reaches it.
   let pickerLabels: string[] = [];
-  setLoginWorkspaceUi({
-    searchSelect: async (_title, source) => {
-      const page = await source.search("");
-      pickerLabels = page.items.map(item => item.label);
-      return page.items[1]!.value;
+  const { default: plugin } = await import("../extensions/index.js");
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  plugin({
+    on: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler),
+    registerProvider: () => { },
+    registerCommand: () => { },
+    registerFlag: () => { },
+    getFlag: () => undefined,
+    getThinkingLevel: () => "high",
+  } as never);
+  const previousLiveModels = process.env.MISTRAL_VIBE_LIVE_MODELS;
+  process.env.MISTRAL_VIBE_LIVE_MODELS = "0";
+  await handlers.get("session_start")!({}, {
+    hasUI: true,
+    ui: {
+      setStatus: () => { },
+      notify: () => { },
+      searchSelect: async (_title: string, source: {
+        search: (query: string) => Promise<{ items: Array<{ value: unknown; label: string }> }>;
+      }) => {
+        const page = await source.search("");
+        pickerLabels = page.items.map(item => item.label);
+        return page.items[1]!.value;
+      },
     },
+    modelRegistry: { authStorage: { credentials: { list: () => [] } } },
+    cwd: process.cwd(),
   });
+  if (previousLiveModels === undefined) delete process.env.MISTRAL_VIBE_LIVE_MODELS;
+  else process.env.MISTRAL_VIBE_LIVE_MODELS = previousLiveModels;
   prompts.length = 0;
   const picked = await run({ workspaces: twoWorkspaces });
   expect(oidcCredentials(picked).tenant).toMatchObject({ organizationId: "org-2", workspaceId: "ws-2" });
