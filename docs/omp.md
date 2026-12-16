@@ -263,6 +263,26 @@ The API's assistant schema has no `reasoning_content`, and a replayed one is
 rejected. The shaper deletes it from every message; reasoning replay travels inside
 `content` as a typed part.
 
+## Tool, image and structured-output parity
+
+The provider edits only fields the vendor's schema rejects or the CLI fixes:
+`metadata`, `session_id`, `temperature`, `top_p` at zero, `reasoning_effort`,
+and the removal of `parallel_tool_calls`, `prompt_cache_key`, `thinking` and
+per-message `reasoning_content`. Tools, `tool_choice`, `response_format`, image
+parts, `tool_calls`, stop sequences and every other host field pass through
+untouched. A unit test pins that boundary.
+
+Live checks on OMP 19.7.0 with a real seat:
+
+| Host feature | Observed |
+|---|---|
+| Several tool calls in one assistant message | `mistral-large-4-0` returned two `bash` calls; both executed, then `TWO-DONE` |
+| Thinking plus a tool call, then a replayed turn | `reasoningTokens` 142 and 12, thinking blocks present, tool ran, no `reasoning_content` rejection |
+| Image input | a 64×64 red PNG answered `red` |
+| Image returned by a tool | `read` on the PNG answered `red` |
+| `--output-schema` | `yield` retried two malformed shapes, then submitted `{"color":"red"}` and the run succeeded |
+| Cost and cache accounting | paid turn reported cost and `cacheRead` 10 752; the seat budget moved, the API budget did not |
+
 ## Headers
 
 Provider headers carry the Vibe user agent and the request's host session id in

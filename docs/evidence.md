@@ -1328,3 +1328,30 @@ account. Both statements are recorded; neither cancels the other.
   `cacheRead` 10 752. `/v1/billing/budget` moved `vibe_budget` used from
   123.457659534 to 123.474475862 USD (82.305106% to 82.316317%) while
   `api_budget` stayed 15/15 (100%), so the turn billed the seat bucket.
+
+## R44 tool, image and structured-output parity, 2026-12-16
+
+- **Method:** the plugin was linked from this checkout, `--auto-approve` was
+  used, and each prompt exercised one host surface. The default profile's seat
+  credential carried the requests; the free model was used except where the
+  paid turn measured billing.
+- **Multiple tool calls:** `mistral-large-4-0` answered `toolUse` with two
+  `bash` calls in one message (cost 0.00118524 USD); both executions reported
+  `isError=false`, and the next assistant message answered `TWO-DONE`.
+- **Thinking with tools:** with `--thinking high`, the tool-use message carried
+  142 reasoning tokens and one thinking block, the tool ran, and the next
+  message carried 12 reasoning tokens and answered `THINK-DONE`. The replayed
+  turn was not rejected, so thinking parts in `content` and the absence of
+  `reasoning_content` are right.
+- **Images:** a generated 64×64 red PNG answered `red` both as a direct
+  attachment and as a `read` tool result (image inside the tool result).
+- **Structured output:** `--output-schema` produced three `yield` calls; the
+  host rejected the first two shapes with retry messages and accepted
+  `{"color":"red"}` on the third, so tool-result loops and schema retries work.
+- **Request shape:** a new unit test asserts that shaping keeps `tools`,
+  `tool_choice`, `response_format`, image parts and `tool_calls`, deletes only
+  `reasoning_content` and `thinking`, and leaves the rest of the body alone.
+  The live runs match that test.
+- **Model projection:** the fields `projectLiveModels` replaces are the ones a
+  host-built bootstrap row cannot know for this provider; the live checks above
+  cover the host behaviors those fields steer (tools, images, thinking, cache).

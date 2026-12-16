@@ -71,6 +71,32 @@ test("request effort wins over session effort and shaping leaves native cache po
     .toHaveProperty("stream_options", { include_usage: false });
 });
 
+test("shaping preserves the host's tools, images, tool calls and structured output", () => {
+  const image = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } };
+  const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object" } } }];
+  const toolCalls = [{ id: "call-1", type: "function", function: { name: "bash", arguments: "{}" } }];
+  const payload = {
+    ...body("low"),
+    thinking: { type: "enabled" },
+    tools,
+    tool_choice: "auto",
+    response_format: { type: "json_object" },
+    messages: [
+      { role: "user", content: [{ type: "text", text: "look" }, image] },
+      { role: "assistant", content: "", tool_calls: toolCalls, reasoning_content: "drop me" },
+      { role: "tool", tool_call_id: "call-1", content: "ok" },
+    ],
+  };
+  const shaped = shapeRequestBody(payload, "session") as typeof payload;
+  expect(shaped.tools).toEqual(tools);
+  expect(shaped.tool_choice).toBe("auto");
+  expect(shaped.response_format).toEqual({ type: "json_object" });
+  expect(shaped.messages[0]!.content[1]).toEqual(image);
+  expect(shaped.messages[1]!.tool_calls).toEqual(toolCalls);
+  expect(shaped.messages[1]).not.toHaveProperty("reasoning_content");
+  expect(shaped).not.toHaveProperty("thinking");
+});
+
 test("only reviewed none-capable models opt into native none-effort disable mode", () => {
   const provider = createPlanProvider();
   for (const model of reviewedCatalogue().models) {
