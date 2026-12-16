@@ -562,7 +562,7 @@ try {
     "--no-session", "--offline", "-p", "smoke",
     "--model", "mistral-vibe/vendor-new-model",
   ], live.env);
-  assert.equal(lastChatRequest(before).body.temperature, 1, "invalid catalogue default is ignored");
+  assert.equal("temperature" in lastChatRequest(before).body, false, "invalid catalogue default leaves the provider default");
   console.log("PASS default-live turn body contract and catalogue temperature");
 
   // Static registration keeps the full provider header contract.
@@ -577,7 +577,7 @@ try {
   assert.match(staticTurn.stdout, /smoke-ok/);
   const staticSent = lastChatRequest(before);
   assertTurnBody(staticSent);
-  assert.equal(staticSent.body.temperature, 1, "static rows do not inherit live defaults");
+  assert.equal("temperature" in staticSent.body, false, "static rows do not inherit live defaults");
   console.log("PASS static turn provider headers against local stub");
 
   // The public extension flag is the opt-in explicit cap: unlike the default
