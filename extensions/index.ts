@@ -17,6 +17,7 @@ import {
 } from "./lib/provider.js";
 import { catalogueStatus, type CatalogueStatus } from "./lib/catalog.js";
 import {
+  type LoginWorkspaceUi,
   cachedTenantForAccess,
   credentialTenant,
   persistPlanAudience,
@@ -24,6 +25,7 @@ import {
   planHeaders,
   configRoot,
   profileDir,
+  setLoginWorkspaceUi,
   readQuota,
   rememberPlanCredential,
   replaceCacheFile,
@@ -38,6 +40,9 @@ import { withLogo } from "./lib/branding.js";
 interface StatusUi {
   setStatus?: (key: string, text: string | undefined) => void;
   notify?: (message: string, type?: "info" | "warning" | "error") => void;
+  /** Present on a host that can draw the sign-in workspace picker. */
+  searchSelect?: LoginWorkspaceUi["searchSelect"];
+  select?: LoginWorkspaceUi["select"];
   theme?: {
     fg?: (color: string, text: string) => string;
     bg?: (color: string, text: string) => string;
@@ -230,9 +235,11 @@ export default function(pi: ExtensionAPI): void {
     if (ctx.hasUI) await paint(host);
   };
   pi.on("session_start", async (_event, ctx) => {
+    setLoginWorkspaceUi(ctx.hasUI ? ctx.ui : undefined);
     await startSession(ctx);
   });
   pi.on("session_switch", async (_event, ctx) => {
+    setLoginWorkspaceUi(ctx.hasUI ? ctx.ui : undefined);
     cancelPlanDiscovery();
     ++sessionRevision;
     ++displayRevision;
@@ -251,6 +258,7 @@ export default function(pi: ExtensionAPI): void {
     }
   });
   pi.on("session_shutdown", () => {
+    setLoginWorkspaceUi(undefined);
     cancelPlanDiscovery();
     ++sessionRevision;
     ++displayRevision;

@@ -18,11 +18,19 @@ import { startBrowserOidcLogin } from "../extensions/lib/browser-oidc.js";
 import {
   LOGIN_TEXT,
   assertPlanCredentialDestination,
+  type PlanCredentials,
   loginPlan,
   refreshPlan,
+  setLoginWorkspaceUi,
   tenantForAccess,
 } from "../extensions/lib/plan.js";
 import { startFakeIssuer } from "./fixtures/oidc.mjs";
+
+/** The browser and device paths return credentials; a string is a pasted API key. */
+function oidcCredentials(result: PlanCredentials | string): PlanCredentials {
+  if (typeof result === "string") throw new Error("expected OIDC credentials");
+  return result;
+}
 
 const CLIENT_ID = "client-1";
 const AUDIENCE = "https://api.test";
@@ -68,6 +76,7 @@ const ENV_KEYS = [
 const realEnv = { ...process.env };
 beforeEach(() => {
   resetOidcCaches();
+  setLoginWorkspaceUi(undefined);
 });
 afterEach(() => {
   for (const key of ENV_KEYS) {
@@ -739,6 +748,50 @@ test("browser login accepts a hidden budget but rejects identity, catalogue and 
   });
   await expect(run({ models: {} })).rejects.toThrow("catalogue");
   await expect(run({ budget: { detail: "Unauthorized" }, budgetStatus: 401 })).rejects.toThrow("budget");
+
+  // The session's picker replaces the numeric workspace prompt when the host
+  // exposes one, and a host without it still gets the select dialog.
+  const twoWorkspaces = {
+    workspaces: [
+      { id: "ws-1", organization_id: "org-1", name: "Alpha" },
+      { id: "ws-2", organization_id: "org-2", name: "Beta" },
+    ],
+  };
+  let pickerLabels: string[] = [];
+  setLoginWorkspaceUi({
+    searchSelect: async (_title, source) => {
+      const page = await source.search("");
+      pickerLabels = page.items.map(item => item.label);
+      return page.items[1]!.value;
+    },
+  });
+  prompts.length = 0;
+  const picked = await run({ workspaces: twoWorkspaces });
+  expect(oidcCredentials(picked).tenant).toMatchObject({ organizationId: "org-2", workspaceId: "ws-2" });
+  expect(pickerLabels).toEqual(["Alpha · org-1", "Beta · org-2"]);
+  expect(prompts.some(message => message.includes(LOGIN_TEXT.workspaceTitle))).toBe(false);
+
+  setLoginWorkspaceUi({ select: async (_title, labels) => labels[1]! });
+  prompts.length = 0;
+  const selected = await run({ workspaces: twoWorkspaces });
+  expect(oidcCredentials(selected).tenant).toMatchObject({ organizationId: "org-2", workspaceId: "ws-2" });
+  expect(prompts.some(message => message.includes(LOGIN_TEXT.workspaceTitle))).toBe(false);
+
+  // Cancelling the picker ends the sign-in with nothing stored.
+  setLoginWorkspaceUi({ searchSelect: async () => undefined });
+  await expect(run({ workspaces: twoWorkspaces })).rejects.toThrow("no Vibe workspace was selected");
+
+  // A host that refuses the picker falls back to the text prompt.
+  setLoginWorkspaceUi({
+    searchSelect: async () => {
+      throw new Error("host refused");
+    },
+  });
+  prompts.length = 0;
+  const fallback = await run({ workspaces: twoWorkspaces, promptAnswer: "2" });
+  expect(oidcCredentials(fallback).tenant).toMatchObject({ organizationId: "org-2", workspaceId: "ws-2" });
+  expect(prompts.some(message => message.includes(LOGIN_TEXT.workspaceTitle))).toBe(true);
+  setLoginWorkspaceUi(undefined);
 
   const wrongNonce = "wrong-nonce";
   await expect(run({ nonce: wrongNonce })).rejects.toThrow("nonce");

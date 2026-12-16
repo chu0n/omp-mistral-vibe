@@ -1139,6 +1139,38 @@ function pinnedWorkspace(workspaces: PlanWorkspace[]): PlanWorkspace | undefined
 }
 
 /**
+ * The host UI the accept step can use. A provider login receives only prompts,
+ * so the session handlers install their UI here; the type stays structural so
+ * the extension does not depend on a host package at runtime.
+ */
+export interface LoginWorkspaceUi {
+  searchSelect?: (
+    title: string,
+    source: {
+      noun?: string;
+      placeholder?: string;
+      minQueryLength?: number;
+      search: (query: string) => Promise<{
+        items: Array<{ value: PlanWorkspace; label: string; description?: string }>;
+      }>;
+    },
+    options?: { signal?: AbortSignal },
+  ) => Promise<PlanWorkspace | undefined>;
+  select?: (
+    title: string,
+    options: string[],
+    dialogOptions?: { signal?: AbortSignal },
+  ) => Promise<string | undefined>;
+}
+
+let loginWorkspaceUi: LoginWorkspaceUi | undefined;
+
+/** Install or clear the session UI used by the sign-in accept step. */
+export function setLoginWorkspaceUi(ui: LoginWorkspaceUi | undefined): void {
+  loginWorkspaceUi = ui;
+}
+
+/**
  * The accept step Vibe's wizard shows after the browser returns: which account
  * was approved, and which organization and workspace to bill. Without it, a
  * link click silently adopts whichever account the browser holds.
@@ -1152,10 +1184,52 @@ async function chooseLoginWorkspace(
   if (workspaces.length === 0) throw new Error("Vibe account has no workspace to bill");
   const pinned = pinnedWorkspace(workspaces);
   if (pinned) return pinned;
+  const ui = loginWorkspaceUi;
+  const who = credentials.email ?? credentials.subject ?? "this account";
+  const labels = workspaces.map((w) => `${w.workspaceName ?? w.workspaceId} · ${w.organizationId}`);
+  if (ui?.searchSelect) {
+    try {
+      const picked = await ui.searchSelect(
+        `Signed in as ${who}. ${LOGIN_TEXT.workspaceTitle}`,
+        {
+          noun: "Vibe workspaces",
+          placeholder: "Search workspaces",
+          minQueryLength: 0,
+          search: async (query) => {
+            const needle = query.trim().toLowerCase();
+            const items = workspaces
+              .map((workspace, index) => ({ workspace, label: labels[index]! }))
+              .filter(({ label }) => needle === "" || label.toLowerCase().includes(needle))
+              .map(({ workspace, label }) => ({
+                value: workspace,
+                label,
+                description: workspace.workspaceId,
+              }));
+            return { items };
+          },
+        },
+        { signal: callbacks.signal },
+      );
+      if (picked) return picked;
+      throw new Error("Sign-in cancelled: no Vibe workspace was selected");
+    } catch (error) {
+      if (!promptRefused(error, callbacks.signal)) throw error;
+    }
+  } else if (ui?.select && workspaces.length > 1) {
+    try {
+      const answer = await ui.select(`Signed in as ${who}. ${LOGIN_TEXT.workspaceTitle}`, labels, {
+        signal: callbacks.signal,
+      });
+      if (answer === undefined) throw new Error("Sign-in cancelled: no Vibe workspace was selected");
+      const index = labels.indexOf(answer);
+      if (index >= 0) return workspaces[index]!;
+    } catch (error) {
+      if (!promptRefused(error, callbacks.signal)) throw error;
+    }
+  }
   const ask = callbacks.onPrompt;
   const first = workspaces[0]!;
   if (!ask) return first;
-  const who = credentials.email ?? credentials.subject ?? "this account";
   // One line per row: the workspace name when the listing has one, and the
   // organisation id that scopes it. No extra request just to decorate a label.
   const lines = workspaces.map((w, index) =>

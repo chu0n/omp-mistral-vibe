@@ -13,18 +13,21 @@ then an explicit sign-in method. OMP owns the resulting `mistral-vibe` credentia
 
 | Method | What it does | Stored credential |
 |---|---|---|
-| **Mistral account** (default) | Authorization code with PKCE at Mistral's issuer; returns to `127.0.0.1:8766/callback`, then asks which organization and workspace to bill | Validated ID token, rotating refresh token, expiry, tenant and issuer/client binding |
+| **Mistral account** (default) | Authorization code with PKCE at Mistral's issuer; returns to `127.0.0.1:8766/callback`, then names the approved account and asks which organization and workspace to bill | Validated ID token, rotating refresh token, expiry, tenant and issuer/client binding |
 | **Use an API key** | Validates a key you already own against the coding API | The key, stored as an OAuth-shaped credential with `mode: "api_key"` |
 
 The menu has two rows, as Vibe 3.2.4 does. The device-code grant is still there for
 headless hosts, selected with `MISTRAL_VIBE_METHOD=device_code`; it is not a menu
 row, and the older console-key flow is gone.
 
-After the browser returns, the terminal names the account that was approved and
-asks which organization and workspace to bill. Nothing is stored until that
-answer arrives: a link click alone never adopts whichever account the browser
-happens to hold. `VIBE_CLI_OIDC_ORGANIZATION_ID` and `VIBE_CLI_OIDC_WORKSPACE_ID`
-skip the question for automated hosts.
+After the browser returns, the host names the account that was approved and asks
+which organization and workspace to bill. In an interactive session that is a
+searchable picker; a headless or CLI login falls back to the numbered prompt, and
+a host that refuses the picker falls back to the same prompt. Nothing is stored
+until that answer arrives: a link click alone never adopts whichever account the
+browser happens to hold. Cancel the picker to end the sign-in with nothing
+stored. `VIBE_CLI_OIDC_ORGANIZATION_ID` and `VIBE_CLI_OIDC_WORKSPACE_ID` skip the
+question for automated hosts.
 
 A failed browser OIDC attempt does not silently mint a key or switch methods.
 

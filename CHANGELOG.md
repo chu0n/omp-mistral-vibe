@@ -10,6 +10,9 @@ counts and acceptance matrices are not repeated here.
 
 ### Changed
 
+- The sign-in accept step uses the session's searchable workspace picker when
+  the host exposes one, and keeps the numbered prompt for CLI, headless and
+  picker-refusing hosts. Cancelling the picker stores nothing.
 - Verified against OMP `19.7.0`: the fixture pin, packed-plugin smoke and
   compatibility matrix target it, and `19.6.1` stays documented as a verified
   host. No extension-provider API changed, so the plugin needs no code change.

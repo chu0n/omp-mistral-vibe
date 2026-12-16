@@ -1223,3 +1223,35 @@ account. Both statements are recorded; neither cancels the other.
 - **Result:** 27 smoke markers on the stock host; no production change was
   needed, so the fixture pin and compatibility matrix moved to `19.7.0`. The
   login assertion accepts both labels and pins the account-id shape.
+
+## R42 OMP 19.7.0 extension capability probes, 2026-12-16
+
+- **Method:** a throwaway extension registered custom providers and a login
+  handler; a ConPTY session (`Bun.spawn({ terminal })`) drove the TUI, and the
+  host source was read from the `v19.7.0` tag. Probe files lived outside the
+  repository and no production code used them.
+- **`discoverModels` is not called for a custom provider:** the probe registered
+  `probe-custom` with both hooks and completed its login. The host called
+  `fetchDynamicModels` twice and never `discoverModels`; the roster held the
+  fetched row. A provider with only `discoverModels` produced no discovery at
+  all. Source agrees: `#withRuntimeDiscovery` wraps descriptor-created options
+  (`model-registry.ts` 4189, 4311), runtime managers are appended separately
+  (4354) and take precedence over built-in descriptors (4268, 4342). The hook
+  remains limited to built-in providers; using it for the seat would mean
+  replacing the built-in `mistral` provider, which this plugin does not do.
+- **`searchSelect` is reachable inside provider login:** the session hook stored
+  `ctx.ui` (`ui=object searchSelect=function`), and a provider login then called
+  `ui.searchSelect` with the documented source object. The picker rendered over
+  the login dialog, returned the chosen value, and the credential was stored;
+  Esc returned `undefined`. A first attempt failed with `n.search is not a
+  function` because the probe passed a function where the source object belongs;
+  the documented shape (`{ search(query) -> { items } }`) works. The login dialog
+  itself renders every `OAuthPrompt` as a text field, so the cached session UI is
+  the only path to a native picker.
+- **`/reload-plugins`:** the host answers "Extension hooks and tools are
+  unchanged; restart omp to apply their changes", and the command reloads skills,
+  commands, agents and MCP only. TUI automation did not reliably type commands
+  after the reload, so no runtime claim beyond the host's own message is made.
+- **Result:** the sign-in accept step uses the session picker when present,
+  keeps the numbered prompt as the fallback, and treats a cancelled picker as a
+  cancelled sign-in.

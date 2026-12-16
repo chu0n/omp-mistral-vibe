@@ -111,6 +111,7 @@ controlled comparison below and keep `inconclusive` as a valid result.
 | OIDC callback port `8766` is busy | Another local listener already owns the registered redirect port | Stop only your own stale login or choose device code; do not kill an unrelated listener or reuse an old authorization URL |
 | `Vibe workspace discovery failed (HTTP <code>)` | `GET /users/me/workspaces` failed during sign-in | `5xx` is upstream, `401` is the fresh id token; retry, then treat as an outage |
 | `Vibe account has no workspace to bill` | The account lists no workspace for this client | Choose or create a workspace, then sign in again |
+| The workspace picker does not open during sign-in | The login ran without a session UI (CLI login, or a host that cannot draw dialogs) or the host refused the picker | Answer the numbered prompt that follows; run `/login` from an interactive session to get the picker |
 | `Vibe plan sign-in returned no refresh token` | The grant did not include `offline_access` | Check the scope override; the default scope includes it |
 | `Vibe plan sign-in timeout: device approval did not finish in time` | The code expired before approval | Run `/login` again |
 | `Vibe plan sign-in failed: <detail>` | The issuer returned an OAuth error | Read the detail; a denied approval is final, a `5xx` is worth one retry |
