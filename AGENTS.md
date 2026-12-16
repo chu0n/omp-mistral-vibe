@@ -70,6 +70,13 @@ broke, not that the token is invalid.
   Mistral run belongs to the smoke and spends real quota; run it only when asked.
 - Never commit a credential, a token, or a fixture copied from a real session.
   `npm run check:pack` scans the tarball for key and token shapes.
+- Provider stream hooks do not survive `-e <file>`: the explicit-extension
+  path mirrors provider registrations as data, so `stream` never runs and
+  requests lose the per-credential tenant headers. Verify stream behaviour from
+  an installed or linked plugin.
+- Open OAuth URLs with `Start-Process -FilePath '<url>'`, never
+  `cmd /c start "" <url>`: cmd splits the URL at `&`, and the provider then
+  reports `invalid_client` for a request that never carried the `client_id`.
 - The extension loads once per process. After editing, restart OMP; a linked
   profile picks the file up only at start. `/reload-plugins` reloads skills,
   commands, agents and MCP, not extension hooks or tools, and says so.

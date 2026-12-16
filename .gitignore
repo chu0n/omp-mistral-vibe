@@ -7,3 +7,6 @@ dist/
 capture.log
 *.tgz
 fixtures/*/node_modules/
+
+# Probe and capture scratch directories
+.e2e/

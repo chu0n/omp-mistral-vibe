@@ -1287,3 +1287,36 @@ account. Both statements are recorded; neither cancels the other.
   `omp.exe` and 12 times in 19.7.0, and `hasUI` is present in both, so the
   picker path is not a 19.7.0-only capability. Binary string presence proves
   the symbol shipped; the 19.7.0 TUI run above proves its behaviour.
+
+## R43 real browser sign-in and seat turn, 2026-12-16
+
+- **Method:** an RPC client (`--mode=rpc-ui`, isolated `PI_CODING_AGENT_DIR`)
+  sent `login` for `mistral-vibe` with `MISTRAL_VIBE_METHOD=browser_oidc`. It
+  answered the risk prompt, opened the returned `open_url` with the default
+  browser (`Start-Process -FilePath`), and answered the workspace prompt. The
+  first attempt reported `invalid_client`; the cause was the test opener, not
+  the request: `cmd /c start "" <url>` splits at `&`, so the browser received
+  `.../oauth2/auth?response_type=code` with no `client_id`. A local echo server
+  proved the split, and the PowerShell opener delivered the full URL.
+- **Login:** the browser returned the callback in about 9 s; the host prompted
+  `Signed in as MinhNT.B25CN311@stu.ptit.edu.vn` with one workspace and stored
+  the credential. `omp auth export` showed `type=oauth`,
+  `issuer=https://auth.mistral.ai`, `audience=https://api.mistral.ai`, the
+  matching `sub`, `email`, a refresh grant, and
+  `accountId=<subject>:<workspace>`; a tenant binding file was written.
+- **Seat turn:** with that credential and the plugin loaded from its package
+  entry, `omp -p` on `zai-glm-5-3-flash-vibe-free` ended `stopReason=stop`,
+  text `ok`, 11 160 total tokens, `cacheRead` 10 368, cost 0. The logged chat
+  request carried `x-external-organization-id` and `x-external-workspace-id`;
+  the catalogue request did too. The same token tested with `curl` answered
+  401 without the organization header and 200 with it, so the turn's 200
+  depends on the tenant headers the stream hook adds.
+- **`-e` does not install provider stream hooks:** the same code loaded with
+  `-e extensions/index.ts` logged provider creation and `getApiKey`, but the
+  chat request went out with only `user-agent`, `x-affinity`, `x-session-id`
+  and `Authorization`, and answered 401. Linking the same source as a plugin
+  made the stream hook run and the request 200. Explicit `-e` registrations
+  travel through a mirror that carries config data, not the `stream` function,
+  so provider-hook behaviour must be verified from an installed or linked
+  plugin. This was a harness limitation, not a plugin defect; the extension's
+  own logging had no hook entry to prove otherwise until the linked run.
