@@ -1320,3 +1320,11 @@ account. Both statements are recorded; neither cancels the other.
   so provider-hook behaviour must be verified from an installed or linked
   plugin. This was a harness limitation, not a plugin defect; the extension's
   own logging had no hook entry to prove otherwise until the linked run.
+- **Paid seat turn with a tool call:** on the same default-profile credential
+  (account without a workspace suffix), `omp -p --auto-approve` on
+  `mistral-large-4-0` ran a `bash` tool (`echo seat-ok`, not an error), then
+  answered `SEAT-DONE`. The first assistant message ended `toolUse` with cost
+  0.0079394 USD and the second ended `stop` with cost 0.00120904 USD and
+  `cacheRead` 10 752. `/v1/billing/budget` moved `vibe_budget` used from
+  123.457659534 to 123.474475862 USD (82.305106% to 82.316317%) while
+  `api_budget` stayed 15/15 (100%), so the turn billed the seat bucket.
