@@ -154,7 +154,7 @@ evidence, not the idea.
 
 | Requirement | Detail |
 |---|---|
-| OMP | Verified on `19.6.1`. Live membership is the default; the projection repairs the host's provider-keyed cache. Static reviewed membership is available with `MISTRAL_VIBE_LIVE_MODELS=0`. See [docs/omp.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/omp.md#catalogue-limits-on-stock-omp) |
+| OMP | Verified on `19.7.0` and `19.6.1`. Live membership is the default; the projection repairs the host's provider-keyed cache. Static reviewed membership is available with `MISTRAL_VIBE_LIVE_MODELS=0`. See [docs/omp.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/omp.md#catalogue-limits-on-stock-omp) |
 | A Mistral account with coding-model access | A missing budget meter can reflect account permissions; it is not an authentication or billing guarantee |
 | Bun | Runs the test suite and the capture proxy; OMP loads the TypeScript extension itself |
 | Node.js `20.10` or newer | Only for the optional standalone proxy |

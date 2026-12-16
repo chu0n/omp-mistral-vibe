@@ -6,6 +6,16 @@ All notable changes are documented here. The format follows
 results behind these entries live in [docs/evidence.md](docs/evidence.md); suite
 counts and acceptance matrices are not repeated here.
 
+## [Unreleased]
+
+### Changed
+
+- Verified against OMP `19.7.0`: the fixture pin, packed-plugin smoke and
+  compatibility matrix target it, and `19.6.1` stays documented as a verified
+  host. No extension-provider API changed, so the plugin needs no code change.
+- The smoke accepts the `19.7.0` login confirmation, which names the provider id
+  and the stored `api-key:<digest>` where `19.6.1` used the display label.
+
 ## [0.5.0] - 2026-12-16
 
 Commits: [`904c3ab`](https://github.com/chu0n/omp-mistral-vibe/commit/904c3ab95d9fb9a41c3170486365d5d5551d6026), [`045cf56`](https://github.com/chu0n/omp-mistral-vibe/commit/045cf566d191cfd49d86124da4759021bc273f41), [`50525f4`](https://github.com/chu0n/omp-mistral-vibe/commit/50525f41db8d859338f2ad4db5cf8236a195a5e2), [`09b1d89`](https://github.com/chu0n/omp-mistral-vibe/commit/09b1d89a8fbffcf71937c0abbd3a580948fadbd9), [`3bf4eb5`](https://github.com/chu0n/omp-mistral-vibe/commit/3bf4eb5462ad3998ea85af1b603c7d8441851d62), [`4c7c509`](https://github.com/chu0n/omp-mistral-vibe/commit/4c7c509efc28c57ac885ba29e88b0bbeb93f4555), [`37fdd1e`](https://github.com/chu0n/omp-mistral-vibe/commit/37fdd1e1f7d81e7c6a562844c116a1f47d30c686), [`f6f2043`](https://github.com/chu0n/omp-mistral-vibe/commit/f6f204322e269531ee28a71f9a28fe759c2b5eb2)

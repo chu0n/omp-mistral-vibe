@@ -497,7 +497,7 @@ try {
 
   // An empty live catalogue is covered by the offline suite: the scoped roster
   // records the marked-empty answer, so discovery cannot fall back to reviewed
-  // rows. OMP 19.6.1 lists its own built-in `mistral-vibe` rows for a provider
+  // rows. OMP 19.7.0 lists its own built-in `mistral-vibe` rows for a provider
   // whose discovery returns nothing, which is host behaviour this smoke cannot
   // pin, so the scenario lives in `tests/cache-reliability.test.ts`.
 
@@ -998,7 +998,9 @@ try {
     ],
   });
   assert.equal(accepted.code, 0, `${accepted.stdout}\n${accepted.stderr}`);
-  assert.match(accepted.stdout, /Logged in to Mistral Vibe/);
+  // 19.7.0 names the provider id in this line where 19.6.1 used the label.
+  assert.match(accepted.stdout, /Logged in to (?:Mistral Vibe|mistral-vibe)\b/, accepted.stdout);
+  assert.match(accepted.stdout, /api-key:[0-9a-f]{16}/, "the accepted key is filed by its digest");
   const loginRequests = stub.requests.slice(loginStart);
   const keyCheck = loginRequests.find((request) => String(request.url).endsWith("/models"));
   assert.equal(keyCheck?.headers.authorization, "Bearer smoke-login-key");

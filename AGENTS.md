@@ -71,4 +71,5 @@ broke, not that the token is invalid.
 - Never commit a credential, a token, or a fixture copied from a real session.
   `npm run check:pack` scans the tarball for key and token shapes.
 - The extension loads once per process. After editing, restart OMP; a linked
-  profile picks the file up only at start.
+  profile picks the file up only at start. `/reload-plugins` reloads skills,
+  commands, agents and MCP, not extension hooks or tools, and says so.

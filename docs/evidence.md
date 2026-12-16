@@ -1202,3 +1202,24 @@ account. Both statements are recorded; neither cancels the other.
   plugin has always sent (`vibeMetadata()` in `provider.ts`), and it explains the
   seat result above. It also replaces the earlier "client shape via user-agent"
   explanation in [diagnostics](diagnostics.md#authentication-and-billing-failures).
+
+## R41 OMP 19.7.0 compatibility, 2026-12-16
+
+- **Method:** `OMP_BIN=<stock 19.7.0 executable> node scripts/omp-plugin-smoke.mjs`
+  against the packed `0.5.0` plugin, fresh profiles and loopback stubs. The host
+  types and bundled JavaScript were read from the published
+  `@oh-my-pi/pi-coding-agent@19.7.0` and `@oh-my-pi/pi-ai@19.7.0`.
+- **Extension surface, unchanged:** `ProviderConfigInput`, `ProviderHooks` and the
+  OAuth controller carry the same fields as `19.6.1`; `fetchDynamicModels` still
+  receives only the resolved key and the host's 15 s wrapper supplies no abort
+  signal; every compat key the plugin sets is still declared.
+- **Host surface, changed behavior:** `/reload-plugins` reloads skills, commands,
+  agents and MCP and states that extension hooks and tools are unchanged, so a
+  provider edit still needs a restart. Slow quota endpoints no longer delay model
+  requests: selection uses the last known quota while reports refresh in the
+  background. The login confirmation now names the provider id and the stored
+  account (`Logged in to mistral-vibe as api-key:<digest>`), where `19.6.1` used
+  the display label.
+- **Result:** 27 smoke markers on the stock host; no production change was
+  needed, so the fixture pin and compatibility matrix moved to `19.7.0`. The
+  login assertion accepts both labels and pins the account-id shape.
