@@ -1388,7 +1388,7 @@ test("per-call shaping carries the transcript identity and call type", () => {
   ) as { metadata: Record<string, string> };
   expect(first.metadata.message_id).toBe(identity);
   expect(first.metadata.call_type).toBe("main_call");
-  expect((first as unknown as { temperature: number }).temperature).toBe(1);
+  expect(Object.hasOwn(first, "temperature")).toBe(false);
   expect(Object.hasOwn(first, "prompt_cache_key")).toBe(false);
 
   const toolTurn = shapeRequestBody(

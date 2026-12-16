@@ -8,6 +8,13 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Sampling follows the host: a provider-default temperature stays omitted
+  instead of being forced to 1, an explicit `top_p` under greedy sampling is
+  kept, and `min_p`/`repetition_penalty` are removed because the vendor
+  rejects them with HTTP 400.
+
 ### Changed
 
 - The sign-in accept step uses the session's searchable workspace picker when

@@ -78,6 +78,11 @@ test("shaping preserves the host's tools, images, tool calls and structured outp
   const payload = {
     ...body("low"),
     thinking: { type: "enabled" },
+    min_p: 0.1,
+    repetition_penalty: 1.1,
+    presence_penalty: 0.5,
+    frequency_penalty: 0.5,
+    top_k: 10,
     tools,
     tool_choice: "auto",
     response_format: { type: "json_object" },
@@ -95,6 +100,12 @@ test("shaping preserves the host's tools, images, tool calls and structured outp
   expect(shaped.messages[1]!.tool_calls).toEqual(toolCalls);
   expect(shaped.messages[1]).not.toHaveProperty("reasoning_content");
   expect(shaped).not.toHaveProperty("thinking");
+  // The vendor rejects these two outright; the other extensions are accepted.
+  expect(shaped).not.toHaveProperty("min_p");
+  expect(shaped).not.toHaveProperty("repetition_penalty");
+  expect(shaped).toHaveProperty("presence_penalty", 0.5);
+  expect(shaped).toHaveProperty("frequency_penalty", 0.5);
+  expect(shaped).toHaveProperty("top_k", 10);
 });
 
 test("only reviewed none-capable models opt into native none-effort disable mode", () => {
@@ -859,15 +870,20 @@ test("native wrapper forwards lifecycle controls and reuses one composed payload
   expect(second).toEqual(first);
 });
 
-test("greedy sampling forces top_p 1 and leaves other sampling alone", () => {
+test("sampling stays the host's choice except an omitted top_p under greedy", () => {
   const shaped = (fields: Record<string, unknown>) =>
     shapeRequestBody({ ...body("low"), ...fields }, "sample-session") as Record<string, unknown>;
-  for (const top_p of [undefined, null, 0.9, 1, 0]) {
+  for (const top_p of [undefined, null]) {
     expect(shaped({ temperature: 0, top_p })).toHaveProperty("top_p", 1);
   }
+  for (const top_p of [0.9, 1, 0]) {
+    expect(shaped({ temperature: 0, top_p })).toHaveProperty("top_p", top_p);
+  }
   expect(shaped({ temperature: 1, top_p: 0.9 })).toHaveProperty("top_p", 0.9);
+  expect(shaped({ temperature: 0.5 })).toHaveProperty("temperature", 0.5);
   expect(shaped({ temperature: 0.5 })).not.toHaveProperty("top_p");
-  expect(shaped({})).toHaveProperty("temperature", 1);
+  // -1 maps to an omitted temperature upstream; do not invent one.
+  expect(shaped({})).not.toHaveProperty("temperature");
   expect(shaped({})).not.toHaveProperty("top_p");
 });
 

@@ -1355,3 +1355,28 @@ account. Both statements are recorded; neither cancels the other.
 - **Model projection:** the fields `projectLiveModels` replaces are the ones a
   host-built bootstrap row cannot know for this provider; the live checks above
   cover the host behaviors those fields steer (tools, images, thinking, cache).
+
+## R45 sampling, abort and compaction, 2026-12-16
+
+- **Sampling:** with the plugin linked, a host config overlay set
+  `temperature: 0` and `topP: 0.5`; the wire body held `temperature 0` and
+  `top_p 0.5`, and the turn answered. With the provider-default setting (`-1`)
+  in static mode the body carried **no** temperature, so the host setting is
+  respected instead of being replaced by 1. `topK: 10` never reached the wire
+  because the host's standard sampling allowlist omits it; a direct vendor probe
+  accepted `top_k`, so that is a host default, not a plugin cut.
+- **Vendor-rejected sampling fields:** `minP: 0.1` failed with
+  `400 min_p sampling is not supported`, and `repetitionPenalty: 1.1` failed
+  with `400 repetition_penalty sampling is not supported`. After the shaper
+  deletes both, the same turns complete (exit 0, no error) and the fields are
+  absent from the logged body. Direct probes accepted `presence_penalty`,
+  `frequency_penalty`, `top_k` and `stop`, so those stay.
+- **Abort:** an RPC `--mode=rpc` session started a long essay; the first
+  `message_update` led to an `abort`. The assistant message ended
+  `stopReason=aborted`, `agent_end` reported `aborted`, the abort response was
+  `success`, and the next prompt answered `alive`, so cancellation reaches the
+  provider stream and does not wedge the session.
+- **Compaction:** a session recorded `ORBITAL-7`, `compact` returned
+  `success` with a summary, and the next prompt answered `ORBITAL-7`. The
+  compaction request uses the same provider stream and completes without a
+  vendor schema error.

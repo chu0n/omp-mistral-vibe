@@ -266,9 +266,11 @@ rejected. The shaper deletes it from every message; reasoning replay travels ins
 ## Tool, image and structured-output parity
 
 The provider edits only fields the vendor's schema rejects or the CLI fixes:
-`metadata`, `session_id`, `temperature`, `top_p` at zero, `reasoning_effort`,
-and the removal of `parallel_tool_calls`, `prompt_cache_key`, `thinking` and
-per-message `reasoning_content`. Tools, `tool_choice`, `response_format`, image
+`metadata`, `session_id`, `reasoning_effort`, a missing `top_p` under greedy
+sampling, and the removal of `parallel_tool_calls`, `prompt_cache_key`,
+`thinking`, per-message `reasoning_content`, `min_p` and `repetition_penalty`.
+Temperature is never invented: the host's `-1` setting stays an omitted field,
+so the provider default applies. Tools, `tool_choice`, `response_format`, image
 parts, `tool_calls`, stop sequences and every other host field pass through
 untouched. A unit test pins that boundary.
 
@@ -282,6 +284,9 @@ Live checks on OMP 19.7.0 with a real seat:
 | Image returned by a tool | `read` on the PNG answered `red` |
 | `--output-schema` | `yield` retried two malformed shapes, then submitted `{"color":"red"}` and the run succeeded |
 | Cost and cache accounting | paid turn reported cost and `cacheRead` 10 752; the seat budget moved, the API budget did not |
+| Abort | an RPC `abort` during a long stream ended the turn `aborted`, returned `success`, and the next prompt answered `alive` |
+| `/compact` | compaction returned a summary, and a later prompt recalled `ORBITAL-7` from it |
+| Sampling | `temperature: 0` with `topP: 0.5` reached the wire as `0/0.5`; provider default omitted temperature; `min_p` and `repetition_penalty` are removed before the wire because the vendor rejects them with HTTP 400 |
 
 ## Headers
 

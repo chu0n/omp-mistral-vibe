@@ -160,11 +160,14 @@ export function shapeRequestBody(
   delete shaped.parallel_tool_calls;
   delete shaped.prompt_cache_key;
   if (shaped.stream_options === undefined) shaped.stream_options = { include_usage: true };
-  // The CLI sends temperature 1 on every Mistral call; OMP leaves it unset.
-  if (shaped.temperature === undefined) shaped.temperature = 1;
-  // Vibe forces greedy sampling to full nucleus: some hosts default top_p < 1,
-  // which derails temperature 0. Applies to omitted, null and explicit values.
-  if (shaped.temperature === 0) shaped.top_p = 1;
+  // The host owns sampling: its -1 setting means provider default, which is an
+  // omitted field. Fill top_p only for an omitted/nil value under greedy
+  // sampling; an explicit host top_p stays the caller's choice.
+  if (shaped.temperature === 0 && shaped.top_p == null) shaped.top_p = 1;
+  // The vendor's strict schema rejects these OpenAI extensions with HTTP 400,
+  // so a host sampling setting would fail every turn until they are removed.
+  delete shaped.min_p;
+  delete shaped.repetition_penalty;
   // Mistral's Chat Completions field is OpenAI's reasoning_effort; a `thinking`
   // field is rejected with 422 extra_forbidden.
   delete shaped.thinking;
