@@ -1266,3 +1266,24 @@ account. Both statements are recorded; neither cancels the other.
 - **Result:** the sign-in accept step uses the session picker when present,
   keeps the numbered prompt as the fallback, and treats a cancelled picker as a
   cancelled sign-in.
+- **Non-TUI hosts cannot reach the picker, by construction:** the extension
+  stores the session UI only when `ctx.hasUI` is true
+  (`ExtensionContext.hasUI`, "Whether UI is available (false in print/RPC
+  mode)"). Print, RPC and ACP sessions get `createNoOpUIContext`, whose
+  `select` returns `undefined`; storing that context would read as a cancelled
+  sign-in. The guard keeps them on `onPrompt`.
+  The host's own `searchSelect` helper documents the same split: hosts that can
+  redraw an open list implement it, and "`searchSelect` falls back to `select`
+  and `input` dialogs on the others (RPC, ACP)":
+  `extensibility/extensions/search-select.ts` 5-7, 67.
+- **The `select` branch is a host-contract fallback, not dead code:** the TUI's
+  extension controller implements `select` and `searchSelect` together
+  (`modes/controllers/extension-ui-controller.ts` 269), while the hook type
+  declares `searchSelect?` optional. The branch runs only on a UI-enabled host
+  that omits the list picker; a unit test drives it with a UI that has `select`
+  alone, and a second test installs the UI through the plugin's own
+  `session_start` handler.
+- **19.6.1 carries the API:** `searchSelect` occurs 11 times in the 19.6.1
+  `omp.exe` and 12 times in 19.7.0, and `hasUI` is present in both, so the
+  picker path is not a 19.7.0-only capability. Binary string presence proves
+  the symbol shipped; the 19.7.0 TUI run above proves its behaviour.
