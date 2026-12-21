@@ -297,9 +297,9 @@ organization/workspace copies from model and caller headers case-insensitively,
 then adds only the selected credential's tenant. Plain keys have no tenant.
 
 `oauth.getApiKey` registers the binding; the stream uses the account from the
-native attempt to disambiguate rows even if their bearer strings match. The
-account id already names the workspace, so the organization is consulted only
-when the host sends no account. OMP 19.8 sends `oauthIdentity` with the account
+native attempt to disambiguate rows even if their bearer strings match. For an
+OAuth row the account id carries the workspace, so the organization is consulted
+only when the host sends no account. OMP 19.8 sends `oauthIdentity` with the account
 alone; keying on both made every 19.8 turn miss its binding and fail with
 `401 Invalid API Key`. Standard `orgId`/`projectId` take precedence over an older
 shadow tenant. Supplied Authorization and tenant headers cannot override the

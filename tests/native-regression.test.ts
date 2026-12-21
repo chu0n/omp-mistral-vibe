@@ -208,6 +208,8 @@ test("a native attempt whose host identity names only the account still sends it
   const model = { ...reviewedCatalogue().models[0]!, baseUrl: DEFAULT_BINDING.audience } as Parameters<typeof native>[0];
   createPlanStream(native, testStream)(model, { messages: [] }, { apiKey: access, oauthIdentity: { accountId: "subject:ws-a" } });
   expect(headers).toMatchObject({ "x-external-organization-id": "org-a", "x-external-workspace-id": "ws-a" });
+  createPlanStream(native, testStream)(model, { messages: [] }, { apiKey: access, oauthIdentity: { accountId: "subject:ws-b" } });
+  expect(headers).toMatchObject({ "x-external-organization-id": "org-b", "x-external-workspace-id": "ws-b" });
 });
 
 test("conflicting tenant fields bind native requests and usage to the standard workspace", async () => {
