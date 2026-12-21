@@ -296,9 +296,12 @@ Provider headers carry the Vibe user agent and the request's host session id in
 organization/workspace copies from model and caller headers case-insensitively,
 then adds only the selected credential's tenant. Plain keys have no tenant.
 
-`oauth.getApiKey` registers the binding; the stream uses the account and
-organization from the native attempt to disambiguate rows even if their bearer
-strings match. Standard `orgId`/`projectId` take precedence over an older
+`oauth.getApiKey` registers the binding; the stream uses the account from the
+native attempt to disambiguate rows even if their bearer strings match. The
+account id already names the workspace, so the organization is consulted only
+when the host sends no account. OMP 19.8 sends `oauthIdentity` with the account
+alone; keying on both made every 19.8 turn miss its binding and fail with
+`401 Invalid API Key`. Standard `orgId`/`projectId` take precedence over an older
 shadow tenant. Supplied Authorization and tenant headers cannot override the
 selected row. Console-minted and manual keys have no OIDC tenant.
 Doctor resolves only the selected key's explicit tenant. No ambient memo or unbound
@@ -308,6 +311,7 @@ metadata file can supply another account's headers.
 
 | Component | Version | Kind | Consequence |
 |---|---|---|---|
+| OMP | 19.8.4 | Verified host | `oauthIdentity` carries only `accountId`; the tenant binding is keyed by account, so turns keep their tenant headers |
 | OMP | 19.7.0 | Current integration target | No extension-provider API change against `19.6.1`; the smoke now runs on it. Quota reads happen in the background, so a slow `/billing/budget` no longer delays model requests |
 | OMP | 19.6.1 | Verified host | Packed plugin smoke also checks that a retry veto stops same-model replay; see [R41](evidence.md#r41-omp-1970-compatibility-2026-12-16) |
 | OMP | 19.6.0 | Historical tested host | Packed plugin passes stock-host loopback smoke; see [R36](evidence.md#r36-omp-1960-and-vibe-323-2026-12-13) |

@@ -1295,9 +1295,9 @@ type StoredTenantBinding = { tenant: PlanTenant; audience?: string };
 const credentialBindings = new Map<string, { tenant?: PlanTenant; audience?: string }>();
 
 function bindingKey(path: string, identity: BindingIdentity | undefined): string {
-  return identity?.accountId || identity?.orgId
-    ? JSON.stringify([path, identity.accountId, identity.orgId])
-    : path;
+  // `accountId` names the row (subject and workspace); OMP 19.8 sends it without `orgId`.
+  if (identity?.accountId) return JSON.stringify([path, identity.accountId]);
+  return identity?.orgId ? JSON.stringify([path, undefined, identity.orgId]) : path;
 }
 
 function rememberBinding(key: string, binding: { tenant?: PlanTenant; audience?: string }): void {
