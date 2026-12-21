@@ -188,6 +188,28 @@ test("a native attempt uses its own row's tenant even if a sibling has the same 
   expect(headers).toMatchObject({ "x-external-organization-id": "org-a", "x-external-workspace-id": "ws-a" });
 });
 
+test("a native attempt whose host identity names only the account still sends its row's tenant", () => {
+  // OMP 19.8 passes `oauthIdentity` as `{ accountId }`; 19.7 also passed `orgId`.
+  const provider = createPlanProvider();
+  const access = "oauth-account-only-identity";
+  provider.oauth.getApiKey?.({
+    ...DEFAULT_BINDING, accountId: "subject:ws-a", orgId: tenantA.organizationId,
+    access, refresh: "r-a", expires: 1, projectId: tenantA.workspaceId,
+  });
+  provider.oauth.getApiKey?.({
+    ...DEFAULT_BINDING, accountId: "subject:ws-b", orgId: tenantB.organizationId,
+    access, refresh: "r-b", expires: 1, projectId: tenantB.workspaceId,
+  });
+  let headers: Record<string, string> | undefined;
+  const native: typeof streamOpenAICompletions = (_model, _ctx, options) => {
+    headers = options?.headers;
+    return testStream();
+  };
+  const model = { ...reviewedCatalogue().models[0]!, baseUrl: DEFAULT_BINDING.audience } as Parameters<typeof native>[0];
+  createPlanStream(native, testStream)(model, { messages: [] }, { apiKey: access, oauthIdentity: { accountId: "subject:ws-a" } });
+  expect(headers).toMatchObject({ "x-external-organization-id": "org-a", "x-external-workspace-id": "ws-a" });
+});
+
 test("conflicting tenant fields bind native requests and usage to the standard workspace", async () => {
   const provider = createPlanProvider();
   const access = "oauth-conflict";
