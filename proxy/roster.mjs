@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { CATALOG } from './catalog.mjs';
+import { CATALOG, findModel } from './catalog.mjs';
 import { writeJsonAtomic } from './store.mjs';
 
 const MAX_RESPONSE_BYTES = 2_000_000;
@@ -39,6 +39,7 @@ function reviewedModel(model) {
     vision: model.vision,
     maxOutput: model.maxOutput,
     reasoning: [...model.reasoning],
+    ...(model.omitOffEffort ? { omitOffEffort: true } : {}),
     pricing: { ...rates },
     pricingStatus: free ? 'free' : 'fixed',
   };
@@ -324,13 +325,13 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
     const cached = readCache(credential);
     state = cached
       ? {
-          models: cached.models,
-          unpriced: cached.unpriced,
-          outcome: 'fallback-live',
-          fetchedAt: cached.at,
-          attemptAt: 0,
-          detail: 'credential switched',
-        }
+        models: cached.models,
+        unpriced: cached.unpriced,
+        outcome: 'fallback-live',
+        fetchedAt: cached.at,
+        attemptAt: 0,
+        detail: 'credential switched',
+      }
       : { models: reviewedModels(), unpriced: [], outcome: 'reviewed', fetchedAt: 0, attemptAt: 0, detail: undefined };
     states.set(identity, state);
     return state;
@@ -387,12 +388,12 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
     const chunks = [];
     let total = 0;
     try {
-      for (;;) {
+      for (; ;) {
         const { done, value } = await reader.read();
         if (done) break;
         total += value.byteLength;
         if (total > MAX_RESPONSE_BYTES) {
-          await reader.cancel().catch(() => {});
+          await reader.cancel().catch(() => { });
           throw new Error('oversized');
         }
         chunks.push(value);
@@ -418,9 +419,9 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
           accept: 'application/json',
           ...(credential.tenant
             ? {
-                'x-external-organization-id': credential.tenant.organizationId,
-                'x-external-workspace-id': credential.tenant.workspaceId,
-              }
+              'x-external-organization-id': credential.tenant.organizationId,
+              'x-external-workspace-id': credential.tenant.workspaceId,
+            }
             : {}),
         },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -430,13 +431,13 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
       return;
     }
     if (response.status === 401 || response.status === 403) {
-      await response.body?.cancel().catch(() => {});
+      await response.body?.cancel().catch(() => { });
       retireCache(credential);
       install(identity, { models: [] }, 'auth-rejected', Date.now(), { detail: `HTTP ${response.status}` });
       return;
     }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
+      await response.body?.cancel().catch(() => { });
       fallback(credential, identity, `HTTP ${response.status}`);
       return;
     }
@@ -488,6 +489,8 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
     // for A must never satisfy a request from B.
     const identity = adopt(credential);
     const state = states.get(identity);
+    const pending = inflight.get(identity);
+    if (pending) return pending;
     // A failed attempt is cached for the TTL too: retrying every request while
     // the catalogue endpoint is down stalls each turn without new information.
     if (Date.now() - Math.max(state.fetchedAt, state.attemptAt) < ttlMs) {
@@ -518,14 +521,7 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
     refresh,
     /** `snapshot` is the roster `ensureFresh` returned for this request. */
     findModel(id, snapshotArg) {
-      if (typeof id !== 'string') return undefined;
-      let needle = id.trim().toLowerCase();
-      if (needle === '') return undefined;
-      const slash = needle.lastIndexOf('/');
-      if (slash > 0 && slash < needle.length - 1) needle = needle.slice(slash + 1);
-      // An alias resolves only while its reviewed target is live.
-      const target = MODULE_ALIASES.get(needle) ?? needle;
-      return (snapshotArg ?? snapshot()).models.find((model) => model.id.toLowerCase() === target);
+      return findModel(id, (snapshotArg ?? snapshot()).models);
     },
     list(snapshotArg) {
       return (snapshotArg ?? snapshot()).models;
@@ -543,34 +539,12 @@ export function createRoster({ upstream, dataDir, logger, loadCredential, fetchI
   };
 }
 
-/** Public names from Mistral's catalogue and provider selectors. */
-const MODULE_ALIASES = new Map([
-  ['mistral-large', 'mistral-large-4-0'],
-  ['mistral-large-4', 'mistral-large-4-0'],
-  ['mistral-large-latest', 'mistral-large-4-0'],
-  ['mistral-medium', 'mistral-medium-latest'],
-  ['mistral-medium-3-5', 'mistral-medium-latest'],
-  ['mistral-medium-3.5', 'mistral-medium-latest'],
-  ['glm-5-3', 'zai-glm-5-3'],
-  ['glm-5.3', 'zai-glm-5-3'],
-  ['glm-5-3-flash', 'zai-glm-5-3-flash'],
-  ['glm-5.3-flash', 'zai-glm-5-3-flash'],
-  ['deepseek-v4-1-flash', 'deepseek-v4-1-flash-1017'],
-  ['deepseek-v4.1-flash', 'deepseek-v4-1-flash-1017'],
-]);
-
 /** A server constructed without a live roster serves the reviewed policy only. */
 export function createReviewedRoster() {
-  let models = reviewedModels();
+  const models = reviewedModels();
   return {
     findModel(id) {
-      if (typeof id !== 'string') return undefined;
-      let needle = id.trim().toLowerCase();
-      if (needle === '') return undefined;
-      const slash = needle.lastIndexOf('/');
-      if (slash > 0 && slash < needle.length - 1) needle = needle.slice(slash + 1);
-      const target = MODULE_ALIASES.get(needle) ?? needle;
-      return models.find((model) => model.id.toLowerCase() === target);
+      return findModel(id, models);
     },
     list() {
       return models;
@@ -578,7 +552,7 @@ export function createReviewedRoster() {
     status() {
       return { outcome: 'reviewed', fetchedAt: 0, models: models.length, unpriced: [], detail: undefined };
     },
-    async ensureFresh() {},
+    async ensureFresh() { },
   };
 }
 

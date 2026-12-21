@@ -1,5 +1,5 @@
 /**
- * The six seat models, mirrored from `extensions/lib/provider.ts`.
+ * Reviewed seat models, mirrored from `extensions/lib/catalog.ts`.
  *
  * These reviewed rows are enrichment and the failure policy, not live
  * membership: the server's roster replaces them with the live catalogue when a
@@ -17,6 +17,26 @@ export const CATALOG = [
     maxOutput: undefined,
     reasoning: ['low', 'medium', 'high'],
     pricing: { input: 0.7, output: 2.1, cache_read: 0.07, cache_write: 0 },
+  },
+  {
+    id: 'mistral-5-0-flash',
+    name: 'Mistral 5 Flash (Preview)',
+    contextWindow: 1_048_576,
+    vision: true,
+    maxOutput: 256_000,
+    reasoning: ['low', 'high', 'max'],
+    omitOffEffort: true,
+    pricing: { input: 0.21, output: 0.60, cache_read: 0.025, cache_write: 0 },
+  },
+  {
+    id: 'mistral-5-0-nano',
+    name: 'Mistral 5 Nano (Preview)',
+    contextWindow: 1_048_576,
+    vision: true,
+    maxOutput: 256_000,
+    reasoning: ['low', 'high', 'max'],
+    omitOffEffort: true,
+    pricing: { input: 0.105, output: 0.30, cache_read: 0.0125, cache_write: 0 },
   },
   {
     id: 'mistral-medium-latest',
@@ -72,6 +92,8 @@ const MODEL_ALIASES = new Map([
   ['mistral-large', 'mistral-large-4-0'],
   ['mistral-large-4', 'mistral-large-4-0'],
   ['mistral-large-latest', 'mistral-large-4-0'],
+  ['mistral-5-flash', 'mistral-5-0-flash'],
+  ['mistral-5-nano', 'mistral-5-0-nano'],
   ['mistral-medium', 'mistral-medium-latest'],
   ['mistral-medium-3-5', 'mistral-medium-latest'],
   ['mistral-medium-3.5', 'mistral-medium-latest'],
@@ -98,8 +120,9 @@ export function findModel(id, models = CATALOG) {
   if (needle === '') return undefined;
   const slash = needle.lastIndexOf('/');
   if (slash > 0 && slash < needle.length - 1) needle = needle.slice(slash + 1);
-  needle = MODEL_ALIASES.get(needle) ?? needle;
-  return models.find((model) => model.id.toLowerCase() === needle);
+  const exact = models.find((model) => model.id.toLowerCase() === needle);
+  const alias = MODEL_ALIASES.get(needle);
+  return exact ?? (alias === undefined ? undefined : models.find((model) => model.id.toLowerCase() === alias));
 }
 
 export function modelEntry(model) {

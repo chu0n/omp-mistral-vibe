@@ -122,9 +122,10 @@ export function decodeAttestationStatement(attestation) {
  */
 export function assertProvenance(attestations, expected) {
   const slsa = attestations.find((attestation) =>
-    String(attestation?.predicateType ?? "").startsWith("https://slsa.dev/provenance/v1"));
+    attestation?.predicateType === "https://slsa.dev/provenance/v1");
   if (!slsa) throw new Error("no SLSA v1 provenance attestation");
   const statement = decodeAttestationStatement(slsa);
+  if (statement?.predicateType !== slsa.predicateType) throw new Error("provenance predicate type does not match");
   const subject = statement.subject?.[0];
   const digest = String(subject?.digest?.sha512 ?? "").toLowerCase();
   if (digest === "" || digest !== String(expected.hex).toLowerCase()) {
@@ -172,39 +173,6 @@ export async function readRegistryState(name, version, { npmRun = runNpm, timeou
   }
 }
 
-export async function fetchAttestations(name, version, {
-  registry = process.env.NPM_REGISTRY ?? "https://registry.npmjs.org",
-  fetchImpl = fetch,
-  signal,
-  timeoutMs = Number(process.env.RELEASE_ATTESTATION_TIMEOUT_MS ?? 30_000),
-} = {}) {
-  const packagePath = name.startsWith("@") ? name.replace("/", "%2F") : name;
-  const controller = new AbortController();
-  const abort = () => controller.abort(signal?.reason);
-  if (signal) {
-    if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort, { once: true });
-  }
-  const work = (async () => {
-    const response = await fetchImpl(`${registry.replace(/\/+$/, "")}/-/npm/v1/attestations/${packagePath}@${version}`, {
-      headers: { accept: "application/json" },
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error(`attestation fetch failed: HTTP ${response.status}`);
-    const body = await response.json();
-    if (!Array.isArray(body?.attestations) || body.attestations.length === 0) {
-      throw new Error(`no attestations published for ${name}@${version}`);
-    }
-    return body.attestations;
-  })();
-  try {
-    return await withTimeout(work, timeoutMs, `attestation fetch for ${name}@${version} timed out`);
-  } finally {
-    signal?.removeEventListener?.("abort", abort);
-    if (!controller.signal.aborted) controller.abort();
-  }
-}
-
 /**
  * Install the published artifact in an isolated consumer and verify its
  * lockfile integrity, registry signatures, and provenance source.
@@ -218,7 +186,6 @@ export async function verifyPublishedArtifact({
   sha,
   workflowPath = ".github/workflows/release.yml",
   npmRun = runNpm,
-  fetchImpl = fetch,
 }) {
   const dir = mkdtempSync(join(tmpdir(), "omp-release-verify-"));
   const env = {
@@ -243,7 +210,7 @@ export async function verifyPublishedArtifact({
       throw new Error(`installed version is ${installedPkg.version}, expected ${version}`);
     }
 
-    const audit = await npmRun(["audit", "signatures", "--json"], { cwd: dir, env });
+    const audit = await npmRun(["audit", "signatures", "--json", "--include-attestations"], { cwd: dir, env });
     let report = {};
     try {
       report = JSON.parse(audit.stdout);
@@ -255,7 +222,19 @@ export async function verifyPublishedArtifact({
       throw new Error(`npm audit signatures rejected the artifact: ${JSON.stringify(problems).slice(0, 1000)}`);
     }
 
-    const attestations = await fetchAttestations(name, version, { fetchImpl });
+    if (!report || typeof report !== "object" || Array.isArray(report) ||
+      (report.verified !== undefined && !Array.isArray(report.verified))) {
+      throw new Error("npm audit signatures returned malformed evidence");
+    }
+    const target = report.verified?.find((row) =>
+      row?.name === name && row.version === version && row.location === `node_modules/${name}`);
+    if (target && !Array.isArray(target.attestationBundles)) {
+      throw new Error("npm audit signatures returned malformed attestation bundles");
+    }
+    const attestations = target?.attestationBundles;
+    if (!attestations?.some((item) => item?.predicateType === "https://slsa.dev/provenance/v1")) {
+      throw new Error(`no attestations published for ${name}@${version}`);
+    }
     assertProvenance(attestations, {
       name,
       version,
@@ -282,7 +261,7 @@ export async function waitForRegistryIntegrity({
   log = console.log,
 }) {
   const deadline = Date.now() + timeoutMs;
-  for (;;) {
+  for (; ;) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       throw new Error(`registry did not converge to ${integrity} within ${timeoutMs} ms`);
@@ -303,7 +282,7 @@ export async function waitForRegistryIntegrity({
  * visibility-class failures; a source mismatch is terminal.
  */
 export function retryableVerificationError(error) {
-  return /attestation fetch failed: HTTP (404|429|5\d\d)|attestation fetch for .* timed out|no attestations published|ETIMEDOUT|ECONNRESET|EAI_AGAIN/i
+  return /no attestations published|ETIMEDOUT|ECONNRESET|EAI_AGAIN/i
     .test(String(error?.message ?? ""));
 }
 
@@ -314,7 +293,7 @@ export async function waitForVerification({
   log = console.log,
 }) {
   const deadline = Date.now() + timeoutMs;
-  for (;;) {
+  for (; ;) {
     try {
       return await withTimeout(
         Promise.resolve().then(verify),
@@ -339,7 +318,7 @@ export async function publishChecked({
   readState,
   publishTarball,
   verify,
-  waitForIntegrity = async () => {},
+  waitForIntegrity = async () => { },
   log = console.log,
 }) {
   const state = await readState();

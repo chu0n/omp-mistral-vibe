@@ -8,6 +8,22 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-21
+
+### Added
+
+- Enrich newly available Vibe models with public list prices and local output
+  budgets. Flash and Nano can appear as soon as the seat allows them, without a
+  plugin update. Public model cards never grant access to models.
+- `npm run test:quick` runs the offline native regression checks.
+
+### Changed
+
+- Refresh the seat roster after session activity without clearing OMP's shared
+  catalogue cache. The request still uses the selected credential and workspace.
+- Target OMP `19.8.6`. Leave Large 4 sampling to the public server, as Vibe has
+  done since `3.2.5`. Never send a local planning budget as an implicit wire cap.
+
 ## [0.5.1] - 2026-12-16
 
 Commits: [`57ae386`](https://github.com/chu0n/omp-mistral-vibe/commit/57ae38630b08eb9a0e6b8354e528e6b5f37a6adc), [`c5249ed`](https://github.com/chu0n/omp-mistral-vibe/commit/c5249edc4d9d8b673909883ac6dd6ee49d1adc44), [`85976a1`](https://github.com/chu0n/omp-mistral-vibe/commit/85976a1321183d49756283269fe4e0ea2eed4d05), [`3367cf8`](https://github.com/chu0n/omp-mistral-vibe/commit/3367cf80154bd0818bcee64852e5c7b39bae9041), [`ff1d8a8`](https://github.com/chu0n/omp-mistral-vibe/commit/ff1d8a8afdd10655253242032f7433ac4a13a18b)

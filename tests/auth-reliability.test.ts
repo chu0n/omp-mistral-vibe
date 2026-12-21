@@ -158,36 +158,37 @@ test("an omitted or unreadable device expiry uses the 600-second client window",
       device: { interval: 0, expires_in },
       onToken: () => json({ id_token: token("rfc"), refresh_token: "synthetic-refresh" }),
     });
-    const prompts: Array<{ expiresInSeconds: number }> = [];
+    const prompts: Array<{ expiresInSeconds: number; intervalSeconds: number }> = [];
     const result = await startDeviceLogin({
       fetch: transport.send,
-      onDeviceCode: (prompt) => prompts.push({ expiresInSeconds: prompt.expiresInSeconds }),
+      onDeviceCode: ({ expiresInSeconds, intervalSeconds }) => prompts.push({ expiresInSeconds, intervalSeconds }),
     });
     expect(result.status).toBe("completed");
-    expect(prompts[0]?.expiresInSeconds).toBe(600);
+    expect(prompts).toEqual([{ expiresInSeconds: 600, intervalSeconds: 0 }]);
     expect(transport.counts().polls).toBe(1);
   }
 });
 
-test("an exhausted 5xx poll keeps the grant alive instead of ending it", async () => {
+test("device polling survives repeated 5xx responses and pending approval without speeding up", async () => {
+  // Exercise real pacing: Bun's fake clock does not drive the platform delay.
   const polledAt: number[] = [];
   const transport = deviceTransport({
     device: { expires_in: 60, interval: 1 },
     onToken: (call) => {
       polledAt.push(Date.now());
-      return call < 3
-        ? new Response("bad gateway", { status: 520 })
-        : json({ id_token: token("resilient"), refresh_token: "synthetic-refresh" });
+      if (call < 3) return new Response("<html>bad gateway</html>", { status: 520 });
+      if (call === 3) return json({ error: "authorization_pending" });
+      return json({ id_token: token("resilient"), refresh_token: "synthetic-refresh" });
     },
   });
   const result = await startDeviceLogin({ fetch: transport.send, timeoutMs: 10_000 });
   expect(result.status).toBe("completed");
   expect(result.subject).toBe("resilient");
-  expect(transport.counts().polls).toBe(3);
+  expect(transport.counts().polls).toBe(4);
   for (let index = 1; index < polledAt.length; index += 1) {
     expect(polledAt[index]! - polledAt[index - 1]!).toBeGreaterThanOrEqual(950);
   }
-});
+}, 12_000);
 
 for (const [label, status, body, headers, minGap] of [
   ["503 server_error", 503, { error: "server_error" }, undefined, 950],

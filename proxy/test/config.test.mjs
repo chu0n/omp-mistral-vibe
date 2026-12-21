@@ -18,6 +18,21 @@ test('ambient MISTRAL_API_KEY is ignored; VIBE_API_KEY is explicit', () => {
   assert.equal(explicit.apiKey, 'vibe-key');
 });
 
+test('credential sources prefer CLI over environment, and direct keys within a tier', () => {
+  const env = { ...base.env, VIBE_API_KEY: 'env-key', MISTRAL_VIBE_PROXY_API_KEY_FILE: 'env-file' };
+  for (const [options, vars, key, file] of [
+    [{ apiKeyFile: 'cli-file' }, env, undefined, 'cli-file'],
+    [{ apiKey: 'cli-key' }, { ...env, VIBE_API_KEY: '' }, 'cli-key', undefined],
+    [{ apiKey: 'cli-key', apiKeyFile: 'cli-file' }, env, 'cli-key', undefined],
+    [{}, env, 'env-key', undefined],
+    [{}, base.env, undefined, undefined],
+  ]) {
+    const config = resolveConfig(options, { ...base, env: vars });
+    assert.equal(config.apiKey, key);
+    assert.equal(config.apiKeyFile, file);
+  }
+});
+
 test('a non-loopback bind refuses to start without a client token', () => {
   assert.throws(
     () => resolveConfig({ host: '0.0.0.0' }, base),

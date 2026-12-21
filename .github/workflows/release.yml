@@ -36,6 +36,8 @@ jobs:
         run: bun install --global "@oh-my-pi/pi-coding-agent@$(node -p "require('./fixtures/omp/package.json').devDependencies['@oh-my-pi/pi-coding-agent']")"
       - name: Packed plugin loader and request contract against a local stub
         run: node scripts/omp-plugin-smoke.mjs
+      - name: Release script self-checks
+        run: node --test scripts/release.test.mjs
 
   publish:
     needs: [sdk-smoke, omp-smoke]

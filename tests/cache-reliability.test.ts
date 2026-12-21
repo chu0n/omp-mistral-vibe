@@ -5,8 +5,9 @@
  * the SQLite coordination store that orders attempts across real processes.
  */
 
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import * as plan from "../extensions/lib/plan.js";
 import { spawn } from "node:child_process";
 import {
   existsSync,
@@ -21,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   REVIEWED_CATALOG,
+  catalogueBookkeepingSize,
   catalogueStatus,
   fetchLiveCatalogue,
   readScopedRoster,
@@ -40,9 +42,7 @@ import {
   scopedCacheFile,
 } from "../extensions/lib/plan.js";
 
-// 64 live scopes per eviction, each with durable SQLite commits; Windows CI
-// measured 11.6 s for the slowest one-eviction case (run 48332969673). These
-// fixed-work tests carry an explicit budget instead of a global timeout raise.
+// Keep the timeout local to rotation tests on slow Windows filesystems.
 const ROTATION_TEST_TIMEOUT_MS = 30_000;
 
 const realEnv = { ...process.env };
@@ -104,16 +104,15 @@ function unblockStore(key: string): void {
   rmSync(cacheStoreFile(cachePath(key)), { recursive: true, force: true });
 }
 
-/**
- * Fill and evict the 64-scope ordering with successful scopes. They write
- * under a separate cache prefix so pruning cannot delete the scope under test.
- */
+/** Evict in-memory scopes without committing filler rosters to disk. */
 async function rotateScopes(prefix: string): Promise<void> {
   const previous = process.env.MISTRAL_VIBE_CATALOG;
   process.env.MISTRAL_VIBE_CATALOG = join(cacheDir, `rotate-${prefix}.json`);
   try {
+    blockStore(prefix);
+    const send = catalogueResponse(["filler"]);
     for (let index = 0; index < 64; index += 1) {
-      await fetchLiveCatalogue(`${prefix}-${index}`, {}, catalogueResponse(["filler"]));
+      await fetchLiveCatalogue(`${prefix}-${index}`, {}, send);
     }
   } finally {
     process.env.MISTRAL_VIBE_CATALOG = previous;
@@ -128,6 +127,8 @@ test("scope eviction keeps the attempt order monotonic", async () => {
   // A returning attempt's order must stay comparable even after unrelated
   // scopes evict this scope's in-memory entry.
   await rotateScopes("filler");
+  expect(catalogueBookkeepingSize()).toBeLessThanOrEqual(64);
+  expect(catalogueStatus(key).outcome).toBe("fallback-live");
   await fetchLiveCatalogue(key, {}, catalogueResponse(["new-1"]));
   expect(ids(key)).toEqual(["new-1"]);
 }, ROTATION_TEST_TIMEOUT_MS);
@@ -145,48 +146,6 @@ test("a rejection after eviction still tombstones an older stored roster", async
   expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
   expect(catalogueStatus(key).outcome).toBe("fallback-reviewed");
 }, ROTATION_TEST_TIMEOUT_MS);
-
-test("an older reply never replaces the newer roster for one scope", async () => {
-  const pending: Array<(response: Response) => void> = [];
-  const slow = (async () => {
-    const { promise, resolve } = Promise.withResolvers<Response>();
-    pending.push(resolve);
-    return promise;
-  }) as unknown as typeof fetch;
-  const key = "key-in-flight";
-
-  const older = fetchLiveCatalogue(key, {}, slow);
-  const newer = fetchLiveCatalogue(key, {}, slow);
-  await until(() => pending.length === 2);
-  pending[1]!(responseFor(["newer"]));
-  await newer;
-  pending[0]!(responseFor(["older"]));
-  await older;
-
-  expect(ids(key)).toEqual(["newer"]);
-});
-
-test("an older success cannot replace a newer tombstone", async () => {
-  const pending: Array<(response: Response) => void> = [];
-  const slow = (async () => {
-    const { promise, resolve } = Promise.withResolvers<Response>();
-    pending.push(resolve);
-    return promise;
-  }) as unknown as typeof fetch;
-  const key = "key-tombstone-order";
-
-  const older = fetchLiveCatalogue(key, {}, slow);
-  const newer = fetchLiveCatalogue(key, {}, slow);
-  await until(() => pending.length === 2);
-  pending[1]!(new Response("", { status: 401 }));
-  await newer;
-  pending[0]!(responseFor(["late-success"]));
-  await older;
-
-  expect(readScopedRoster(key)).toBeUndefined();
-  const fallback = await fetchLiveCatalogue(key, {}, down);
-  expect(fallback.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
-});
 
 const workerSource = (catalogUrl: string): string =>
   [
@@ -265,19 +224,6 @@ function spawnWorker(argv: string[]) {
 }
 
 /** File readiness comes from another process; fake timers cannot drive it. */
-/** Let another process or a microtask reach the state the test needs. */
-async function until(check: () => boolean): Promise<void> {
-  const deadline = Date.now() + 5000;
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  const poll = () => {
-    if (check()) resolve();
-    else if (Date.now() > deadline) reject(new Error("timed out waiting for condition"));
-    else setTimeout(poll, 1);
-  };
-  poll();
-  await promise;
-}
-
 async function untilFile(path: string): Promise<void> {
   const deadline = Date.now() + 5000;
   const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -748,6 +694,57 @@ test("a legacy roster without a generation is served and then upgraded", async (
   expect(stored.startedAt).toBeUndefined();
 });
 
+test("a newer roster remains usable after staging fails until a peer or rejection replaces it", async () => {
+  const key = "volatile-newer";
+  const path = cachePath(key);
+  await fetchLiveCatalogue(key, {}, catalogueResponse(["old"]));
+  const prior = readFileSync(path, "utf8");
+  const original = plan.stageCacheFile;
+  const stage = spyOn(plan, "stageCacheFile").mockImplementation(async (target, content) => {
+    if (target === path) throw new Error("synthetic write failure");
+    return original(target, content);
+  });
+  try {
+    await fetchLiveCatalogue(key, {}, catalogueResponse(["new"]));
+    expect(ids(key)).toEqual(["new"]);
+    expect((await fetchLiveCatalogue(key, {}, down)).map(({ id }) => id)).toEqual(["new"]);
+    await fetchLiveCatalogue(key, {}, catalogueResponse([]));
+    expect(readScopedRoster(key)).toMatchObject({ empty: true, entries: [] });
+    expect(await fetchLiveCatalogue(key, {}, down)).toEqual([]);
+    expect(readFileSync(path, "utf8")).toBe(prior);
+    const peer = JSON.parse(prior);
+    peer.generation = readScopedRoster(key)!.generation! + 1;
+    peer.entries[0].id = "peer";
+    writeFileSync(path, JSON.stringify(peer));
+    expect(ids(key)).toEqual(["peer"]);
+    await fetchLiveCatalogue(key, {}, catalogueResponse(["latest"]));
+    expect(ids(key)).toEqual(["latest"]);
+    await fetchLiveCatalogue(key, {}, catalogueResponse([], 401));
+    expect(readScopedRoster(key)).toBeUndefined();
+  } finally {
+    stage.mockRestore();
+  }
+});
+
+test("a newer empty roster survives an older tombstone when staging fails", async () => {
+  const key = "volatile-after-rejection";
+  const path = cachePath(key);
+  await fetchLiveCatalogue(key, {}, catalogueResponse([], 401));
+  const stage = spyOn(plan, "stageCacheFile").mockRejectedValue(new Error("synthetic write failure"));
+  try {
+    await fetchLiveCatalogue(key, {}, catalogueResponse([]));
+    expect(readScopedRoster(key)).toMatchObject({ empty: true, entries: [] });
+    expect(await fetchLiveCatalogue(key, {}, down)).toEqual([]);
+
+    const tombstone = JSON.parse(readFileSync(path, "utf8"));
+    tombstone.generation = readScopedRoster(key)!.generation! + 1;
+    writeFileSync(path, JSON.stringify(tombstone));
+    expect(readScopedRoster(key)).toBeUndefined();
+  } finally {
+    stage.mockRestore();
+  }
+});
+
 test("an unusable store still retires a rejected credential in memory", async () => {
   const key = "key-store-retire";
   await fetchLiveCatalogue(key, {}, catalogueResponse(["old"]));
@@ -884,7 +881,8 @@ test("a newer success clears an unpersisted retirement", async () => {
 
 test("cache replacement never exposes a partial file to a concurrent reader", async () => {
   const target = join(cacheDir, "atomic.json");
-  const big = "x".repeat(2 * 1024 * 1024);
+  const big = "x".repeat(256 * 1024);
+  const writes = 16;
   const script = join(cacheDir, "writer.mjs");
   writeFileSync(
     script,
@@ -894,34 +892,42 @@ test("cache replacement never exposes a partial file to a concurrent reader", as
       )};`,
       "const [target] = process.argv.slice(2);",
       `const big = "x".repeat(${big.length});`,
-      "for (let marker = 0; marker < 60; marker += 1) {",
+      `for (let marker = 0; marker < ${writes}; marker += 1) {`,
       "  await replaceCacheFile(target, JSON.stringify({ marker, big }));",
+      '  if (marker === 0) await new Promise(resolve => process.stdin.once("data", resolve));',
       "}",
     ].join("\n"),
   );
 
-  const child = spawn(process.execPath, [script, target], { stdio: ["ignore", "ignore", "pipe"] });
+  const child = spawn(process.execPath, [script, target], { stdio: ["pipe", "ignore", "pipe"] });
   let stderr = "";
   child.stderr?.on("data", (chunk: Buffer) => {
     stderr += chunk.toString();
   });
   const { promise: exited, resolve: childExited } = Promise.withResolvers<number>();
   child.on("exit", (code) => childExited(code ?? 1));
-  const deadline = Date.now() + 3000;
-  let reads = 0;
-  while (Date.now() < deadline) {
-    try {
-      const parsed = JSON.parse(readFileSync(target, "utf8")) as { marker: number; big: string };
-      reads += 1;
-      expect(parsed.big.length).toBe(big.length);
-      expect(parsed.marker).toBeGreaterThanOrEqual(0);
-      expect(parsed.marker).toBeLessThan(60);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
+  const readMarker = () => {
+    const snapshot = JSON.parse(readFileSync(target, "utf8")) as { marker: number; big: string };
+    expect(snapshot.big === big).toBe(true);
+    expect(snapshot.marker).toBeGreaterThanOrEqual(0);
+    expect(snapshot.marker).toBeLessThan(writes);
+    return snapshot.marker;
+  };
+  try {
+    await untilFile(target);
+    expect(readMarker()).toBe(0);
+    child.stdin.end("go");
+    const deadline = Date.now() + 3000;
+    do {
+      readMarker();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } while (child.exitCode === null && child.signalCode === null && Date.now() < deadline);
+    expect(child.exitCode, stderr).toBe(0);
+    expect(readMarker()).toBe(writes - 1);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
   }
-  expect(await exited, stderr).toBe(0);
-  expect(reads).toBeGreaterThan(0);
 });
 
 test("cache publication reaps only old temporary files in its cache family", async () => {
@@ -950,7 +956,7 @@ test("an unwritable quota cache still returns the live meters", async () => {
     )) as unknown as typeof fetch;
   try {
     const quota = await refreshQuota("blocked-key", undefined, send);
-    expect(quota?.usedPercent).toBe(7);
+    expect(quota).toMatchObject({ usedPercent: 7, budget: 100 });
     expect(readQuota("blocked-key")).toBeUndefined();
   } finally {
     process.env.MISTRAL_VIBE_QUOTA = previous;

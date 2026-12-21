@@ -9,18 +9,17 @@
  * supplies prices and output policy, and is the explicit fallback when no live
  * roster is reachable.
  *
- * The client identity in `vibeMetadata()` mirrors what the Vibe CLI sends
- * (docs/protocol.md). These fields reproduce the client contract; the vendor
- * still decides which allowance pays for a request.
+ * Keep the measured Vibe routing fields; the vendor decides which allowance
+ * pays for a request.
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { release } from "node:os";
 import {
   API_KEY_ACCOUNT_PREFIX,
   PLAN_BASE_URL,
   PLAN_PROVIDER_ID,
   assertPlanCredentialDestination,
+  cachedTenantForAccess,
   credentialTenant,
   loginPlan,
   planBaseUrl,
@@ -28,18 +27,24 @@ import {
   refreshPlan,
   type PlanCredentials,
   type PlanLoginCallbacks,
+  type PlanTenant,
 } from "./plan.js";
 import type { ProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
 import { planUsageProvider } from "./usage.js";
 import { boundedSignal } from "./http.js";
+import { modelCardsRevision, refreshModelCards } from "./model-cards.js";
 import {
   DISCOVERY_BUDGET_MS,
   REVIEWED_CATALOG,
+  applyModelCards,
   catalogueFromLive,
+  catalogueStatus,
   fetchLiveCatalogue,
   readScopedRoster,
   reviewedCatalogue,
+  rosterPath,
   type PlanModelConfig,
+  type StoredRoster,
 } from "./catalog.js";
 
 /** Discovery context a newer host may supply; stock 19.4.9 calls the hook with only the key. */
@@ -62,18 +67,17 @@ export function cancelPlanDiscovery(): void {
   const current = lifecycleDiscovery;
   lifecycleDiscovery = new AbortController();
   current.abort(new Error("Mistral Vibe discovery cancelled by session lifecycle"));
+  for (const state of rosterRefreshes.values()) state.pending = undefined;
+  trimRosterRefreshes();
 }
 
-/** The Vibe build the requests claim to be; overridable to track the CLI. */
-const VIBE_VERSION = process.env.MISTRAL_VIBE_VERSION?.trim() || "3.2.4";
-/** Stable client affinity; selected-credential tenant headers belong to the stream. */
+/** Stable fallback if OMP supplies no session id. */
 const SESSION_ID = randomUUID();
-/** Static fallback identity; every shaped request replaces it with the turn's. */
-const STATIC_MESSAGE_ID = `user-turn-${randomUUID().replaceAll("-", "")}`;
-/** Provider-wide identity for every live and static row. */
-const PLAN_REQUEST_HEADERS: Record<string, string> = {
-  "user-agent": `mistral-client-python/Mistral-Vibe/${VIBE_VERSION}`,
-  "x-affinity": SESSION_ID,
+const PLAN_REQUEST_HEADERS = { "x-affinity": SESSION_ID };
+const PLAN_METADATA = {
+  client_name: "vibe_client",
+  call_source: "vibe_code",
+  host_kind: "local",
 };
 /**
  * Live discovery is the default: membership follows the seat catalogue. Its
@@ -83,30 +87,126 @@ const PLAN_REQUEST_HEADERS: Record<string, string> = {
  * deterministic reviewed table.
  */
 const LIVE_MODELS_ENV = "MISTRAL_VIBE_LIVE_MODELS";
-// Match the host's discovery freshness, not our longer outage fallback window.
-const ROSTER_REFRESH_MS = 2 * 60 * 60 * 1_000;
-
-/**
- * A cold row projects the reviewed table, and OMP's picker is built once per
- * session from one row's roster. Warming a stale scope fixes its own row, so a
- * session that switches accounts does not show the previous account's models.
- * Every scope is tried at most once per process, and a session warms a bounded
- * number: a store with many rows must not turn into a burst of discovery calls,
- * and a failed scope must not be retried on every request.
- */
+const ROSTER_REFRESH_MS = 600_000;
 const MAX_SESSION_WARMS = 6;
-const rosterWarmAttempts = new Set<string>();
+const MAX_SETTLED_REFRESHES = 64;
 
-export function resetRosterWarmAttempts(): void {
-  rosterWarmAttempts.clear();
+interface RosterFlight {
+  controller: AbortController;
+  promise: Promise<PlanModelConfig[]>;
+  warmers: number;
+  host: boolean;
 }
 
-/**
- * One bearer belongs to one seat, so its digest names the scope that a
- * discovery covers — whichever caller runs it, the host's own or this warm.
- */
-function rosterWarmKey(access: string): string {
-  return createHash("sha256").update(access).digest("hex").slice(0, 16);
+interface RosterRefresh {
+  pending?: RosterFlight;
+  failures: number;
+  retryAt: number;
+  failedAt: number;
+}
+
+const rosterRefreshes = new Map<string, RosterRefresh>();
+let projectedPicker: string | undefined;
+
+function trimRosterRefreshes(): void {
+  let excess = -MAX_SETTLED_REFRESHES;
+  for (const entry of rosterRefreshes.values()) if (!entry.pending) excess++;
+  for (const [key, entry] of rosterRefreshes) {
+    if (excess <= 0) break;
+    if (!entry.pending) {
+      rosterRefreshes.delete(key);
+      excess--;
+    }
+  }
+}
+
+export function resetRosterWarmAttempts(): void {
+  cancelPlanDiscovery();
+  rosterRefreshes.clear();
+  projectedPicker = undefined;
+}
+
+export function planRosterNeedsRefresh(access: string, tenant: PlanTenant | undefined): boolean {
+  const state = rosterRefreshes.get(rosterPath(access, tenant));
+  if (state?.pending && !state.pending.controller.signal.aborted) return true;
+  const now = Date.now();
+  const roster = readScopedRoster(access, tenant ?? null);
+  if (roster && now - roster.at < ROSTER_REFRESH_MS) return false;
+  const status = catalogueStatus(access, tenant ?? null);
+  if (status.outcome === "auth-rejected" && now - status.at < ROSTER_REFRESH_MS) return false;
+  return !state || now >= state.retryAt || (roster !== undefined && roster.at > state.failedAt);
+}
+
+async function discoverPlanRoster(
+  access: string, tenant: PlanTenant | undefined, signal: AbortSignal,
+): Promise<PlanModelConfig[]> {
+  const baseUrl = planBaseUrl();
+  const started = performance.now();
+  const rows = await fetchLiveCatalogue(access, PLAN_METADATA, fetch, signal, tenant ?? null);
+  signal.throwIfAborted();
+  const status = catalogueStatus(access, tenant ?? null);
+  if (status.outcome === "live" && rows.some(({ id }) => !REVIEWED_BY_ID.has(id))) {
+    const remaining = Math.floor(DISCOVERY_BUDGET_MS - (performance.now() - started));
+    if (remaining > 0) await refreshModelCards(baseUrl, boundedSignal(signal, remaining));
+  }
+  signal.throwIfAborted();
+  applyModelCards(rows, baseUrl);
+  return rows;
+}
+
+function rosterFlight(access: string, tenant: PlanTenant | undefined): RosterFlight {
+  const path = rosterPath(access, tenant);
+  const existing = rosterRefreshes.get(path);
+  if (existing?.pending && !existing.pending.controller.signal.aborted) return existing.pending;
+  const state = existing ?? { failures: 0, retryAt: 0, failedAt: 0 };
+  rosterRefreshes.delete(path);
+  rosterRefreshes.set(path, state);
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, lifecycleDiscovery.signal]);
+  const flight: RosterFlight = {
+    controller, warmers: 0, host: false,
+    promise: discoverPlanRoster(access, tenant, signal).then((rows) => {
+      if (signal.aborted || state.pending !== flight) return rows;
+      const { outcome } = catalogueStatus(access, tenant ?? null);
+      const now = Date.now();
+      if (outcome === "live" || outcome === "empty") {
+        state.failures = 0;
+        state.retryAt = 0;
+      } else if (outcome === "auth-rejected") {
+        state.failures = 0;
+        state.retryAt = now + ROSTER_REFRESH_MS;
+      } else {
+        state.failures = Math.min(6, state.failures + 1);
+        state.retryAt = now + Math.min(30_000 * 2 ** (state.failures - 1), ROSTER_REFRESH_MS);
+        state.failedAt = now;
+      }
+      return rows;
+    }).finally(() => {
+      if (state.pending !== flight) return;
+      state.pending = undefined;
+      trimRosterRefreshes();
+    }),
+  };
+  state.pending = flight;
+  return flight;
+}
+
+export async function refreshPlanRoster(
+  access: string, tenant: PlanTenant | undefined, signal = lifecycleDiscovery.signal,
+): Promise<boolean> {
+  if (!liveModelsEnabled() || signal.aborted || !planRosterNeedsRefresh(access, tenant)) return false;
+  const flight = rosterFlight(access, tenant);
+  flight.warmers++;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const onAbort = () => resolve();
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    await Promise.race([flight.promise, promise]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    if (--flight.warmers === 0 && !flight.host && signal.aborted) flight.controller.abort();
+  }
+  return true;
 }
 
 export async function warmPlanRosters(
@@ -124,14 +224,10 @@ export async function warmPlanRosters(
       assertPlanCredentialDestination(row);
       const tenant = credentialTenant(row);
       if (row.mode !== "api_key" && !tenant) continue;
-      const key = rosterWarmKey(row.access);
-      if (rosterWarmAttempts.has(key)) continue;
-      const roster = readScopedRoster(row.access, tenant ?? null);
-      if (roster && Date.now() - roster.at < ROSTER_REFRESH_MS) continue;
-      rosterWarmAttempts.add(key);
-      tried += 1;
-      attempted = true;
-      await fetchLiveCatalogue(row.access, {}, fetch, signal, tenant ?? null);
+      if (await refreshPlanRoster(row.access, tenant, signal)) {
+        tried += 1;
+        attempted = true;
+      }
     } catch {
       // Warming is advisory; a failed row must not block other accounts.
     }
@@ -239,54 +335,32 @@ export function projectPlanModels<T extends ModelRow>(models: T[]): T[] {
  * OMP projects one shared picker against its first OAuth row, not the session's
  * row. Its cached or freshly fetched models can belong to a different account.
  */
+function pickerGeneration(access: string, tenant: PlanTenant | undefined, roster: StoredRoster | undefined): string {
+  const cards = roster?.entries.some(({ id }) => !REVIEWED_BY_ID.has(id)) ? modelCardsRevision(planBaseUrl()) : 0;
+  return JSON.stringify([rosterPath(access, tenant), roster?.generation, roster?.at, cards]);
+}
+
+export function planPickerNeedsProjection(access: string, tenant: PlanTenant | undefined): boolean {
+  return projectedPicker !== undefined
+    && projectedPicker !== pickerGeneration(access, tenant, readScopedRoster(access, tenant ?? null));
+}
+
 export function projectLiveModels<T extends ModelRow>(models: T[], credentials: PlanCredentials): T[] {
-  const template = models.find(
-    (model) => model.provider === PLAN_PROVIDER_ID && model.id === BOOTSTRAP_MODEL_ID,
-  ) ?? models.find((model) => model.provider === PLAN_PROVIDER_ID);
-  if (!template) return models;
-  const scoped = readScopedRoster(credentials.access, credentialTenant(credentials));
+  const baseUrl = planBaseUrl();
+  const tenant = credentialTenant(credentials);
+  const scoped = readScopedRoster(credentials.access, tenant ?? null);
+  projectedPicker = pickerGeneration(credentials.access, tenant, scoped);
   const configs = scoped
-    ? catalogueFromLive(scoped.entries, vibeMetadata()).models
-    : reviewedCatalogue(vibeMetadata()).models;
-  // The template is the host-built bootstrap row. Its per-model planning state
-  // belongs to that row, so a copy must not carry another model's tokenizer,
-  // cache policy, extended window, or header hooks.
-  const inherited = [
-    "tokenizer",
-    "promptCache",
-    "promptCacheConfig",
-    "maxContextWindow",
-    "contextWindowAuthoritative",
-    "longContextWindowUncapped",
-    "omitMaxOutputTokens",
-    "headers",
-    "resolveHeaders",
-    "imageCountBudget",
-    "snapcompactShape",
-    "accountAccess",
-    "requestModelId",
-  ] as const;
-  const rows = configs.map((config) => {
-    const row: Record<string, unknown> = {
-      ...template,
-      id: config.id,
-      name: config.name,
-      input: config.input,
-      cost: config.cost,
-      contextWindow: config.contextWindow,
-      maxTokens: config.maxTokens,
-      pricingStatus: config.pricingStatus,
-      reasoning: config.reasoning,
-      thinking: config.thinking,
-      compatConfig: config.compat,
-    };
-    for (const key of inherited) delete row[key];
-    // The host applies provider headers through a resolver that this projection
-    // replaces; keep the existing identity on every live row.
-    row.headers = { ...PLAN_REQUEST_HEADERS };
-    return row as T;
-  });
-  const live = projectPlanModels(rows);
+    ? catalogueFromLive(scoped.entries, PLAN_METADATA).models
+    : reviewedCatalogue(PLAN_METADATA).models;
+  if (scoped) applyModelCards(configs, baseUrl);
+  const live = configs.map((config) => ({
+    ...config,
+    provider: PLAN_PROVIDER_ID,
+    api: "openai-completions",
+    baseUrl,
+    headers: { ...PLAN_REQUEST_HEADERS },
+  }) as unknown as T);
   // modifyModels receives and must return the whole provider catalog. Replace
   // this provider's block in place; every other provider's rows pass through.
   const projected: T[] = [];
@@ -321,65 +395,6 @@ interface PlanProviderConfig {
   usage: typeof planUsageProvider;
 }
 
-/** The CLI names its terminal; the same names, derived from the environment. */
-export function terminalOf(env: NodeJS.ProcessEnv): string {
-  if (env.WT_SESSION) return "windows_terminal";
-  if (env.JETBRAINS_IDE) return "jetbrains";
-  if (env.KITTY_WINDOW_ID) return "kitty";
-  if (env.WEZTERM_PANE) return "wezterm";
-  if (env.GHOSTTY_RESOURCES_DIR) return "ghostty";
-  if (env.ALACRITTY_LOG) return "alacritty";
-  switch (env.TERM_PROGRAM) {
-    case "vscode":
-      return "vscode";
-    case "iTerm.app":
-      return "iterm2";
-    case "Apple_Terminal":
-      return "apple_terminal";
-    case "Hyper":
-      return "hyper";
-    case "Cursor":
-      return "cursor";
-    default:
-      return "unknown";
-  }
-}
-
-/** Node's arch names, in the Go spelling the CLI's metadata uses. */
-export function archOf(arch: string): string {
-  return { x64: "amd64", ia32: "386" }[arch] ?? arch;
-}
-
-/** Node's platform names, in the spelling the CLI's metadata uses. */
-export function platformOf(platform: string): string {
-  return { win32: "windows" }[platform] ?? platform;
-}
-
-/**
- * What the Vibe CLI sends about itself; the API bills the seat on it.
- *
- * `session_id` is this process's stable identity. Per-request fields
- * (`message_id`, `call_type`) are rewritten by `request.ts` for each call.
- */
-export function vibeMetadata(): Record<string, string> {
-  return {
-    agent_entrypoint: "cli",
-    agent_version: VIBE_VERSION,
-    client_name: "vibe_client",
-    client_version: VIBE_VERSION,
-    os: platformOf(process.platform),
-    arch: archOf(process.arch),
-    os_version: release(),
-    version: VIBE_VERSION,
-    terminal_emulator: terminalOf(process.env),
-    session_id: SESSION_ID,
-    call_type: "main_call",
-    call_source: "vibe_code",
-    host_kind: "local",
-    message_id: STATIC_MESSAGE_ID,
-  };
-}
-
 export function createPlanProvider(stream?: NonNullable<ProviderHooks["stream"]>): PlanProviderConfig {
   const live = liveModelsEnabled();
   return {
@@ -392,7 +407,7 @@ export function createPlanProvider(stream?: NonNullable<ProviderHooks["stream"]>
     // A bootstrap row makes the supported `modifyModels` hook register; the
     // projection removes it. Live membership is the default; the static opt-out
     // registers the reviewed rows instead.
-    models: live ? [BOOTSTRAP_MODEL] : reviewedCatalogue(vibeMetadata()).models,
+    models: live ? [BOOTSTRAP_MODEL] : reviewedCatalogue(PLAN_METADATA).models,
     // Static membership has exactly one zero-rate row. A provider-wide free
     // state makes that row render correctly even for a legacy API-key login,
     // where OMP skips the OAuth-only modifier. Live mode must not use this:
@@ -401,14 +416,14 @@ export function createPlanProvider(stream?: NonNullable<ProviderHooks["stream"]>
     ...(live
       ? {
         fetchDynamicModels: (apiKey: string | undefined, context?: CatalogueDiscoveryContext) => {
-          // Snapshot the epoch first: a switch creates the next one.
-          const lifecycle = lifecycleDiscovery;
-          const signal = context?.signal
-            ? AbortSignal.any([context.signal, lifecycle.signal])
-            : lifecycle.signal;
-          // This covers the scope, so a warm for the same row must not repeat it.
-          if (apiKey) rosterWarmAttempts.add(rosterWarmKey(apiKey));
-          return fetchLiveCatalogue(apiKey, vibeMetadata(), fetch, signal);
+          if (!apiKey) return Promise.resolve([]);
+          const tenant = cachedTenantForAccess(apiKey);
+          if (context?.signal) {
+            return discoverPlanRoster(apiKey, tenant, AbortSignal.any([context.signal, lifecycleDiscovery.signal]));
+          }
+          const flight = rosterFlight(apiKey, tenant);
+          flight.host = true;
+          return flight.promise;
         },
       }
       : {}),
@@ -425,7 +440,6 @@ export function createPlanProvider(stream?: NonNullable<ProviderHooks["stream"]>
           : identifyCredential(await refreshPlan(credentials, signal)),
       modifyModels: (models, credentials) => {
         rememberPlanCredential(credentials);
-        if (live) warmPlanRoster(credentials);
         return live ? projectLiveModels(models, credentials) : projectPlanModels(models);
       },
       // Record only this selected access token's tenant; never ambient state.

@@ -9,8 +9,8 @@
  * Covered surfaces: static reviewed rows, default-live discovery with reviewed
  * and unreviewed pricing, a failed discovery that falls back to reviewed rows,
  * an authentication rejection, pooled rows, and the shaped request the real host
- * emits on a turn. The marked-empty catalogue contract lives in the offline
- * suite: OMP lists its own built-in rows when discovery returns nothing.
+ * emits on a turn. The empty case checks the saved roster and host listing
+ * separately because OMP may restore built-in rows.
  *
  *   node scripts/omp-plugin-smoke.mjs
  *
@@ -27,6 +27,8 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { MODEL_IDS } from "../proxy/catalog.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -47,8 +49,6 @@ const INHERITED_ENV = [
   "MISTRAL_VIBE_QUOTA",
   "MISTRAL_VIBE_TENANT",
   "MISTRAL_VIBE_UI",
-  "MISTRAL_VIBE_VERSION",
-  "MISTRAL_VIBE_PRIVACY",
   "MISTRAL_VIBE_THINKING",
   "MISTRAL_VIBE_METHOD",
   "PI_CODING_AGENT_DIR",
@@ -104,6 +104,11 @@ function sse(payload) {
   return `data: ${JSON.stringify(payload)}\n\n`;
 }
 
+const PREVIEWS = [
+  { id: "mistral-5-0-flash", name: "Mistral 5 Flash (Preview)", cost: { input: 0.21, output: 0.60, cacheRead: 0.025, cacheWrite: 0 } },
+  { id: "mistral-5-0-nano", name: "Mistral 5 Nano (Preview)", cost: { input: 0.105, output: 0.30, cacheRead: 0.0125, cacheWrite: 0 } },
+];
+const LARGE_ID = "mistral-large-4-0";
 const LIVE_CATALOGUE = {
   models: [
     {
@@ -122,6 +127,12 @@ const LIVE_CATALOGUE = {
       parameters: { reasoning: ["low", "medium", "high"], temperature: 0.6 },
       provider: "mistral",
     },
+    ...PREVIEWS.map(({ id, name }) => ({
+      id, label: name, max_context_length: 1_048_576,
+      capabilities: { function_calling: true, vision: true },
+      parameters: { reasoning: ["low", "high", "max"], temperature: 1 },
+      provider: "mistral",
+    })),
     {
       id: "vendor-new-model",
       label: "Vendor New Model",
@@ -137,7 +148,7 @@ const LIVE_CATALOGUE = {
 const issuerKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ format: "jwk" });
 
 function startStub() {
-  const state = { mode: "live", token: "reset", requests: [], toolCalls: 0 };
+  const state = { mode: "live", token: "reset", requests: [], toolCalls: 0, onChat: undefined };
   const warmed = Promise.withResolvers();
   const warmedWorkspaces = new Set();
   const server = http.createServer(async (req, res) => {
@@ -213,7 +224,11 @@ function startStub() {
         return;
       }
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(state.mode === "empty" ? { models: [] } : LIVE_CATALOGUE));
+      const models = state.mode === "empty" ? []
+        : state.mode === "large-only" ? LIVE_CATALOGUE.models.filter(({ id }) => id === LARGE_ID)
+          : state.mode === "activity" ? LIVE_CATALOGUE.models.filter(({ id }) => id !== LARGE_ID)
+            : LIVE_CATALOGUE.models;
+      res.end(JSON.stringify({ models }));
       if (state.mode === "warm") {
         warmedWorkspaces.add(req.headers["x-external-workspace-id"]);
         if (warmedWorkspaces.has("workspace-a") && warmedWorkspaces.has("workspace-b")) warmed.resolve();
@@ -236,14 +251,29 @@ function startStub() {
       res.end(JSON.stringify({ error: { message: "Invalid API key" } }));
       return;
     }
+    if (state.mode === "vibe-exhausted" || state.mode === "api-exhausted") {
+      const vibe = state.mode === "vibe-exhausted";
+      res.writeHead(402, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        message: `Your plan's monthly included ${vibe ? "Vibe" : "API"} usage is used up · resets 2027-01-01 00:00 UTC. Enable pay-as-you-go to keep going.`,
+        type: vibe ? "billing_vibe_budget_exhausted" : "billing_api_budget_exhausted",
+        code: vibe ? "2304" : "2303",
+      }));
+      return;
+    }
+    if (state.onChat) {
+      const onChat = state.onChat;
+      state.onChat = undefined;
+      onChat();
+    }
     if (state.mode === "warm") {
-      // Keep the non-interactive session open until the background pass reaches both rows.
+      // Keep the session alive until its background catalogue work completes.
       let timer;
       const timeout = Promise.withResolvers();
       try {
         timer = setTimeout(() => timeout.resolve(false), 3_000);
         if (!await Promise.race([warmed.promise.then(() => true), timeout.promise])) {
-          res.writeHead(503).end("session did not warm both workspaces");
+          res.writeHead(503).end("session did not finish warming the catalogue");
           return;
         }
       } finally {
@@ -254,7 +284,7 @@ function startStub() {
       id: "chatcmpl-omp-smoke",
       object: "chat.completion.chunk",
       created: 1_700_000_000,
-      model: "mistral-large-4-0",
+      model: body?.model ?? LARGE_ID,
     };
     res.writeHead(200, { "content-type": "text/event-stream" });
     if (state.mode === "empty") {
@@ -315,9 +345,10 @@ function startStub() {
       server,
       port: server.address().port,
       requests: state.requests,
-      setMode(mode) {
+      setMode(mode, onChat) {
         state.mode = mode;
         state.toolCalls = 0;
+        state.onChat = onChat;
       },
       setToken(token) {
         state.token = token;
@@ -471,11 +502,8 @@ try {
   live.env = { ...live.env, MISTRAL_VIBE_BASE: baseUrl };
   stub.setMode("live");
   const liveModels = await modelsOf(live);
-  assert.deepEqual(liveModels.map((model) => model.id).sort(), [
-    "mistral-large-4-0",
-    "vendor-new-model",
-    "zai-glm-5-3-flash-vibe-free",
-  ]);
+  const liveIds = LIVE_CATALOGUE.models.map(({ id }) => id).sort();
+  assert.deepEqual(liveModels.map(({ id }) => id).sort(), liveIds);
   const byId = (id) => liveModels.find((model) => model.id === id);
   assert.equal(byId("zai-glm-5-3-flash-vibe-free")?.pricingStatus, "free");
   assert.equal(byId("mistral-large-4-0")?.pricingStatus, "fixed");
@@ -483,6 +511,17 @@ try {
   assert.equal(byId("vendor-new-model")?.pricingStatus, "unknown");
   assert.equal(byId("vendor-new-model")?.contextWindow, 123_456);
   assert.equal(byId("vendor-new-model")?.maxTokens, null);
+  for (const { id, name, cost } of PREVIEWS) {
+    const model = byId(id);
+    assert.equal(model.selector, `mistral-vibe/${id}`);
+    assert.equal(model.name, name);
+    assert.deepEqual(model.input, ["text", "image"]);
+    assert.deepEqual(model.thinking, ["low", "high", "max"]);
+    assert.equal(model.pricingStatus, "fixed");
+    assert.deepEqual(model.cost, cost);
+    assert.equal(model.contextWindow, 1_048_576);
+    assert.equal(model.maxTokens, 256_000);
+  }
   console.log("PASS default-live discovery and pricing projection");
 
   // The reviewed static path remains available for deterministic membership.
@@ -495,11 +534,17 @@ try {
   assert.equal(staticModels.find((model) => model.id === "mistral-large-4-0").pricingStatus, "fixed");
   console.log(`PASS static reviewed models (${staticModels.length})`);
 
-  // An empty live catalogue is covered by the offline suite: the scoped roster
-  // records the marked-empty answer, so discovery cannot fall back to reviewed
-  // rows. OMP 19.7.0 lists its own built-in `mistral-vibe` rows for a provider
-  // whose discovery returns nothing, which is host behaviour this smoke cannot
-  // pin, so the scenario lives in `tests/cache-reliability.test.ts`.
+  const empty = await prepareProfile("empty", packedDir, credentialFile);
+  empty.env = { ...empty.env, MISTRAL_VIBE_BASE: baseUrl };
+  stub.setMode("empty");
+  const emptyModels = await modelsOf(empty);
+  const emptyDir = dirname(empty.env.MISTRAL_VIBE_CATALOG);
+  const emptyFile = readdirSync(emptyDir).find((name) => /^catalog\.[a-f0-9]+\.json$/.test(name));
+  const emptyRoster = JSON.parse(readFileSync(join(emptyDir, emptyFile), "utf8"));
+  assert.equal(emptyRoster.empty, true);
+  assert.deepEqual(emptyRoster.entries, []);
+  assert.ok(emptyModels.every(({ id }) => id !== "mistral-vibe-bootstrap" && id !== "vendor-new-model"));
+  console.log(`PASS marked-empty scoped roster; host lists ${emptyModels.length} rows`);
 
   // A discovery failure falls back to the reviewed floor when nothing is cached.
   const failed = await prepareProfile("failed", packedDir, credentialFile);
@@ -514,15 +559,15 @@ try {
   const rejected = await prepareProfile("rejected", packedDir, credentialFile);
   rejected.env = { ...rejected.env, MISTRAL_VIBE_BASE: baseUrl };
   stub.setMode("live");
-  assert.equal((await modelsOf(rejected)).length, 3);
+  assert.deepEqual((await modelsOf(rejected)).map(({ id }) => id).sort(), liveIds);
   dropHostModelCache(rejected);
   stub.setMode("rejected");
   assert.deepEqual((await modelsOf(rejected)).map((model) => model.id).sort(), [...MODEL_IDS].sort());
   console.log("PASS rejected discovery retires cached live membership");
 
-  function assertTurnBody(sent) {
+  function assertTurnBody(sent, modelId = LARGE_ID) {
     assert.ok(sent, "the host made no model request");
-    assert.equal(sent.body.model, "mistral-large-4-0");
+    assert.equal(sent.body.model, modelId);
     assert.equal(sent.body.stream, true);
     assert.equal("top_p" in sent.body, false);
     assert.equal(sent.body.metadata.client_name, "vibe_client");
@@ -535,7 +580,6 @@ try {
     assert.equal("thinking" in sent.body, false);
     assert.equal(sent.headers.authorization, "Bearer smoke-access");
     assert.equal(sent.headers["x-affinity"], sent.body.metadata.session_id);
-    assert.equal(sent.headers["user-agent"], "mistral-client-python/Mistral-Vibe/3.2.4");
   }
 
   function lastChatRequest(since) {
@@ -544,8 +588,7 @@ try {
       .at(-1);
   }
 
-  // Default-live discovery and static registration must both keep the Vibe
-  // user-agent and an affinity equal to the metadata session id.
+  // Default-live discovery and static registration both preserve session affinity.
   stub.setMode("live");
   let before = stub.requests.length;
   const liveTurn = await ompRun(live.profile, [
@@ -564,6 +607,102 @@ try {
   ], live.env);
   assert.equal("temperature" in lastChatRequest(before).body, false, "invalid catalogue default leaves the provider default");
   console.log("PASS default-live turn body contract and catalogue temperature");
+  for (const { id } of PREVIEWS) {
+    before = stub.requests.length;
+    const result = await ompRun(live.profile, [
+      "--no-session", "--offline", "-p", "smoke", "--model", `mistral-vibe/${id}`,
+    ], live.env);
+    assert.match(result.stdout, /smoke-ok/);
+    const sent = lastChatRequest(before);
+    assertTurnBody(sent, id);
+    assert.equal(sent.body.temperature, 1);
+    assert.equal("max_tokens" in sent.body, false);
+  }
+  console.log("PASS both preview models route canonical IDs without an implicit output cap");
+
+  const activity = await prepareProfile("activity", packedDir, credentialFile);
+  activity.env = { ...activity.env, MISTRAL_VIBE_BASE: baseUrl };
+  stub.setMode("large-only");
+  assert.deepEqual((await modelsOf(activity)).map(({ id }) => id), [LARGE_ID]);
+  const activityDir = dirname(activity.env.MISTRAL_VIBE_CATALOG);
+  const activityFile = readdirSync(activityDir).find((name) => /^catalog\.[a-f0-9]+\.json$/.test(name));
+  const activityPath = join(activityDir, activityFile);
+  let rosterBeforeTurn;
+  let requestBoundary;
+  stub.setMode("large-only", () => {
+    rosterBeforeTurn = JSON.parse(readFileSync(activityPath, "utf8"));
+    writeFileSync(activityPath, JSON.stringify({ ...rosterBeforeTurn, at: Date.now() - 11 * 60_000 }));
+    requestBoundary = stub.requests.length;
+    stub.setMode("activity");
+  });
+  const rpc = spawn(omp, [
+    "--profile", activity.profile, "--offline", "--no-session", "--mode", "rpc", "--no-ui",
+    "--model", `mistral-vibe/${LARGE_ID}`,
+  ], { env: activity.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  let rpcError = "";
+  rpc.stderr.setEncoding("utf8").on("data", (chunk) => { rpcError += chunk; });
+  const exited = new Promise((resolve) => rpc.once("close", resolve));
+  const completed = Promise.withResolvers();
+  rpc.once("error", completed.reject);
+  rpc.stdin.on("error", completed.reject);
+  const lines = createInterface({ input: rpc.stdout });
+  let answered = false;
+  let turnEnded = false;
+  let prompted = false;
+  lines.on("line", (line) => {
+    try {
+      const event = JSON.parse(line);
+      if (event.type === "ready" && !prompted) {
+        prompted = true;
+        rpc.stdin.write(`${JSON.stringify({ type: "prompt", id: "activity", message: "smoke" })}\n`);
+      } else if (event.type === "response" && event.id === "activity" && !event.success) {
+        throw new Error(event.error);
+      } else if (event.type === "message_end" && event.message?.role === "assistant") {
+        answered = event.message.stopReason === "stop" && JSON.stringify(event.message.content).includes("smoke-ok");
+      } else if (event.type === "turn_end") {
+        turnEnded = true;
+      } else if (event.type === "prompt_result" && event.id === "activity") {
+        assert.equal(event.status, "completed");
+        assert.ok(answered && turnEnded, "activity must complete a successful turn");
+        completed.resolve();
+      }
+    } catch (error) {
+      completed.reject(error);
+    }
+  });
+  const timer = setTimeout(() => {
+    completed.reject(new Error(`activity RPC timed out\n${rpcError}`));
+    rpc.kill();
+  }, 30_000);
+  try {
+    await Promise.race([completed.promise, exited.then((code) => {
+      throw new Error(`activity RPC exited early (${code})\n${rpcError}`);
+    })]);
+    assert.ok(rosterBeforeTurn && requestBoundary !== undefined, "activity must age the roster during chat");
+    const deadline = Date.now() + 5_000;
+    for (; ;) {
+      const roster = JSON.parse(readFileSync(activityPath, "utf8"));
+      if (roster.generation > rosterBeforeTurn.generation &&
+        roster.entries.some(({ id }) => id === PREVIEWS[0].id) &&
+        !roster.entries.some(({ id }) => id === LARGE_ID)) break;
+      assert.ok(Date.now() < deadline, "turn_end did not refresh the roster");
+      await delay(25);
+    }
+    assert.ok(stub.requests.slice(requestBoundary).some(({ url, headers }) =>
+      url.includes("/model-catalog") && headers.authorization === "Bearer smoke-access"));
+    rpc.stdin.end();
+    assert.equal(await exited, 0, rpcError);
+  } finally {
+    clearTimeout(timer);
+    lines.close();
+    if (rpc.exitCode === null && rpc.signalCode === null) rpc.kill();
+    await exited;
+  }
+  before = stub.requests.length;
+  assert.deepEqual((await modelsOf(activity)).map(({ id }) => id).sort(), liveIds.filter((id) => id !== LARGE_ID));
+  assert.ok(!stub.requests.slice(before).some(({ url }) => url.includes("/model-catalog")),
+    "listing must see the updated roster without a host cache miss");
+  console.log("PASS session activity retires an old model without deleting the host cache");
 
   // Static registration keeps the full provider header contract.
   stub.setMode("live");
@@ -720,7 +859,6 @@ try {
   );
   console.log("PASS truncated framing stays an error");
 
-  stub.setMode("chat-unauthorized");
   const oidcCredentialFile = join(tempRoot, "oidc-credential.json");
   writeFileSync(oidcCredentialFile, JSON.stringify({
     version: 1,
@@ -739,6 +877,27 @@ try {
     }],
   }));
   const oidc = await prepareProfile("chat-oidc", packedDir, oidcCredentialFile);
+  for (const [mode, allowance] of [["vibe-exhausted", "Vibe"], ["api-exhausted", "API"]]) {
+    stub.setMode(mode);
+    for (const scenario of [oidc, live]) {
+      const start = stub.requests.length;
+      const rejected = await ompRun(scenario.profile, [
+        "--no-session", "--offline", "-p", "smoke", "--mode", "json",
+        "--model", `mistral-vibe/${LARGE_ID}`,
+      ], { ...scenario.env, MISTRAL_VIBE_BASE: baseUrl, MISTRAL_VIBE_LIVE_MODELS: "0" }).catch((error) => error);
+      assert.equal(rejected.code, 1);
+      const end = assistantEnds(rejected.stdout).at(-1);
+      assert.ok(end, `${scenario.profile} ${allowance}: ${rejected.stdout}\n${rejected.stderr}`);
+      assert.equal(end.stopReason, "error");
+      assert.equal(end.errorStatus, 402);
+      assert.ok(end.errorMessage?.includes(`monthly included ${allowance} usage is used up`), end.errorMessage);
+      const turns = stub.requests.slice(start).filter(({ url }) => url.endsWith("/chat/completions"));
+      assert.equal(turns.length, 1, "a quota rejection must not replay the request");
+    }
+  }
+  console.log("PASS chat 402 preserves the vendor's Vibe versus API exhaustion message");
+
+  stub.setMode("chat-unauthorized");
   for (const [scenario, usesOidc] of [[oidc, true], [live, false]]) {
     const before = stub.requests.length;
     const rejected = await ompRun(scenario.profile, [
@@ -900,6 +1059,7 @@ try {
   const bearer = String(routed[0].headers.authorization ?? "").replace(/^Bearer /, "");
   const workspace = bearer.replace(/^smoke-ws-/, "");
   assert.ok(["workspace-a", "workspace-b"].includes(workspace), "the turn must use a pooled row's bearer");
+  assert.equal(routed[0].headers["x-external-organization-id"], "smoke-org");
   assert.equal(
     routed[0].headers["x-external-workspace-id"],
     workspace,
@@ -1011,6 +1171,17 @@ try {
   const acceptedModels = await modelsOf(accept);
   assert.ok(acceptedModels.some((model) => model.id === "mistral-large-4-0"));
   console.log("PASS login accept: consent -> API key -> native credential and models");
+
+  for (const { body, headers, url } of stub.requests) {
+    if (!url.endsWith("/chat/completions")) continue;
+    assert.doesNotMatch(headers["user-agent"] ?? "", /Mistral-Vibe/i);
+    assert.equal(body.metadata?.client_name, "vibe_client", `${body.model}: Vibe client identity`);
+    assert.equal(body.metadata?.call_source, "vibe_code", `${body.model}: Vibe call source`);
+    for (const key of ["agent_entrypoint", "agent_version", "client_version", "version", "os", "arch", "os_version", "terminal_emulator"]) {
+      assert.ok(!Object.hasOwn(body.metadata, key), `${body.model}: must not send ${key}`);
+    }
+  }
+  console.log("PASS every chat request retains the Vibe markers, including tool continuations");
 } finally {
   await new Promise((resolve) => {
     if (!stub) return resolve();

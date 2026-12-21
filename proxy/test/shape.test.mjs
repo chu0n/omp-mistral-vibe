@@ -271,8 +271,8 @@ test('platform, arch and terminal use the CLI spelling', () => {
   assert.equal(metadataBlock({ sessionId: 's', messageId: 'm', callType: 'main_call', version: '3.2.1', env: {}, platform: 'linux', arch: 'arm64', osRelease: '6.1' }).arch, 'arm64');
 });
 
-test('the catalogue exposes the six seat models with ladders and prices', () => {
-  assert.equal(MODEL_IDS.length, 6);
+test('the catalogue exposes unique seat models with ladders and prices', () => {
+  assert.equal(new Set(MODEL_IDS).size, MODEL_IDS.length);
   assert.deepEqual(MODEL_IDS, CATALOG.map((model) => model.id));
   const free = modelEntry(findModel('zai-glm-5-3-flash-vibe-free'));
   assert.equal(free.pricing.input, 0);
@@ -284,6 +284,29 @@ test('the catalogue exposes the six seat models with ladders and prices', () => 
   assert.equal(modelEntry(MODEL).max_output_tokens, undefined);
   assert.equal(findModel('Mistral-Large-4-0').id, 'mistral-large-4-0');
   assert.equal(findModel('nope'), undefined);
+});
+
+test('preview aliases select only active models and exact IDs win', () => {
+  for (const tier of ['flash', 'nano']) {
+    const alias = `mistral-5-${tier}`;
+    const id = `mistral-5-0-${tier}`;
+    const model = findModel(alias);
+    assert.equal(model.id, id);
+    assert.equal(model.vision, true);
+    assert.equal(effectiveMaxOutput(model), 256_000);
+    assert.deepEqual(model.reasoning, ['low', 'high', 'max']);
+    assert.deepEqual(model.pricing, tier === 'flash'
+      ? { input: 0.21, output: 0.60, cache_read: 0.025, cache_write: 0 }
+      : { input: 0.105, output: 0.30, cache_read: 0.0125, cache_write: 0 });
+    for (const [effort, expected] of [['medium', 'low'], ['xhigh', 'high'], ['max', 'max'], ['off', undefined]]) {
+      const { body } = shape({ reasoning_effort: effort }, { model });
+      assert.equal(body.reasoning_effort, expected);
+      assert.equal(Object.hasOwn(body, 'max_tokens'), false);
+    }
+    assert.equal(findModel(alias, CATALOG.filter((row) => row.id !== id)), undefined);
+    const exact = { ...model, id: alias };
+    assert.equal(findModel(alias, [model, exact]), exact);
+  }
 });
 
 test('message objects are whitelisted to the fields the API accepts', () => {

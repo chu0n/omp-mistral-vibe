@@ -106,7 +106,6 @@ Control verbs stay plain so the art does not interfere.
 | `API budget` | The API allowance and its cap. A guard, not a target |
 | `Resets` | The seat reset date. The API meter carries no timestamp |
 | `Session` | The first eight characters of the session id |
-| `Metadata` | `CLI parity (os, arch, terminal)` or `strict (no machine fields)` |
 | `Thinking` | A constant note; the real ladders are per model |
 
 The `API budget` row must stay flat while turns run on the seat. Movement means the
@@ -182,8 +181,6 @@ and the public CLI client.
 |---|---|---|
 | `MISTRAL_VIBE_BASE` | `https://api.mistral.ai/v1` | API base. Read when the provider registers, so a change needs a restart |
 | `MISTRAL_VIBE_METHOD` | unset | `browser_oidc`, `api_key`, or `device_code`; skips the method question |
-| `MISTRAL_VIBE_VERSION` | `3.2.4` | Version claimed in the metadata and user agent |
-| `MISTRAL_VIBE_PRIVACY` | unset | `strict` drops the four machine fields and keeps the billing block |
 | `MISTRAL_VIBE_HTTP_TIMEOUT_MS` | `15000` | Deadline for one outbound request the provider makes itself |
 | `MISTRAL_VIBE_TENANT` | active agent directory | Tenant metadata filename prefix; an identity suffix isolates profile, endpoint, and credential |
 | `MISTRAL_VIBE_QUOTA` | active agent directory | Meter metadata filename prefix; identity also includes organization/workspace. Old unbound caches are ignored |
@@ -272,12 +269,9 @@ bills as a subscription, so OMP's spend display is an estimate, not an invoice.
 
 ## Privacy
 
-`MISTRAL_VIBE_PRIVACY=strict` drops `os`, `arch`, `os_version`, and
-`terminal_emulator` from the request metadata and keeps everything else. The
-Vibe identity block stays; reproducing it does not guarantee a billing allowance.
-The tenant headers stay because browser and device OIDC credentials need their
-selected organization and workspace. Strict mode is a fingerprint control, not anonymity: the session id, the
-workspace, the model, and the conversation still reach Mistral.
+The extension does not add OS, architecture, OS release, or terminal details
+to request metadata. It still sends Vibe routing metadata and the OIDC tenant
+headers. The session id, workspace, model, and conversation still reach Mistral.
 
 The provider sends no telemetry of its own. Its traffic goes to the configured API
 base and, at sign-in, the OIDC issuer for browser or device approval.

@@ -6,7 +6,7 @@ import type {
   RawSseEvent,
 } from "@oh-my-pi/pi-ai";
 import type { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/register-builtins";
-import { cachedAudienceForAccess, planHeaders, tenantForAccess } from "./plan.js";
+import { API_KEY_ACCOUNT_PREFIX, cachedAudienceForAccess, planHeaders, tenantForAccess } from "./plan.js";
 import { assertOidcDestination } from "./oidc.mjs";
 import { planSessionId } from "./provider.js";
 import { billingMetadataOf, shapeRequestBody, userTurnId } from "./request.js";
@@ -148,15 +148,19 @@ export function createPlanStream(
   return (model, context, options) => {
     const tenant = options.apiKey ? tenantForAccess(options.apiKey, options.oauthIdentity) : undefined;
     const audience = options.apiKey ? cachedAudienceForAccess(options.apiKey, options.oauthIdentity, tenant) : undefined;
+    const accountId = options.oauthIdentity?.accountId;
+    if (accountId && !accountId.startsWith(API_KEY_ACCOUNT_PREFIX) && (!tenant?.organizationId || !tenant.workspaceId || !audience)) {
+      throw new Error("Mistral Vibe workspace unavailable. Run /login mistral-vibe again.");
+    }
     if (audience) assertOidcDestination(model.baseUrl, audience);
     // The row's own ladder: discovery for another credential must not change
     // an in-flight request's effort clamp.
     const compat = model.compatConfig;
     const reasoning = model.thinking
       ? [
-          ...(compat?.reasoningDisableMode === "none-effort" ? ["none"] : []),
-          ...model.thinking.efforts,
-        ]
+        ...(compat?.reasoningDisableMode === "none-effort" ? ["none"] : []),
+        ...model.thinking.efforts,
+      ]
       : undefined;
     const nativeOptions: NonNullable<Parameters<typeof nativeStream>[2]> = options;
     const callerExplicit = nativeOptions.maxTokensExplicit ?? options.maxTokens !== undefined;
@@ -212,14 +216,14 @@ export function createPlanStream(
       onPayload: async (payload, requestModel, signal) => {
         // OMP merges extraBody last, but the catalogue value is only a default.
         if (compat?.extraBody?.temperature !== undefined && options.temperature !== undefined &&
-            payload !== null && typeof payload === "object" && "temperature" in payload) {
+          payload !== null && typeof payload === "object" && "temperature" in payload) {
           payload.temperature = options.temperature;
         }
         // Snapshot before the caller hook: its replacement cannot erase the
         // plan request's own seat-billing identity.
         const billingMetadata = billingMetadataOf(payload);
         const replaced = await options.onPayload?.(payload, requestModel, signal);
-        return shapeRequestBody(
+        const shaped = shapeRequestBody(
           replaced === undefined ? payload : replaced,
           requestSessionId,
           undefined,
@@ -227,6 +231,12 @@ export function createPlanStream(
           billingMetadata,
           messageId,
         );
+        if (compat?.samplingParameters?.length === 0 && shaped && typeof shaped === "object") {
+          const body = shaped as Record<string, unknown>;
+          delete body.temperature;
+          delete body.top_p;
+        }
+        return shaped;
       },
     });
     return forwardNative(inner, sse, createEventStream, tenant !== undefined);

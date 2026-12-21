@@ -12,7 +12,7 @@
  * unknown rather than free.
  */
 
-import { closeSync, fstatSync, openSync, readSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { renameSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   allocateGeneration,
@@ -21,7 +21,8 @@ import {
   withStoreLock,
   type PruneCandidate,
 } from "./cache-store.js";
-import { boundedSignal } from "./http.js";
+import { boundedSignal, readBoundedFileJson, readBoundedText } from "./http.js";
+import { cachedModelCards } from "./model-cards.js";
 import {
   cachedTenantForAccess,
   discardCacheTemp,
@@ -31,6 +32,7 @@ import {
   retryCacheRename,
   scopedCacheFile,
   stageCacheFile,
+  STANDARD_BASE,
   type PlanTenant,
 } from "./plan.js";
 
@@ -48,6 +50,7 @@ export interface PlanModelConfig {
   id: string;
   name: string;
   input: ("text" | "image")[];
+  imageCountBudget?: number;
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
   /** Null asks the host to plan without a known window, rather than guess. */
   contextWindow?: number | null;
@@ -59,6 +62,7 @@ export interface PlanModelConfig {
   thinking?: { mode: "effort"; efforts: string[] };
   compat?: {
     extraBody?: Record<string, unknown>;
+    samplingParameters?: readonly ("temperature" | "top_p" | "top_k")[];
     supportsStore?: boolean;
     supportsReasoningEffort?: boolean;
     thinkingFormat?: "openai";
@@ -119,6 +123,24 @@ export const REVIEWED_CATALOG: readonly ReviewedModel[] = [
     reasoning: ["low", "medium", "high"],
   },
   {
+    id: "mistral-5-0-flash",
+    name: "Mistral 5 Flash (Preview)",
+    contextWindow: 1_048_576,
+    vision: true,
+    cost: { input: 0.21, output: 0.60, cacheRead: 0.025, cacheWrite: 0 },
+    reasoning: ["low", "high", "max"],
+    maxOutput: 256_000,
+  },
+  {
+    id: "mistral-5-0-nano",
+    name: "Mistral 5 Nano (Preview)",
+    contextWindow: 1_048_576,
+    vision: true,
+    cost: { input: 0.105, output: 0.30, cacheRead: 0.0125, cacheWrite: 0 },
+    reasoning: ["low", "high", "max"],
+    maxOutput: 256_000,
+  },
+  {
     id: "mistral-medium-latest",
     name: "Mistral Medium 3.5 (deprecated)",
     contextWindow: 262_144,
@@ -174,7 +196,6 @@ const DEFAULT_MAX_OUTPUT = 32_000;
 
 // Vibe's catalog cache lives 30 days; a roster older than this may name retired ids.
 const ROSTER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const MAX_RESPONSE_BYTES = 2_000_000;
 const MAX_ID_LENGTH = 128;
 const MAX_LABEL_LENGTH = 200;
 const MAX_CONTEXT = 100_000_000;
@@ -225,20 +246,35 @@ export function thinkingFor(modelId: string, level: string): string | undefined 
   return effortForLadder(REVIEWED.get(modelId)?.reasoning, level);
 }
 
+const IMAGE_COUNT_BUDGETS = new Map<string, number>([
+  ["mistral-large-4-0", 100],
+  ["mistral-large-4", 100],
+  ["deepseek-v4-1-flash-1017", 20],
+  ["ministral-8b-2512", 85],
+]);
+
+function usesServerSampling(id: string): boolean {
+  return id === "mistral-large-4-0" || id === "mistral-large-4";
+}
+
 /** Project reviewed metadata plus live facts into the host's model shape. */
 export function modelConfig(
   entry: ReviewedModel,
   live?: LiveCatalogueEntry,
   extraBody: Record<string, unknown> = {},
+  standardBase = STANDARD_BASE.test(planBaseUrl()),
 ): PlanModelConfig {
   const reasoning = live?.reasoning ?? entry.reasoning;
   const vision = live?.vision ?? entry.vision;
+  const serverSampling = standardBase && usesServerSampling(entry.id);
+  const imageCountBudget = standardBase && vision ? IMAGE_COUNT_BUDGETS.get(entry.id) : undefined;
   const { input, output, cacheRead, cacheWrite } = entry.cost;
   const free = input === 0 && output === 0 && cacheRead === 0 && cacheWrite === 0;
   return {
     id: entry.id,
     name: entry.name,
     input: vision ? ["text", "image"] : ["text"],
+    ...(imageCountBudget === undefined ? {} : { imageCountBudget }),
     cost: entry.cost,
     contextWindow: live?.contextWindow ?? entry.contextWindow,
     maxTokens: entry.maxOutput ?? DEFAULT_MAX_OUTPUT,
@@ -266,11 +302,10 @@ export function modelConfig(
       // Preserve reviewed output policy instead of imposing the host's generic
       // 64k ceiling on an explicit request, including published 128k caps.
       clampOutputToModelMax: true,
-      // The CLI sets this whenever tools ride along; the API ignores it otherwise.
+      ...(serverSampling ? { samplingParameters: [] } : {}),
       extraBody: {
         metadata: extraBody,
-        parallel_tool_calls: true,
-        ...(live?.temperature !== undefined ? { temperature: live.temperature } : {}),
+        ...(!serverSampling && live?.temperature !== undefined ? { temperature: live.temperature } : {}),
       },
     },
   };
@@ -388,12 +423,15 @@ export function parseCataloguePayload(payload: unknown): LiveCatalogueEntry[] | 
 }
 
 /** A live id with no reviewed price: vendor facts, explicit unknown pricing. */
-function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string, unknown>): PlanModelConfig {
+function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string, unknown>, standardBase: boolean): PlanModelConfig {
   const reasoning = entry.reasoning;
+  const serverSampling = standardBase && usesServerSampling(entry.id);
+  const imageCountBudget = standardBase && entry.vision ? IMAGE_COUNT_BUDGETS.get(entry.id) : undefined;
   return {
     id: entry.id,
     name: entry.name,
     input: entry.vision ? ["text", "image"] : ["text"],
+    ...(imageCountBudget === undefined ? {} : { imageCountBudget }),
     // Stock 19.4.8 treats a zero-rate card without `pricingStatus` as unknown.
     // The explicit field is harmless there and truthful on a patched host.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -419,10 +457,10 @@ function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string
       maxTokensField: "max_tokens",
       ...(reasoning?.includes("none") ? { reasoningDisableMode: "none-effort" as const } : {}),
       mistralReasoningContentParts: true,
+      ...(serverSampling ? { samplingParameters: [] } : {}),
       extraBody: {
         metadata: extraBody,
-        parallel_tool_calls: true,
-        ...(entry.temperature !== undefined ? { temperature: entry.temperature } : {}),
+        ...(!serverSampling && entry.temperature !== undefined ? { temperature: entry.temperature } : {}),
       },
     },
   };
@@ -437,17 +475,39 @@ export function catalogueFromLive(
   entries: readonly LiveCatalogueEntry[],
   extraBody: Record<string, unknown> = {},
 ): CatalogueSnapshot {
+  const standardBase = STANDARD_BASE.test(planBaseUrl());
   const models: PlanModelConfig[] = [];
   for (const entry of entries) {
     const reviewed = REVIEWED.get(entry.id);
-    models.push(reviewed ? modelConfig(reviewed, entry, extraBody) : unpricedModelConfig(entry, extraBody));
+    models.push(reviewed
+      ? modelConfig(reviewed, entry, extraBody, standardBase)
+      : unpricedModelConfig(entry, extraBody, standardBase));
   }
   return { models, ids: models.map((model) => model.id) };
 }
 
+/** Public facts enrich live membership; reviewed policy always wins. */
+export function applyModelCards(models: PlanModelConfig[], baseUrl: string): void {
+  if (!models.some(({ id }) => !REVIEWED.has(id))) return;
+  const cards = cachedModelCards(baseUrl);
+  for (const model of models) {
+    if (REVIEWED.has(model.id)) continue;
+    const card = cards.get(model.id);
+    if (card?.cost) {
+      model.cost = { ...card.cost };
+      delete model.pricingStatus;
+    }
+    if (card?.maxOutput && (model.contextWindow == null || card.maxOutput <= model.contextWindow)) {
+      model.maxTokens = card.maxOutput;
+      model.compat = { ...model.compat, clampOutputToModelMax: true };
+    }
+  }
+}
+
 /** Reviewed rows for the cold-start failure policy; never the union. */
 function reviewedSnapshot(extraBody: Record<string, unknown>): CatalogueSnapshot {
-  const models = REVIEWED_CATALOG.map((entry) => modelConfig(entry, undefined, extraBody));
+  const standardBase = STANDARD_BASE.test(planBaseUrl());
+  const models = REVIEWED_CATALOG.map((entry) => modelConfig(entry, undefined, extraBody, standardBase));
   return { models, ids: models.map((model) => model.id) };
 }
 
@@ -457,7 +517,7 @@ export function reviewedCatalogue(extraBody: Record<string, unknown> = {}): Cata
 }
 
 /** Stored rosters carry model facts only; the credential is a filename digest. */
-interface StoredRoster {
+export interface StoredRoster {
   at: number;
   entries: LiveCatalogueEntry[];
   /** The API origin that answered; absent on files written before this field. */
@@ -470,38 +530,27 @@ interface StoredRoster {
   empty?: boolean;
 }
 
-/** Normalized roster writes fit the wire budget; refuse larger local files. */
 function readRosterFile(path: string): Partial<StoredRoster> | undefined {
-  try {
-    // A directory entry can be a device or a pipe; opening one blocks the turn.
-    if (!statSync(path).isFile()) return undefined;
-    const fd = openSync(path, "r");
-    try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_RESPONSE_BYTES) return undefined;
-      const bytes = Buffer.allocUnsafe(stat.size + 1);
-      let length = 0;
-      while (length < bytes.length) {
-        const count = readSync(fd, bytes, length, bytes.length - length, null);
-        if (count === 0) break;
-        length += count;
-      }
-      // Atomic replacement leaves this descriptor intact. An in-place size
-      // change is not a published snapshot.
-      if (length !== stat.size) return undefined;
-      return JSON.parse(bytes.toString("utf8", 0, length)) as Partial<StoredRoster>;
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return undefined;
+  return readBoundedFileJson<Partial<StoredRoster>>(path);
+}
+function readRoster(path: string): StoredRoster | undefined {
+  const parsed = readRosterFile(path);
+  const state = catalogueScopes.get(path);
+  const fallback = state?.volatile;
+  if (fallback && ((parsed?.generation ?? 0) >= (fallback.generation ?? Infinity)
+    || (parsed?.rejected === true && (fallback.generation === undefined || !Number.isFinite(parsed.generation)))
+    || fallback.baseUrl !== planBaseUrl() || fallback.at > Date.now() || Date.now() - fallback.at > ROSTER_TTL_MS)) {
+    state.volatile = undefined;
   }
+  if (retiredScopes.has(path) || untrustedPaths.has(path)) return state?.volatile;
+  const disk = validateRoster(parsed);
+  if (state?.volatile?.generation !== undefined) return state.volatile;
+  if (disk && state) state.volatile = undefined;
+  return disk ?? state?.volatile;
 }
 
-function readRoster(path: string): StoredRoster | undefined {
-  if (retiredScopes.has(path) || untrustedPaths.has(path)) return undefined;
+function validateRoster(parsed: Partial<StoredRoster> | undefined): StoredRoster | undefined {
   try {
-    const parsed = readRosterFile(path);
     if (!parsed) return undefined;
     if (parsed.rejected === true) return undefined;
     // A roster fetched from another API origin describes another seat's models.
@@ -535,6 +584,7 @@ function readRoster(path: string): StoredRoster | undefined {
         temperature: catalogueTemperature(entry.temperature),
       });
     }
+    if (entries.length === 0 && parsed.empty !== true) return undefined;
     return {
       at: parsed.at as number,
       entries,
@@ -560,6 +610,7 @@ const MAX_CATALOGUE_SCOPES = 64;
  */
 interface ScopeState {
   written: number;
+  volatile?: StoredRoster;
   status?: { order: number; value: CatalogueStatus };
 }
 
@@ -597,6 +648,7 @@ function scopeState(path: string): ScopeState {
   return state;
 }
 
+
 /**
  * Remember that a scope's file must not be served, and from which attempt
  * order on. Eviction is safe: the file it guarded is removed first, and a file
@@ -629,14 +681,13 @@ function storedGeneration(path: string): number {
 async function writeRoster(
   path: string,
   entries: readonly LiveCatalogueEntry[],
-  flags: { rejected?: boolean; empty?: boolean; generation: number; baseUrl: string },
+  flags: { rejected?: boolean; empty?: boolean; generation: number; baseUrl: string; at: number },
   signal?: AbortSignal,
 ): Promise<RosterWrite> {
   let temp: string | undefined;
   try {
     const scope = cacheStoreScope(path);
     const stored: StoredRoster = {
-      at: Date.now(),
       entries: entries.slice(0, MAX_ROSTER_ENTRIES),
       ...flags,
     };
@@ -679,12 +730,13 @@ async function writeRoster(
 async function publishRoster(
   path: string,
   order: number,
-  entries: readonly LiveCatalogueEntry[],
-  generation: number | undefined,
-  baseUrl: string,
+  roster: StoredRoster & { baseUrl: string },
+  allocation: number | "failed" | undefined,
+  diskBefore: number,
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
+  if (order <= resetOrder) return;
   const state = scopeState(path);
   if (order <= state.written) return;
   // A rejection or failed write that happened after this attempt is evidence
@@ -692,19 +744,34 @@ async function publishRoster(
   const retired = retiredScopes.get(path);
   if (retired && order < retired.order) return;
   state.written = order;
-  // Without a durable generation this attempt cannot prove it is newer than
-  // another process's write; answer live but leave the cache alone.
-  if (generation === undefined) return;
-  const result = await writeRoster(
-    path,
-    entries,
-    { empty: entries.length === 0, generation, baseUrl },
-    signal,
+  const { entries, at, empty, generation, baseUrl } = roster;
+  const result = generation === undefined ? allocation === "failed" ? "failed" : "busy" : await writeRoster(
+    path, entries, { at, empty, generation, baseUrl }, signal,
   );
-  if (result === "written") retiredScopes.delete(path);
-  else if (result === "failed") retireScope(path, order);
-  // "busy" and "stale": no newer evidence of our own, and the file's is not
-  // ours to discard; leave the roster alone.
+  signal?.throwIfAborted();
+  if (order <= resetOrder || catalogueScopes.get(path) !== state || order !== state.written) return;
+  if (result === "written") {
+    retiredScopes.delete(path);
+    untrustedPaths.delete(path);
+    state.volatile = undefined;
+  } else if (result === "failed") {
+    if (generation !== undefined) {
+      const scope = cacheStoreScope(path);
+      let current = false;
+      await withStoreLock(path, (tx) => {
+        current = Math.max(tx.published(scope), tx.floor()) <= generation;
+      }, signal).catch(() => { });
+      signal?.throwIfAborted();
+      if (!current || order <= resetOrder || catalogueScopes.get(path) !== state || order !== state.written) return;
+    }
+    const disk = readRosterFile(path);
+    const diskGeneration = disk?.generation ?? 0;
+    if (generation === undefined
+      ? disk?.rejected !== true && diskGeneration <= diskBefore && !validateRoster(disk)
+      : diskGeneration < generation && (disk?.rejected !== true || Number.isFinite(disk.generation))) {
+      state.volatile = roster;
+    }
+  }
 }
 
 /** A rejected credential must not keep showing models on a later failure. */
@@ -718,7 +785,8 @@ async function retireRoster(
   signal?.throwIfAborted();
   const state = scopeState(path);
   // A newer attempt's success is fresher evidence than this rejection.
-  if (order < state.written) return;
+  if (order <= resetOrder || order < state.written) return;
+  state.volatile = undefined;
   // Persist the tombstone so a later failure or a host-cache hit cannot
   // resurrect the rejected account's ids. If the write cannot land — unusable
   // store or unwritable cache — retire in memory so this process still refuses
@@ -728,13 +796,14 @@ async function retireRoster(
     retireScope(path, order);
     return;
   }
-  const result = await writeRoster(path, [], { rejected: true, generation, baseUrl }, signal);
+  const result = await writeRoster(path, [], { rejected: true, generation, baseUrl, at: Date.now() }, signal);
+  if (order <= resetOrder || catalogueScopes.get(path) !== state || order !== state.written) return;
   if (result === "written") retiredScopes.delete(path);
   else if (result !== "stale") retireScope(path, order);
   // "stale": a later stored generation is proof enough; that file wins.
 }
 
-function rosterPath(apiKey: string, tenant: PlanTenant | undefined): string {
+export function rosterPath(apiKey: string, tenant: PlanTenant | undefined): string {
   return resolve(scopedCacheFile(process.env.MISTRAL_VIBE_CATALOG, "mistral-vibe-catalog", apiKey, tenant));
 }
 
@@ -746,17 +815,22 @@ export function readScopedRoster(
   return roster?.entries.length || roster?.empty === true ? roster : undefined;
 }
 
-export function catalogueStatus(apiKey?: string, tenant = apiKey ? cachedTenantForAccess(apiKey) : undefined): CatalogueStatus {
+export function catalogueStatus(
+  apiKey?: string,
+  tenant: PlanTenant | null | undefined = apiKey ? cachedTenantForAccess(apiKey) : undefined,
+): CatalogueStatus {
   if (!apiKey) return { outcome: "missing-credential", at: 0, ids: [] };
-  const path = rosterPath(apiKey, tenant);
+  const path = rosterPath(apiKey, tenant ?? undefined);
   const status = catalogueScopes.get(path)?.status?.value;
   if (status) return status;
   const stored = readRoster(path);
   if (stored && (stored.entries.length || stored.empty === true)) {
     return { outcome: "fallback-live", at: stored.at, rosterAt: stored.at, ids: stored.entries.map((entry) => entry.id) };
   }
-  if (retiredScopes.has(path) || readRosterFile(path)?.rejected === true) {
-    return { outcome: "auth-rejected", at: 0, ids: [] };
+  const disk = readRosterFile(path);
+  if (retiredScopes.has(path) || disk?.rejected === true) {
+    const at = disk?.at;
+    return { outcome: "auth-rejected", at: typeof at === "number" && at <= Date.now() ? at : 0, ids: [] };
   }
   return { outcome: "unavailable", at: 0, ids: [] };
 }
@@ -797,31 +871,6 @@ function setStatus(
   };
 }
 
-/** Read a response without letting it allocate past the cap first. */
-async function readBoundedText(response: Response, signal?: AbortSignal): Promise<string> {
-  const body = response.body;
-  if (!body) return "";
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (; ;) {
-      signal?.throwIfAborted();
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_RESPONSE_BYTES) {
-        await reader.cancel().catch(() => { });
-        throw new Error("oversized");
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
-
 /**
  * Fetch the live catalogue. Network, HTTP, and parse failures fall back to the
  * last usable roster stored for this exact profile, base URL, credential, and
@@ -839,6 +888,7 @@ export async function fetchLiveCatalogue(
 ): Promise<PlanModelConfig[]> {
   if (!apiKey) return [];
   signal?.throwIfAborted();
+  const started = performance.now();
   // Capture identity and cache path before any await: a login or tenant change
   // that lands mid-flight must not redirect this reply to another scope.
   const baseUrl = planBaseUrl();
@@ -853,22 +903,22 @@ export async function fetchLiveCatalogue(
   const rosterOrder = ++attemptOrder;
   // Allocated before the request, so a slow attempt keeps the older number.
   // Contention retries on a timer, so the event loop and cancel keep running.
-  const rosterGeneration = await allocateGeneration(
-    cachePath,
-    storedGeneration(cachePath),
-    signal,
-  );
+  const diskBefore = storedGeneration(cachePath);
+  const allocation = await allocateGeneration(cachePath, diskBefore, signal);
+  const rosterGeneration = typeof allocation === "number" ? allocation : undefined;
   // Allocation yields; an abort that landed there must stop before the fetch,
   // where a bounded signal is already aborted and may never reject on its own.
   signal?.throwIfAborted();
 
+  const seatSignal = boundedSignal(signal, Math.max(1, Math.floor(DISCOVERY_BUDGET_MS - (performance.now() - started))));
   let response: Response;
   try {
     response = await doFetch(`${baseUrl}/model-catalog?surface=vibe-code`, {
       headers,
       redirect: "error",
-      signal: boundedSignal(signal, DISCOVERY_BUDGET_MS),
+      signal: seatSignal,
     });
+    seatSignal.throwIfAborted();
   } catch {
     signal?.throwIfAborted();
     return failureRoster(cachePath, extraBody, "unreachable", signal, rosterOrder);
@@ -890,7 +940,7 @@ export async function fetchLiveCatalogue(
 
   let text: string;
   try {
-    text = await readBoundedText(response, signal);
+    text = await readBoundedText(response, seatSignal);
   } catch (error) {
     signal?.throwIfAborted();
     return failureRoster(
@@ -913,9 +963,12 @@ export async function fetchLiveCatalogue(
 
   const snapshot = catalogueFromLive(entries, extraBody);
   signal?.throwIfAborted();
-  await publishRoster(cachePath, rosterOrder, entries, rosterGeneration, baseUrl, signal);
+  const at = Date.now();
+  await publishRoster(cachePath, rosterOrder, {
+    at, entries, generation: rosterGeneration, baseUrl, empty: entries.length === 0,
+  }, allocation, diskBefore, signal);
   signal?.throwIfAborted();
-  setStatus(cachePath, rosterOrder, snapshot.models.length > 0 ? "live" : "empty", snapshot, undefined, Date.now());
+  setStatus(cachePath, rosterOrder, snapshot.models.length > 0 ? "live" : "empty", snapshot, undefined, at);
   return snapshot.models;
 }
 

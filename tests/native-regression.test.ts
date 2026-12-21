@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +19,7 @@ import {
   projectPlanModels,
 } from "../extensions/lib/provider.js";
 import { catalogueFromLive, reviewedCatalogue } from "../extensions/lib/catalog.js";
-import { readQuota, rememberCredentialTenant, tenantForAccess } from "../extensions/lib/plan.js";
+import { readQuota, rememberCredentialTenant, rememberPlanCredential, tenantForAccess } from "../extensions/lib/plan.js";
 import { shapeRequestBody, userTurnId } from "../extensions/lib/request.js";
 import { planUsageProvider, usageCredentialKey } from "../extensions/lib/usage.js";
 
@@ -160,7 +160,6 @@ test("native wrapper delegates once, composes onPayload, and keeps each selected
     expect(options?.headers?.["X-External-Organization-Id"]).toBeUndefined();
     expect(options?.headers?.["x-external-organization-id"]).toBe(index === 0 ? "org-a" : index === 1 ? "org-b" : undefined);
     expect(options?.headers?.["x-external-workspace-id"]).toBe(index === 0 ? "ws-a" : index === 1 ? "ws-b" : undefined);
-    expect(options?.headers?.["user-agent"]).toBe(provider.headers["user-agent"]);
     expect(options?.headers?.["x-affinity"]).toBe("native-session");
   }
   expect(payloadCalls).toBe(3);
@@ -170,22 +169,43 @@ test("native wrapper delegates once, composes onPayload, and keeps each selected
 test("a native attempt uses its own row's tenant even if a sibling has the same bearer", () => {
   const provider = createPlanProvider();
   const access = "oauth-shared-bearer";
-  const identity = { accountId: "subject:ws-a", orgId: tenantA.organizationId };
   provider.oauth.getApiKey?.({
-    ...DEFAULT_BINDING, ...identity, access, refresh: "r-a", expires: 1, projectId: tenantA.workspaceId,
+    ...DEFAULT_BINDING, accountId: "subject:ws-a", orgId: tenantA.organizationId,
+    access, refresh: "r-a", expires: 1, projectId: tenantA.workspaceId,
   });
   provider.oauth.getApiKey?.({
     ...DEFAULT_BINDING, accountId: "subject:ws-b", orgId: tenantB.organizationId,
     access, refresh: "r-b", expires: 1, projectId: tenantB.workspaceId,
   });
-  let headers: Record<string, string> | undefined;
+  const requests: Array<Record<string, string> | undefined> = [];
   const native: typeof streamOpenAICompletions = (_model, _ctx, options) => {
-    headers = options?.headers;
+    requests.push(options?.headers);
     return testStream();
   };
   const model = { ...reviewedCatalogue().models[0]!, baseUrl: DEFAULT_BINDING.audience } as Parameters<typeof native>[0];
-  createPlanStream(native, testStream)(model, { messages: [] }, { apiKey: access, oauthIdentity: identity });
-  expect(headers).toMatchObject({ "x-external-organization-id": "org-a", "x-external-workspace-id": "ws-a" });
+  const stream = createPlanStream(native, testStream);
+  rememberPlanCredential({
+    accountId: "subject:unbound", orgId: tenantB.organizationId, projectId: tenantB.workspaceId,
+    access, refresh: "r-unbound", expires: 1,
+  });
+  for (const accountId of ["subject:missing", "subject:unbound"]) {
+    expect(() => stream(model, { messages: [] }, { apiKey: access, oauthIdentity: { accountId } }))
+      .toThrow("Mistral Vibe workspace unavailable. Run /login mistral-vibe again.");
+  }
+  expect(() => stream({ ...model, baseUrl: "https://moved.example/v1" }, { messages: [] }, {
+    apiKey: access, oauthIdentity: { accountId: "subject:ws-a" },
+  })).toThrow();
+  expect(requests).toEqual([]);
+
+  for (const accountId of ["subject:ws-a", "subject:ws-b"]) {
+    stream(model, { messages: [] }, { apiKey: access, oauthIdentity: { accountId } });
+  }
+  const key = { mode: "api_key" as const, accountId: "api-key:plain", access: "plain-key", refresh: "", expires: 1 };
+  stream(model, { messages: [] }, { apiKey: provider.oauth.getApiKey?.(key), oauthIdentity: { accountId: key.accountId } });
+  expect(requests[0]).toMatchObject({ "x-external-organization-id": "org-a", "x-external-workspace-id": "ws-a" });
+  expect(requests[1]).toMatchObject({ "x-external-organization-id": "org-b", "x-external-workspace-id": "ws-b" });
+  expect(requests[2]).not.toHaveProperty("x-external-organization-id");
+  expect(requests[2]).not.toHaveProperty("x-external-workspace-id");
 });
 
 test("conflicting tenant fields bind native requests and usage to the standard workspace", async () => {
@@ -511,6 +531,7 @@ for (const stalled of ["credential", "reports"] as const) {
     let reportReads = 0;
     const key = Promise.withResolvers<string>();
     const reports = Promise.withResolvers<unknown[]>();
+    const reportsStarted = Promise.withResolvers<void>();
     plugin({
       registerProvider: () => { }, registerFlag: () => { }, getFlag: () => undefined,
       registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
@@ -521,10 +542,26 @@ for (const stalled of ["credential", "reports"] as const) {
       ui: { setStatus: (_key: string, value: string | undefined) => { status = value; }, notify: () => { } },
       modelRegistry: {
         getApiKeyForProvider: () => stalled === "credential" ? key.promise : Promise.resolve("selected-key"),
-        authStorage: { usage: { reports: () => { reportReads++; return reports.promise; } } },
+        authStorage: {
+          usage: {
+            reports: () => {
+              reportReads++;
+              reportsStarted.resolve();
+              return reports.promise;
+            }
+          }
+        },
       },
     };
-    expect(await command!("quota", ctx)).toContain("meters unknown");
+    jest.useFakeTimers();
+    try {
+      const pending = command!("quota", ctx);
+      if (stalled === "reports") await reportsStarted.promise;
+      jest.advanceTimersByTime(2_000);
+      expect(await pending).toContain("meters unknown");
+    } finally {
+      jest.useRealTimers();
+    }
     expect(status).toBeUndefined();
     expect(reportReads).toBe(stalled === "reports" ? 1 : 0);
     key.resolve("selected-key");
@@ -611,61 +648,18 @@ test("doctor reports status codes without echoing upstream bodies or identifiers
 });
 
 test("caller payload overrides survive even when equal to local planning defaults", async () => {
-  const provider = createPlanProvider();
-  const captured: Array<Parameters<typeof streamOpenAICompletions>> = [];
-  const native: typeof streamOpenAICompletions = (...args) => {
-    captured.push(args);
-    return testStream();
-  };
-  const stream = createPlanStream(native, testStream);
-  const model = {
-    id: "mistral-large-4-0", name: "Mistral Large 4", provider: PLAN_PROVIDER_ID,
-    api: "openai-completions", baseUrl: "http://127.0.0.1/v1", maxTokens: 32_000,
-    thinking: { mode: "effort", efforts: ["low", "medium", "high"] },
-    headers: { ...provider.headers },
-  } as Parameters<typeof native>[0];
-  const context = { messages: [] };
-  stream(model, context, {
-    apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
-      ...body("low"), max_tokens: model.maxTokens,
-    })
-  });
-  stream(model, context, {
-    apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
-      ...body("low"), max_tokens: 64,
-    })
-  });
-  stream(model, context, {
-    apiKey: "plain-key", sessionId: "cap-session", onPayload: () => ({
-      ...body("low"), max_tokens: 128_000,
-    })
-  });
-  const policyOverride = await captured[0][2]?.onPayload?.(body("low"));
-  const explicit = await captured[1][2]?.onPayload?.(body("low"));
-  const published = await captured[2][2]?.onPayload?.(body("low"));
-  expect(policyOverride).toHaveProperty("max_tokens", model.maxTokens);
-  expect(explicit).toHaveProperty("max_tokens", 64);
-  expect(published).toHaveProperty("max_tokens", 128_000);
-  for (const field of ["max_tokens", "max_completion_tokens"]) {
-    for (const cap of [16_384, 32_000]) {
-      for (const maxTokensExplicit of [true, false, undefined]) {
-        const options = {
-          apiKey: "plain-key", maxTokens: cap, maxTokensExplicit,
-          onPayload: () => ({ ...body("low"), [field]: cap }),
-        };
-        stream(model, context, options);
-        const shaped = await captured.at(-1)?.[2]?.onPayload?.(body("low"));
-        expect(shaped).toHaveProperty(field, cap);
-      }
-    }
-  }
-  for (const maxTokens of [16_000, 64_000]) {
-    const configuredModel = { ...model, maxTokens };
-    stream(configuredModel, context, {
-      apiKey: "plain-key", onPayload: () => ({ ...body("low"), max_tokens: maxTokens }),
+  const model = { ...wireModel("mistral-large-4-0"), maxTokens: 32_000 };
+  for (const [field, cap, maxTokensExplicit] of [
+    ["max_tokens", 32_000, false],
+    ["max_completion_tokens", 16_384, undefined],
+    ["max_tokens", 64, true],
+    ["max_tokens", 128_000, true],
+  ] as const) {
+    const [, , options] = dispatched(model, {
+      maxTokens: cap, maxTokensExplicit,
+      onPayload: () => ({ ...body("low"), [field]: cap }),
     });
-    const shaped = await captured.at(-1)?.[2]?.onPayload?.(body("low"));
-    expect(shaped).toHaveProperty("max_tokens", maxTokens);
+    expect(await options?.onPayload?.(body("low"))).toHaveProperty(field, cap);
   }
 });
 
@@ -673,10 +667,6 @@ const billing = {
   client_name: "vibe_client",
   call_source: "vibe_code",
   host_kind: "local",
-  os: "windows",
-  arch: "amd64",
-  os_version: "10.0",
-  terminal_emulator: "windows_terminal",
 };
 
 function wireModel(id: string) {
@@ -732,15 +722,6 @@ test("a caller payload replacement cannot erase the plan seat identity", async (
   expect(nonObject.metadata.client_name).toBe("vibe_client");
   expect(nonObject.metadata.session_id).toBe("wire-session");
   expect(Object.keys(nonObject.metadata)).not.toContain("0");
-
-  process.env.MISTRAL_VIBE_PRIVACY = "strict";
-  const strictOptions = dispatched(wireModel("zai-glm-5-3"), { onPayload: dropMetadata })[2];
-  const strict = await strictOptions?.onPayload?.(payload) as { metadata: Record<string, unknown> };
-  expect(strict.metadata.client_name).toBe("vibe_client");
-  expect(strict.metadata.call_source).toBe("vibe_code");
-  for (const field of ["os", "arch", "os_version", "terminal_emulator"]) {
-    expect(strict.metadata[field]).toBeUndefined();
-  }
 });
 
 test("implicit output caps are never sent, matching Vibe; explicit caller caps survive", () => {
@@ -756,28 +737,6 @@ test("implicit output caps are never sent, matching Vibe; explicit caller caps s
   })[0];
   expect(explicit.maxTokens).toBe(128_000);
   expect(explicit.omitMaxOutputTokens).toBe(false);
-});
-
-test("the extension registers the explicit cap flag under its public CLI spelling", async () => {
-  // Load after the host-only native transport mock.
-  const plugin = (await import("../extensions/index.js")).default;
-  let name: string | undefined;
-  let options: { description?: string; type: string } | undefined;
-  plugin({
-    registerProvider: () => { },
-    registerFlag: (flag: string, definition: { description?: string; type: string }) => {
-      name = flag;
-      options = definition;
-    },
-    getFlag: () => undefined,
-    registerCommand: () => { },
-    on: () => { },
-  } as never);
-  expect(name).toBe("mistral-vibe-max-tokens");
-  expect(options).toEqual({
-    description: "Explicit output token cap for Mistral Vibe requests",
-    type: "string",
-  });
 });
 
 test("explicit CLI cap is validated, caps dispatch, and never mutates the row", () => {
@@ -951,6 +910,56 @@ test("the native stream carries one identity per request and derives it from the
   const one = await noUser?.onPayload?.(body("low")) as { metadata: Record<string, string> };
   const two = await noUser?.onPayload?.(body("low")) as { metadata: Record<string, string> };
   expect(two.metadata.message_id).toBe(one.metadata.message_id);
+});
+
+test("public Large 4 leaves sampling to the server even after a payload replacement", async () => {
+  process.env.MISTRAL_VIBE_BASE = "https://api.eu.mistral.ai/v1";
+  for (const id of ["mistral-large-4-0", "mistral-large-4"]) {
+    const config = catalogueFromLive([{ id, name: id, vision: true, temperature: 0.6 }]).models[0]!;
+    const model = {
+      ...config, provider: PLAN_PROVIDER_ID, api: "openai-completions",
+      baseUrl: process.env.MISTRAL_VIBE_BASE, headers: {}, compatConfig: config.compat,
+    } as Parameters<typeof streamOpenAICompletions>[0];
+    const payload = { ...body("high"), model: id, frequency_penalty: 0.4, presence_penalty: 0.2, max_tokens: 8192 };
+    const [, , defaultOptions] = dispatched(model, { maxTokens: 8192, maxTokensExplicit: true });
+    const [projected, , explicitOptions] = dispatched(model, {
+      temperature: 0, topP: 0.5, maxTokens: 8192, maxTokensExplicit: true,
+      onPayload: (original: unknown) => ({ ...original as object, temperature: 0, top_p: 0.5 }),
+    });
+    expect(projected.maxTokens).toBe(8192);
+    const defaultPayload = await defaultOptions?.onPayload?.({ ...payload, temperature: 0.6 });
+    const explicitPayload = await explicitOptions?.onPayload?.(payload);
+    for (const shaped of [defaultPayload, explicitPayload]) {
+      expect(shaped).toMatchObject({ frequency_penalty: 0.4, presence_penalty: 0.2, max_tokens: 8192 });
+      expect(shaped).not.toHaveProperty("temperature");
+      expect(shaped).not.toHaveProperty("top_p");
+    }
+  }
+});
+
+test("preview planning caps are not implicit wire caps", async () => {
+  process.env.MISTRAL_VIBE_BASE = "https://api.mistral.ai/v1";
+  for (const id of ["mistral-5-0-flash", "mistral-5-0-nano"]) {
+    const { models } = catalogueFromLive([{ id, name: id, vision: true, temperature: 1 }]);
+    const config = models[0]!;
+    const model = {
+      ...config, provider: PLAN_PROVIDER_ID, api: "openai-completions",
+      baseUrl: process.env.MISTRAL_VIBE_BASE, compatConfig: config.compat,
+    } as Parameters<typeof streamOpenAICompletions>[0];
+    let options: Parameters<typeof streamOpenAICompletions>[2];
+    const native: typeof streamOpenAICompletions = (projected, _context, received) => {
+      expect(projected.maxTokens).toBeNull();
+      expect(projected.omitMaxOutputTokens).toBe(true);
+      options = received;
+      return testStream();
+    };
+    createPlanStream(native, testStream)(model, { messages: [] }, { apiKey: "preview-key", temperature: 0.75 });
+    const shaped = await options?.onPayload?.({ ...body("high"), temperature: 1 });
+    expect(config.maxTokens).toBe(256_000);
+    expect(config.input).toEqual(["text", "image"]);
+    expect(shaped).toHaveProperty("temperature", 0.75);
+    expect(shaped).not.toHaveProperty("max_tokens");
+  }
 });
 
 test("reviewed rows publish their output cap; unknown rows keep the host ceiling", () => {

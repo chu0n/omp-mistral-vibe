@@ -234,8 +234,10 @@ export function resolveConfig(options = {}, { env = process.env, platform = proc
   const port = toInteger('port', pick(options.port, env.MISTRAL_VIBE_PROXY_PORT, DEFAULT_PORT), { min: 0, max: 65_535 });
 
   const token = optionalString(pick(options.token, env.MISTRAL_VIBE_PROXY_TOKEN));
-  const apiKey = optionalString(pick(options.apiKey, env.VIBE_API_KEY));
-  const apiKeyFile = optionalString(pick(options.apiKeyFile, env.MISTRAL_VIBE_PROXY_API_KEY_FILE));
+  const cliKey = optionalString(options.apiKey);
+  const cliFile = cliKey ? undefined : optionalString(options.apiKeyFile);
+  const apiKey = cliKey ?? (cliFile ? undefined : optionalString(env.VIBE_API_KEY));
+  const apiKeyFile = apiKey ? undefined : cliFile ?? optionalString(env.MISTRAL_VIBE_PROXY_API_KEY_FILE);
   const allowAnonymous =
     options.allowAnonymous !== undefined
       ? parseBoolean('allow-anonymous', options.allowAnonymous)
@@ -304,7 +306,7 @@ Usage
   mistral-vibe-proxy logout              remove the stored credential
   mistral-vibe-proxy status              credential, tenant and seat meters
   mistral-vibe-proxy doctor              probe the models and budget endpoints
-  mistral-vibe-proxy models              list the six seat models
+  mistral-vibe-proxy models              list the available seat models
 
 Server flags
   --host <host>               bind address (default ${DEFAULT_HOST}; keep it on loopback)

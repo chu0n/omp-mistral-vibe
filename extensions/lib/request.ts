@@ -104,21 +104,13 @@ export function billingMetadataOf(payload: unknown): Record<string, unknown> | u
   return metadata ? { ...metadata } : undefined;
 }
 
-/** Machine fields the CLI sends; strict mode drops them before they leave. */
-const MACHINE_FIELDS = ["os", "arch", "os_version", "terminal_emulator"] as const;
-
-/** `MISTRAL_VIBE_PRIVACY=strict` keeps the billing block, drops the fingerprint. */
-export function privacyMode(): "strict" | "full" {
-  return process.env.MISTRAL_VIBE_PRIVACY?.trim().toLowerCase() === "strict" ? "strict" : "full";
-}
-
 /**
  * Mirror the CLI: the turn's id and call type.
  *
  * `billingMetadata` is the request's own block, read before caller payload
  * hooks. It keeps the seat identity when a replacement payload omits it, so
- * the API cannot silently bill the API allowance instead. Replacement fields
- * still win, except the marker that selects the seat.
+ * a caller hook cannot strip the Vibe routing markers. Mistral decides which
+ * allowance applies.
  *
  * `messageId` is the identity `userTurnId` derived from the transcript. A
  * direct caller without one gets a fresh request identity.
@@ -150,9 +142,6 @@ export function shapeRequestBody(
     if (message && typeof message === "object") delete message.reasoning_content;
   }
   const turn = turnFieldsFor(messages, messageId);
-  if (privacyMode() === "strict") {
-    for (const field of MACHINE_FIELDS) delete metadata[field];
-  }
   const shaped: ChatPayload = { ...body, metadata: { ...metadata, ...turn, session_id: sessionId } };
   // Vibe 3.2.4 sends neither parallel_tool_calls (not even with 13 tools) nor
   // prompt_cache_key. It does ask for the stream's usage chunk, so OMP's own

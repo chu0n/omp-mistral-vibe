@@ -9,7 +9,7 @@
 import http from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { VERSION } from './config.mjs';
+import { DEFAULT_IDLE_TIMEOUT_MS, VERSION } from './config.mjs';
 import { anthropicModelListPayload, anthropicModelPayload, modelListPayload, modelPayload } from './catalog.mjs';
 import { createReviewedRoster } from './roster.mjs';
 import { ShapeError, conversationKeyFor, shapeRequest, uuidFromHash } from './shape.mjs';
@@ -106,11 +106,11 @@ async function readCapped(response, limit, signal) {
   const reader = response.body.getReader();
   const chunks = [];
   let size = 0;
-  const onAbort = () => { reader.cancel().catch(() => {}); };
+  const onAbort = () => { reader.cancel().catch(() => { }); };
   signal.addEventListener('abort', onAbort, { once: true });
   if (signal.aborted) onAbort();
   try {
-    for (;;) {
+    for (; ;) {
       const { value, done } = await reader.read();
       if (done) break;
       if (!value) continue;
@@ -182,7 +182,9 @@ function parseUpstreamError(bodyText) {
     const parsed = JSON.parse(bodyText);
     const candidate = parsed?.error ?? (Array.isArray(parsed?.detail) ? parsed.detail[0] : parsed);
     return {
-      code: typeof candidate?.code === 'string' ? candidate.code : typeof candidate?.type === 'string' ? candidate.type : undefined,
+      code: typeof candidate?.code === 'string' ? candidate.code : undefined,
+      type: typeof candidate?.type === 'string' ? candidate.type : undefined,
+      billingCode: candidate?.code === 2303 || candidate?.code === 2304 ? String(candidate.code) : undefined,
       message: typeof candidate?.message === 'string' ? candidate.message : typeof candidate?.msg === 'string' ? candidate.msg : undefined,
       loc: Array.isArray(candidate?.loc) ? candidate.loc.map(String) : undefined,
     };
@@ -192,22 +194,27 @@ function parseUpstreamError(bodyText) {
 }
 
 /**
- * Map an upstream failure onto an OpenAI envelope. The real upstream status and
- * code stay visible: a 402 is the signal that a turn left the seat, and hiding
- * it makes the one diagnosable failure undiagnosable.
+ * Map upstream failures without guessing which allowance Mistral used.
  */
 export function mapUpstreamError(status, bodyText = '', { retryAfter } = {}) {
   const parsed = parseUpstreamError(bodyText);
-  const detail = parsed.code ? ` (${parsed.code})` : '';
+  const code = parsed.code ?? parsed.type;
+  const detail = code ? ` (${code})` : '';
 
   if (status === 402) {
+    const billingCode = parsed.code ?? parsed.billingCode;
+    const allowance = parsed.type === 'billing_vibe_budget_exhausted' ? 'Vibe'
+      : parsed.type === 'billing_api_budget_exhausted' ? 'API'
+        : billingCode === 'billing_vibe_budget_exhausted' || billingCode === '2304' ? 'Vibe'
+          : billingCode === 'billing_api_budget_exhausted' || billingCode === '2303' ? 'API' : undefined;
     return {
       status: 402,
       type: 'insufficient_quota',
-      code: parsed.code ?? 'billing_api_budget_exhausted',
+      code: billingCode ?? parsed.type ?? 'insufficient_quota',
       param: null,
       retryAfter,
-      message: 'The turn was billed to the API allowance, and that allowance cannot cover it. The request did not carry the Vibe client shape, or the shape was rejected upstream.',
+      message: allowance ? `Mistral reports that the ${allowance} allowance is exhausted.`
+        : 'Mistral rejected the request for billing reasons (HTTP 402).',
     };
   }
 
@@ -238,7 +245,7 @@ export function mapUpstreamError(status, bodyText = '', { retryAfter } = {}) {
     return {
       status: 429,
       type: 'rate_limit_error',
-      code: parsed.code ?? 'rate_limited',
+      code: code ?? 'rate_limited',
       param: null,
       retryAfter,
       message: 'The upstream API is rate limiting this account.',
@@ -307,16 +314,22 @@ function errorCodeOf(error, controller) {
   return error?.code ?? error?.cause?.code ?? controller?.signal?.reason?.code ?? undefined;
 }
 
-async function writeFrame(res, text) {
+async function writeFrame(res, text, idleTimeoutMs) {
   if (res.writableEnded || res.destroyed) return;
   if (res.write(text)) return;
   await new Promise((resolve) => {
     const done = () => {
+      clearTimeout(timer);
       res.off('drain', done);
       res.off('close', done);
       res.off('error', done);
       resolve();
     };
+    const timer = setTimeout(() => {
+      res.destroy();
+      done();
+    }, idleTimeoutMs || DEFAULT_IDLE_TIMEOUT_MS);
+    timer.unref();
     res.on('drain', done);
     res.on('close', done);
     res.on('error', done);
@@ -645,8 +658,8 @@ function writeSseHead(res, baseHeaders, req) {
   req?.socket?.setNoDelay?.(true);
 }
 
-async function writeNamedFrames(res, events) {
-  for (const event of events) await writeFrame(res, formatNamedSse(event));
+async function writeNamedFrames(res, events, idleTimeoutMs) {
+  for (const event of events) await writeFrame(res, formatNamedSse(event), idleTimeoutMs);
 }
 
 function sendAnthropicError(res, status, spec, headers = {}) {
@@ -701,7 +714,7 @@ async function handleChat(req, res, ctx) {
 
   writeSseHead(res, prepared.baseHeaders, req);
   const { usage, failure } = await streamChat(prepared, ctx, requestId, async ({ chunks }) => {
-    for (const chunk of chunks) await writeFrame(res, formatSse(chunk));
+    for (const chunk of chunks) await writeFrame(res, formatSse(chunk), ctx.config.idleTimeoutMs);
   });
 
   if (failure) {
@@ -712,14 +725,14 @@ async function handleChat(req, res, ctx) {
         type: 'api_error',
         code: failed.errorCode,
       });
-      await writeFrame(res, formatSse(envelope));
+      await writeFrame(res, formatSse(envelope), ctx.config.idleTimeoutMs);
       logger?.warn?.('chat.stream_failed', { req: requestId, code: failed.code ?? 'unknown' });
     }
   } else if (wantsUsage && usage) {
-    await writeFrame(res, formatSse(usageChunk({ id: prepared.responseId, model: prepared.model.id, created: prepared.created, usage })));
+    await writeFrame(res, formatSse(usageChunk({ id: prepared.responseId, model: prepared.model.id, created: prepared.created, usage })), ctx.config.idleTimeoutMs);
   }
 
-  if (!failure) await writeFrame(res, 'data: [DONE]\n\n');
+  if (!failure) await writeFrame(res, 'data: [DONE]\n\n', ctx.config.idleTimeoutMs);
   if (!res.writableEnded) res.end();
   logger?.info?.('chat.completed', { req: requestId, model: prepared.model.id, stream: true, upstream: prepared.upstreamStatus, usage: usage ? 'included' : 'none' });
 }
@@ -765,19 +778,19 @@ async function handleResponses(req, res, ctx) {
 
   writeSseHead(res, prepared.baseHeaders, req);
   const writer = createResponsesStream({ id, model: prepared.model.id, createdAt: prepared.created, request: payload });
-  await writeNamedFrames(res, writer.start());
+  await writeNamedFrames(res, writer.start(), ctx.config.idleTimeoutMs);
   const { failure } = await streamChat(prepared, ctx, requestId, async (result) => {
-    await writeNamedFrames(res, writer.push(result));
+    await writeNamedFrames(res, writer.push(result), ctx.config.idleTimeoutMs);
   });
 
   if (failure) {
     const failed = streamFailure(failure, prepared.controller);
     if (failed.code !== 'client_closed') {
-      await writeNamedFrames(res, writer.fail(failed.message));
+      await writeNamedFrames(res, writer.fail(failed.message), ctx.config.idleTimeoutMs);
       logger?.warn?.('responses.stream_failed', { req: requestId, code: failed.code ?? 'unknown' });
     }
   } else {
-    await writeNamedFrames(res, writer.close());
+    await writeNamedFrames(res, writer.close(), ctx.config.idleTimeoutMs);
   }
   if (!res.writableEnded) res.end();
   logger?.info?.('responses.completed', { req: requestId, model: prepared.model.id, stream: true, upstream: prepared.upstreamStatus });
@@ -832,19 +845,19 @@ async function handleAnthropic(req, res, ctx) {
 
   writeSseHead(res, prepared.baseHeaders, req);
   const writer = createAnthropicStream({ id, model: prepared.model.id });
-  await writeNamedFrames(res, writer.start());
+  await writeNamedFrames(res, writer.start(), ctx.config.idleTimeoutMs);
   const { failure } = await streamChat(prepared, ctx, requestId, async (result) => {
-    await writeNamedFrames(res, writer.push(result));
+    await writeNamedFrames(res, writer.push(result), ctx.config.idleTimeoutMs);
   });
 
   if (failure) {
     const failed = streamFailure(failure, prepared.controller);
     if (failed.code !== 'client_closed') {
-      await writeNamedFrames(res, writer.fail(failed.message));
+      await writeNamedFrames(res, writer.fail(failed.message), ctx.config.idleTimeoutMs);
       logger?.warn?.('messages.stream_failed', { req: requestId, code: failed.code ?? 'unknown' });
     }
   } else {
-    await writeNamedFrames(res, writer.close());
+    await writeNamedFrames(res, writer.close(), ctx.config.idleTimeoutMs);
   }
   if (!res.writableEnded) res.end();
   logger?.info?.('messages.completed', { req: requestId, model: prepared.model.id, stream: true, upstream: prepared.upstreamStatus });
@@ -892,7 +905,7 @@ async function handleCompletions(req, res, ctx) {
   const writer = createTextCompletionStream({ id, model: prepared.model.id, created: prepared.created });
   const wantsUsage = payload.stream_options?.include_usage === true;
   const { usage, failure } = await streamChat(prepared, ctx, requestId, async (result) => {
-    for (const frame of writer.push(result)) await writeFrame(res, formatSse(frame));
+    for (const frame of writer.push(result)) await writeFrame(res, formatSse(frame), ctx.config.idleTimeoutMs);
   });
 
   if (failure) {
@@ -902,14 +915,14 @@ async function handleCompletions(req, res, ctx) {
         message: failed.message,
         type: 'api_error',
         code: failed.errorCode,
-      })));
+      })), ctx.config.idleTimeoutMs);
       logger?.warn?.('completions.stream_failed', { req: requestId, code: failed.code ?? 'unknown' });
     }
   } else {
-    for (const frame of writer.finish()) await writeFrame(res, formatSse(frame));
-    if (wantsUsage && usage) await writeFrame(res, formatSse(writer.usage(usage)));
+    for (const frame of writer.finish()) await writeFrame(res, formatSse(frame), ctx.config.idleTimeoutMs);
+    if (wantsUsage && usage) await writeFrame(res, formatSse(writer.usage(usage)), ctx.config.idleTimeoutMs);
   }
-  if (!failure) await writeFrame(res, 'data: [DONE]\n\n');
+  if (!failure) await writeFrame(res, 'data: [DONE]\n\n', ctx.config.idleTimeoutMs);
   if (!res.writableEnded) res.end();
   logger?.info?.('completions.completed', { req: requestId, model: prepared.model.id, stream: true, upstream: prepared.upstreamStatus });
 }

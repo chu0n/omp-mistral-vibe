@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   assertProvenance,
   extractReleaseNotes,
   hexFromIntegrity,
-  fetchAttestations,
+  verifyPublishedArtifact,
   publishChecked,
   readRegistryState,
   resolvePublishVersion,
@@ -119,27 +121,43 @@ test("a registry read that never settles is bounded by the convergence deadline"
       name: "omp-mistral-vibe",
       version: "0.3.3",
       integrity: "sha512-final",
-      readState: () => new Promise(() => {}),
+      readState: () => new Promise(() => { }),
       timeoutMs: 50,
       readTimeoutMs: 10,
       intervalMs: 1,
-      log: () => {},
+      log: () => { },
     }),
     /registry read for omp-mistral-vibe@0\.3\.3 timed out|did not converge/,
   );
   assert.ok(Date.now() - started < 1_000, "a hanging read must not hold the release");
 });
 
-test("an attestation response body that never settles times out quickly", async () => {
-  const started = Date.now();
-  await assert.rejects(
-    () => fetchAttestations("omp-mistral-vibe", "0.3.3", {
-      fetchImpl: async () => ({ ok: true, json: () => new Promise(() => {}) }),
-      timeoutMs: 20,
-    }),
-    /timed out after 20 ms/,
-  );
-  assert.ok(Date.now() - started < 1_000, "a hanging body must not hold verification");
+test("verification trusts only the exact installed package's verified bundle", async () => {
+  const integrity = `sha512-${Buffer.from(HEX, "hex").toString("base64")}`;
+  const row = { name: expected.name, version: expected.version, location: `node_modules/${expected.name}`, attestationBundles: attestation() };
+  const verify = (report) => verifyPublishedArtifact({
+    ...expected, integrity,
+    npmRun: async (args, { cwd }) => {
+      if (args[0] === "install") {
+        mkdirSync(join(cwd, row.location), { recursive: true });
+        writeFileSync(join(cwd, row.location, "package.json"), JSON.stringify({ version: row.version }));
+        writeFileSync(join(cwd, "package-lock.json"), JSON.stringify({ packages: { [row.location]: { integrity } } }));
+        return {};
+      }
+      assert.deepEqual(args, ["audit", "signatures", "--json", "--include-attestations"]);
+      return { stdout: JSON.stringify(report) };
+    },
+  });
+  await verify({ verified: [row] });
+  for (const report of [{}, { verified: [] }, ...[
+    { name: "other" }, { version: "9.0.0" }, { location: "other" }, { attestationBundles: [] },
+  ].map((change) => ({ verified: [{ ...row, ...change }] }))]) {
+    await assert.rejects(verify(report), /no attestations published/);
+  }
+  await assert.rejects(verify({ invalid: [row], verified: [row] }), /rejected the artifact/);
+  await assert.rejects(verify({ verified: [{ ...row, attestationBundles: {} }] }), /malformed attestation bundles/);
+  await assert.rejects(verify({ verified: [{ ...row, attestationBundles: [{ ...attestation()[0], bundle: {} }] }] }), /no DSSE payload/);
+  await assert.rejects(verify({ verified: [{ ...row, attestationBundles: attestation({ sha: "f".repeat(40) }) }] }), /provenance git commit/);
 });
 
 test("attestation visibility is retried but a source mismatch is terminal", async () => {
@@ -147,16 +165,16 @@ test("attestation visibility is retried but a source mismatch is terminal", asyn
   const value = await waitForVerification({
     timeoutMs: 1_000,
     intervalMs: 1,
-    log: () => {},
+    log: () => { },
     verify: async () => {
       attempts += 1;
-      if (attempts < 3) throw new Error("attestation fetch failed: HTTP 404");
+      if (attempts < 3) throw new Error("no attestations published");
       return "verified";
     },
   });
   assert.equal(value, "verified");
   assert.equal(attempts, 3);
-  assert.equal(retryableVerificationError(new Error("attestation fetch failed: HTTP 404")), true);
+  assert.equal(retryableVerificationError(new Error("no attestations published")), true);
   assert.equal(retryableVerificationError(new Error("provenance repository is other")), false);
 
   let calls = 0;
@@ -164,7 +182,7 @@ test("attestation visibility is retried but a source mismatch is terminal", asyn
     () => waitForVerification({
       timeoutMs: 1_000,
       intervalMs: 1,
-      log: () => {},
+      log: () => { },
       verify: async () => {
         calls += 1;
         throw new Error("provenance repository is other");
@@ -195,7 +213,7 @@ test("publish decision: a missing artifact publishes, converges, then verifies",
     publishTarball: async () => calls.push("publish"),
     waitForIntegrity: async () => calls.push("converge"),
     verify: async () => calls.push("verify"),
-    log: () => {},
+    log: () => { },
   });
   assert.equal(result, "published");
   assert.deepEqual(calls, ["publish", "converge", "verify"]);
@@ -208,7 +226,7 @@ test("publish decision: an existing matching artifact skips publish after verifi
     readState: async () => ({ exists: true, integrity: "sha512-same" }),
     publishTarball: async () => calls.push("publish"),
     verify: async () => calls.push("verify"),
-    log: () => {},
+    log: () => { },
   });
   assert.equal(result, "skipped");
   assert.deepEqual(calls, ["verify"]);
@@ -222,7 +240,7 @@ test("publish decision: an existing mismatched artifact fails without publishing
       readState: async () => ({ exists: true, integrity: "sha512-theirs" }),
       publishTarball: async () => calls.push("publish"),
       verify: async () => calls.push("verify"),
-      log: () => {},
+      log: () => { },
     }),
     /does not match the packed artifact/,
   );
@@ -234,11 +252,11 @@ test("publish decision: an existing artifact with bad provenance does not skip",
     () => publishChecked({
       integrity: "sha512-same",
       readState: async () => ({ exists: true, integrity: "sha512-same" }),
-      publishTarball: async () => {},
+      publishTarball: async () => { },
       verify: async () => {
         throw new Error("provenance repository mismatch");
       },
-      log: () => {},
+      log: () => { },
     }),
     /provenance repository mismatch/,
   );
@@ -256,7 +274,7 @@ test("convergence: waits for the matching integrity and reports timeout", async 
     },
     timeoutMs: 1_000,
     intervalMs: 1,
-    log: () => {},
+    log: () => { },
   });
   assert.equal(state.integrity, "sha512-final");
   assert.equal(reads, 3);
@@ -269,7 +287,7 @@ test("convergence: waits for the matching integrity and reports timeout", async 
       readState: async () => ({ exists: false }),
       timeoutMs: 20,
       intervalMs: 5,
-      log: () => {},
+      log: () => { },
     }),
     /did not converge/,
   );

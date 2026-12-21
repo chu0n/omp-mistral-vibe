@@ -99,7 +99,7 @@ const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304]);
 // OAuth/token/revocation endpoints never pass through, in either mode.
 const PROHIBITED_PATH = /(?:^|\/)(?:oauth2?|token|tokens|revoke|sign-?in|log-?in)(?:\/|$)/i;
 
-export class CaptureConfigError extends Error {}
+export class CaptureConfigError extends Error { }
 
 function envInt(env: Record<string, string | undefined>, name: string, fallback: number, min: number, max: number): number {
   const raw = env[name];
@@ -116,7 +116,7 @@ function assertLogDestination(path: string, env: Record<string, string | undefin
   const abs = resolve(path);
   if (abs.includes(`${sep}.git${sep}`) || env.CAPTURE_LOG_OK === "1") return;
   let dir = dirname(abs);
-  for (;;) {
+  for (; ;) {
     if (existsSync(join(dir, ".git"))) {
       throw new CaptureConfigError("refusing a log inside a git worktree outside .git/ (CAPTURE_LOG_OK=1 overrides)");
     }
@@ -299,19 +299,19 @@ async function readBounded(stream: ReadableStream<Uint8Array> | null, cap: numbe
   const deadline = Promise.withResolvers<"timeout">();
   const timer = setTimeout(() => deadline.resolve("timeout"), timeoutMs);
   try {
-    for (;;) {
+    for (; ;) {
       const read = reader.read();
-      read.catch(() => {}); // a cancel during a timeout may settle this after the race
+      read.catch(() => { }); // a cancel during a timeout may settle this after the race
       const next = await Promise.race([read, deadline.promise]);
       if (next === "timeout") {
-        await reader.cancel().catch(() => {});
+        await reader.cancel().catch(() => { });
         return { bytes: new Uint8Array(), total, overflow: false, timedOut: true };
       }
       if (next.done) break;
       total += next.value.byteLength;
       if (total > cap) {
         overflow = true;
-        await reader.cancel().catch(() => {});
+        await reader.cancel().catch(() => { });
         break;
       }
       parts.push(next.value);
@@ -320,7 +320,7 @@ async function readBounded(stream: ReadableStream<Uint8Array> | null, cap: numbe
     clearTimeout(timer);
     try {
       reader.releaseLock();
-    } catch {}
+    } catch { }
   }
   return { bytes: overflow ? new Uint8Array() : Buffer.concat(parts), total, overflow, timedOut: false };
 }
@@ -452,7 +452,7 @@ function observeSse() {
   const feed = (piece: string) => {
     text += piece;
     let start = 0;
-    for (;;) {
+    for (; ;) {
       const newline = text.indexOf("\n", start);
       if (newline < 0) break;
       const end = newline > start && text.charCodeAt(newline - 1) === 13 ? newline - 1 : newline;
@@ -504,7 +504,10 @@ export async function forward(req: Request, url: URL, body: Uint8Array, ctx: Cap
 
   let response: Response;
   try {
-    response = await fetch(new URL(`${url.pathname}${url.search}`, ctx.upstream!), {
+    const destination = new URL(ctx.upstream!);
+    destination.pathname = url.pathname;
+    destination.search = url.search;
+    response = await fetch(destination, {
       method: req.method,
       headers: (() => {
         const headers = new Headers(req.headers);
@@ -534,7 +537,7 @@ export async function forward(req: Request, url: URL, body: Uint8Array, ctx: Cap
 
   // 304 carries no body and is not a redirect; every other 3xx is never followed.
   if (response.status >= 300 && response.status < 400 && response.status !== 304) {
-    await response.body?.cancel().catch(() => {});
+    await response.body?.cancel().catch(() => { });
     req.signal.removeEventListener("abort", onClientAbort);
     log({ event: "redirect_blocked", status: response.status });
     return new Response(JSON.stringify({ error: "capture_upstream_redirect_blocked" }), { status: 502, headers: { "content-type": "application/json" } });
@@ -669,7 +672,7 @@ function guardStream(
     cancel() {
       finish("client_cancel");
       options.controller.abort();
-      reader.cancel().catch(() => {});
+      reader.cancel().catch(() => { });
     },
   });
 }
@@ -706,13 +709,13 @@ function mockCompletion(model: string, withToolCall: boolean): Response {
   const head = chunk({ role: "assistant", content: "" }, null);
   const body = withToolCall
     ? chunk(
-        {
-          tool_calls: [
-            { index: 0, id: "call-capture-1", type: "function", function: { name: "bash", arguments: JSON.stringify({ command: "echo captured" }) } },
-          ],
-        },
-        null,
-      )
+      {
+        tool_calls: [
+          { index: 0, id: "call-capture-1", type: "function", function: { name: "bash", arguments: JSON.stringify({ command: "echo captured" }) } },
+        ],
+      },
+      null,
+    )
     : chunk({ content: "captured-ok" }, null);
   const tail = chunk({}, withToolCall ? "tool_calls" : "stop", usage) + "data: [DONE]\n\n";
   return new Response(head + body + tail, { headers: { "content-type": "text/event-stream" } });

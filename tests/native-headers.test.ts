@@ -8,7 +8,6 @@ import { testStream } from "./native-stream-fixture.js";
 import {
   BOOTSTRAP_MODEL_ID,
   PLAN_PROVIDER_ID,
-  createPlanProvider,
   planSessionId,
   projectLiveModels,
 } from "../extensions/lib/provider.js";
@@ -51,7 +50,7 @@ function liveTemplate() {
   };
 }
 
-test("live projection keeps provider identity headers on every row", () => {
+test("live projection keeps affinity without copying bootstrap headers", () => {
   const rows = projectLiveModels([liveTemplate()] as never, credentials);
   expect(rows.length).toBeGreaterThan(0);
   for (const row of rows) {
@@ -59,19 +58,15 @@ test("live projection keeps provider identity headers on every row", () => {
       headers?: Record<string, string>;
       resolveHeaders?: unknown;
     };
-    expect(projected.headers?.["user-agent"]).toMatch(/^mistral-client-python\/Mistral-Vibe\//);
+    expect(projected.headers).not.toHaveProperty("user-agent");
     expect(projected.headers?.["x-affinity"]).toBe(planSessionId());
     expect(projected.resolveHeaders).toBeUndefined();
+    expect(row).toMatchObject({ api: "openai-completions", compat: { supportsStore: false } });
+    expect(row).not.toHaveProperty("compatConfig");
   }
 });
 
-test("static registration keeps the same provider identity headers", () => {
-  const provider = createPlanProvider();
-  expect(provider.headers?.["user-agent"]).toMatch(/^mistral-client-python\/Mistral-Vibe\//);
-  expect(provider.headers?.["x-affinity"]).toBe(planSessionId());
-});
-
-test("the native dispatch stamps live-row identity and request affinity", () => {
+test("native dispatch preserves the caller user agent and replaces stale affinity", () => {
   const row = projectLiveModels([liveTemplate()] as never, credentials)[0] as never;
   let sent: Record<string, string> | undefined;
   const native = ((_model, _context, options) => {
@@ -81,9 +76,9 @@ test("the native dispatch stamps live-row identity and request affinity", () => 
   createPlanStream(native, testStream)(row, { messages: [] } as never, {
     apiKey: credentials.access,
     sessionId: "host-session",
-    headers: { Authorization: "Bearer sibling", "X-Affinity": "stale" },
+    headers: { Authorization: "Bearer sibling", "X-Affinity": "stale", "user-agent": "caller/1.0" },
   } as never);
-  expect(sent?.["user-agent"]).toMatch(/^mistral-client-python\/Mistral-Vibe\//);
+  expect(sent?.["user-agent"]).toBe("caller/1.0");
   expect(sent?.["x-affinity"]).toBe("host-session");
   expect(sent?.Authorization).toBeUndefined();
   expect(sent?.["X-Affinity"]).toBeUndefined();

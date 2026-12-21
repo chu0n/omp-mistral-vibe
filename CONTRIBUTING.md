@@ -100,6 +100,7 @@ environment. POSIX `0600` is advisory on Windows.
 
 | Command | What it proves | Needs |
 |---|---|---|
+| `npm run test:quick` | Native requests, streaming, billing, account selection and migration during development | Nothing; offline |
 | `bun test` | The extension suite and every proxy test file | Nothing; offline |
 | `npm run test:proxy` | The proxy on the runtime it ships on | Node `20.10` or newer; offline |
 | `npm ci --prefix fixtures/sdk && (cd fixtures/sdk && node --test smoke.mjs)` | Pinned official OpenAI and Anthropic clients against stub-backed proxy streams | Node 22; network for the pinned SDK install only |

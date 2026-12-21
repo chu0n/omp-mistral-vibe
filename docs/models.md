@@ -33,12 +33,14 @@ captures that identity before its first await. A login or workspace change that
 lands mid-flight therefore cannot publish or persist the reply under another
 identity.
 
-An unreviewed live row keeps the vendor context when supplied; otherwise the
-modifier carries `contextWindow: null` and `maxTokens: null`, so the host plans
-without inventing a window or cap. The native wrapper already omits every implicit
-wire cap. A single legacy API-key row is migrated to the OAuth shape on session
-start; a multi-account store or a host without the auth API still needs one
-re-login for live mode. The static opt-out labels the free row without the hook.
+An unreviewed live row keeps the seat's context and reasoning ladder. On standard
+Mistral endpoints, the extension can fill prices and local output limits from
+Mistral's public model cards by exact API ID. That lookup sends no seat credentials
+and cannot add models to the roster. Missing facts stay unknown, and the native
+wrapper omits every implicit wire cap. A single legacy API-key row is migrated
+to the OAuth shape on session start. A multi-account store or a host without the
+auth API still needs one re-login for live mode. The static opt-out labels the
+free row without the hook.
 
 Prices are USD per million tokens and are Mistral's list prices for the same
 tokens on the API. The seat bills as a subscription, so these numbers are not an
@@ -50,6 +52,8 @@ invoice; they exist so the host's cost readout reports a real figure instead of
 | Wire id | Display name | Context | Local budget | Vision | Wire levels | Input | Cached | Output |
 |---|---|---|---|---|---|---|---|---|
 | `mistral-large-4-0` | Mistral Large 4 | 1,048,576 | 32000 | yes | low, medium, high | 0.70 | 0.07 | 2.10 |
+| `mistral-5-0-flash` | Mistral 5 Flash (Preview) | 1,048,576 | 256000 | yes | low, high, max | 0.21 | 0.025 | 0.60 |
+| `mistral-5-0-nano` | Mistral 5 Nano (Preview) | 1,048,576 | 256000 | yes | low, high, max | 0.105 | 0.0125 | 0.30 |
 | `mistral-medium-latest` | Mistral Medium 3.5 (deprecated) | 262,144 | 32000 | yes | none, high | 1.50 | 0.15 | 7.50 |
 | `zai-glm-5-3` | GLM 5.3 (Mistral Hosted) | 1,048,576 | 128000 | no | low, high, max | 1.40 | 0.14 | 4.40 |
 | `zai-glm-5-3-flash` | GLM 5.3 Flash | 1,048,576 | 128000 | yes | low, high, max | 0.15 | 0.03 | 0.50 |
@@ -71,8 +75,8 @@ Three properties are deliberate:
 
 The table is the static membership (`MISTRAL_VIBE_LIVE_MODELS=0`) and the policy
 data. In live mode a reviewed id the catalogue omits is not registered; a live id
-the table omits is registered with zero rates, the vendor context and ladder, and
-null planning limits that are never sent as a wire cap.
+the table omits keeps the seat's context and ladder. Prices and a local output
+limit may come from a matching public card. The separate proxy does not fetch that feed.
 
 Roster validity follows Vibe's ADR 0014 parser. One malformed entry — bad id,
 label, or capability types, or a non-numeric advertised context — is skipped while
@@ -89,7 +93,8 @@ OMP registers the provider as `mistral-vibe`, so each model is addressed as
 detail show. The proxy serves the bare wire ids at its own `/v1` base and strips a
 provider prefix before lookup, so `mistral-vibe/mistral-large-4-0` and
 `mistral-large-4-0` both resolve. The proxy also accepts public aliases —
-`mistral-large`, `mistral-large-4`, `mistral-large-latest`, `mistral-medium`,
+`mistral-large`, `mistral-large-4`, `mistral-large-latest`, `mistral-5-flash`,
+`mistral-5-nano`, `mistral-medium`,
 `mistral-medium-3.5`, `glm-5.3`, `glm-5.3-flash`, `deepseek-v4.1-flash` — and
 always answers with the canonical seat id. An alias resolves only while its target
 is in the active roster.
@@ -138,12 +143,14 @@ console-minted and pasted Vibe keys are stored as OAuth credentials with
 | Id | Vendor-published output cap (not sent) | Local budget (`maxTokens`) | Default wire `max_tokens` |
 |---|---|---|---|
 | `mistral-large-4-0` | none | 32000 | omitted |
+| `mistral-5-0-flash` | 256000 | 256000 | omitted |
+| `mistral-5-0-nano` | 256000 | 256000 | omitted |
 | `mistral-medium-latest` | none | 32000 | omitted |
 | `zai-glm-5-3` | 128000 | 128000 | omitted |
 | `zai-glm-5-3-flash` | 128000 | 128000 | omitted |
 | `zai-glm-5-3-flash-vibe-free` | none | 32000 | omitted |
 | `deepseek-v4-1-flash-1017` | 128000 | 128000 | omitted |
-| Any unreviewed live id | unknown | null | omitted |
+| Any unreviewed live id | matching public card or unknown | matching published cap or null | omitted |
 
 `model.maxTokens` is OMP's local planning budget. The native wrapper clears it in
 a request-local model clone and uses `omitMaxOutputTokens` for every implicit
@@ -373,7 +380,8 @@ in [protocol.md](protocol.md#typed-content-parts).
 | OMP drops `pricingStatus`; the OAuth-gated modifier restores free/unknown/fixed | host binary and source; isolated OAuth projection, 2026-12-09 | Verified in code — runtime projection |
 | Typed thinking parts and the compat key | live stream and host behavior | Measured, undocumented |
 
-Prices and caps are a dated snapshot, not a live feed. Still uncertain:
+Reviewed prices and caps are a dated snapshot; public cards enrich unreviewed
+live rows only. Still uncertain:
 
 - DeepSeek's documented levels are unknown; the five-value ladder is measured.
 - The wire default for GLM 5.3, GLM 5.3 Flash, free GLM Flash, Medium 3.5, and
@@ -381,6 +389,5 @@ Prices and caps are a dated snapshot, not a live feed. Still uncertain:
 - A local budget for an id without a published cap is not a measured ceiling.
 - `compat.mistralReasoningContentParts` could change without a release note; a
   missing flag shows up as absent thinking text, not as an error.
-- Default membership follows the seat, so an unreviewed id shows unknown pricing
-  until reviewed. `MISTRAL_VIBE_LIVE_MODELS=0` uses the reviewed table and needs a
-  plugin release for a new plan model.
+- Default membership follows the seat. A public API release does not imply Vibe
+  entitlement. `MISTRAL_VIBE_LIVE_MODELS=0` uses only the reviewed table.

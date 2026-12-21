@@ -218,9 +218,13 @@ bill the API allowance. Do not use it in a deployment.
 
 ## Privacy
 
-`MISTRAL_VIBE_PRIVACY=strict` is honored by the extension; the proxy has the same
-switch as `--privacy strict`. It removes four machine fields from the request
-metadata before it leaves:
+The native extension does not add OS, architecture, OS release, terminal, or
+Vibe CLI version to request metadata. OMP supplies the HTTP user agent. The
+request still carries session and routing fields, the selected OIDC tenant
+when applicable, and your conversation.
+
+For the standalone proxy only, `MISTRAL_VIBE_PRIVACY=strict` or
+`--privacy strict` drops the four machine fields below:
 
 | Data | Default | `strict` |
 |---|---|---|

@@ -113,7 +113,7 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
 async function acquire(
   path: string,
   signal?: AbortSignal,
-): Promise<Database | undefined> {
+): Promise<Database | "failed" | undefined> {
   const deadline = performance.now() + CONTENTION_BUDGET_MS;
   for (; ;) {
     signal?.throwIfAborted();
@@ -124,7 +124,8 @@ async function acquire(
       return db;
     } catch (error) {
       db?.close();
-      if (!busy(error) || performance.now() >= deadline) return undefined;
+      if (!busy(error)) return "failed";
+      if (performance.now() >= deadline) return undefined;
       await pause(RETRY_MS, signal);
     }
   }
@@ -140,9 +141,9 @@ export async function allocateGeneration(
   path: string,
   floor = 0,
   signal?: AbortSignal,
-): Promise<number | undefined> {
+): Promise<number | "failed" | undefined> {
   const db = await acquire(path, signal);
-  if (db === undefined) return undefined;
+  if (db === undefined || db === "failed") return db;
   try {
     const row = db.query("SELECT value FROM cache_sequence WHERE id = 1").get() as
       | { value: number }
@@ -197,7 +198,7 @@ export async function withStoreLock<T>(
   signal?: AbortSignal,
 ): Promise<T | undefined> {
   const db = await acquire(path, signal);
-  if (db === undefined) return undefined;
+  if (db === undefined || db === "failed") return undefined;
   const now = Date.now();
   const tx: StoreTransaction = {
     published(scope) {

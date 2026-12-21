@@ -107,9 +107,11 @@ Check the wiring without printing the token:
 ```
 
 `Endpoint <base URL>`, `Credential present`, both probe codes, and a session
-prefix. A `401` means the credential or tenant headers are missing; a `402` means
-a request reached the exhausted API allowance; a `520` is a Cloudflare outage at
-Mistral. `omp models mistral-vibe` lists the seat's current roster after sign-in;
+prefix. A `401` means the credential or tenant headers were rejected. A `402`
+from the billing probe does not identify the allowance used by a chat turn.
+For chat errors, distinguish `billing_vibe_budget_exhausted` from
+`billing_api_budget_exhausted`; HTTP status alone is not enough. A `520` is a
+Cloudflare outage at Mistral. `omp models mistral-vibe` lists the seat's current roster after sign-in;
 before a credential exists it prints `No models matching "mistral-vibe"`, which is
 OMP hiding an unauthenticated OAuth provider, not an install failure.
 
@@ -123,9 +125,10 @@ OMP hiding an unauthenticated OAuth provider, not an install failure.
   shared picker. It never uses another account's roster as a fallback.
   Set `MISTRAL_VIBE_LIVE_MODELS=0` for the deterministic reviewed table when you
   do not want discovery.
-- Paints the seat meter from OMP's native usage cache and shapes every request to
-  match Vibe CLI 3.2.4, including greedy sampling, typed thinking, and reasoning
-  clamping. Missing token usage stays unknown rather than becoming a free turn.
+- Reads the seat meter through OMP's native usage cache. Requests use OMP's native
+  Chat Completions adapter with Mistral-specific settings and Vibe routing
+  metadata, without claiming the Vibe CLI version or sending machine details.
+  Missing token usage remains unknown.
 - The repository also holds an optional standalone proxy for clients that cannot
   load an extension. It is source-only and not part of the npm package.
 
@@ -154,7 +157,7 @@ evidence, not the idea.
 
 | Requirement | Detail |
 |---|---|
-| OMP | Verified on `19.7.0` and `19.6.1`. Live membership is the default; the projection repairs the host's provider-keyed cache. Static reviewed membership is available with `MISTRAL_VIBE_LIVE_MODELS=0`. See [docs/omp.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/omp.md#catalogue-limits-on-stock-omp) |
+| OMP | Packed loopback smoke runs on `19.8.6`. Live membership is the default; set `MISTRAL_VIBE_LIVE_MODELS=0` for the static reviewed catalogue. See [docs/omp.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/omp.md#catalogue-limits-on-stock-omp) |
 | A Mistral account with coding-model access | A missing budget meter can reflect account permissions; it is not an authentication or billing guarantee |
 | Bun | Runs the test suite and the capture proxy; OMP loads the TypeScript extension itself |
 | Node.js `20.10` or newer | Only for the optional standalone proxy |

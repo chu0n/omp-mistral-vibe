@@ -8,7 +8,7 @@
  * row. `api.mistral.ai` accepts Vibe's id token once the request names the
  * account's organization and workspace (`x-external-*`). Every credential bills
  * the seat only when the request is also shaped like the Vibe client — the
- * `user-agent`, `x-affinity`, and `metadata` that `provider.ts` adds.
+ * `x-affinity` and `metadata` used by the provider.
  * Attribution follows `metadata.call_source`, not the user agent; the dated
  * measurement is in docs/evidence.md R40.
  */
@@ -32,6 +32,7 @@ export const PLAN_PROVIDER_ID = "mistral-vibe";
  */
 export const API_KEY_ACCOUNT_PREFIX = "api-key:";
 export const PLAN_BASE_URL = "https://api.mistral.ai/v1";
+export const STANDARD_BASE = /^https:\/\/api(?:\.eu|\.us)?\.mistral\.ai\/v1\/*$/;
 
 /** The API host; a capture proxy can take it over for debugging. */
 export function planBaseUrl(): string {
@@ -1094,8 +1095,6 @@ async function listPlanWorkspaces(
   signal?: AbortSignal,
 ): Promise<PlanWorkspace[]> {
   const headers = { authorization: `Bearer ${idToken}`, accept: "application/json" };
-  const usable = (w: Record<string, unknown>) =>
-    typeof w.id === "string" && typeof w.organization_id === "string";
   const found: PlanWorkspace[] = [];
   for (let page = 0; page < 10; page += 1) {
     signal?.throwIfAborted();
@@ -1106,14 +1105,17 @@ async function listPlanWorkspaces(
     if (!response.ok) {
       throw new Error(`Vibe workspace discovery failed (HTTP ${response.status})`);
     }
-    const payload = (await readBoundedJson(response)) as { workspaces?: Array<Record<string, unknown>> };
+    const payload = (await readBoundedJson(response)) as { workspaces?: unknown } | null;
     signal?.throwIfAborted();
-    const rows = Array.isArray(payload.workspaces) ? payload.workspaces : [];
-    for (const row of rows) {
-      if (!usable(row)) continue;
+    const rows: unknown[] = Array.isArray(payload?.workspaces) ? payload.workspaces : [];
+    for (const value of rows) {
+      if (!value || typeof value !== "object") continue;
+      const row = value as Record<string, unknown>;
+      if (typeof row.id !== "string" || !row.id.trim() ||
+        typeof row.organization_id !== "string" || !row.organization_id.trim()) continue;
       found.push({
-        organizationId: String(row.organization_id),
-        workspaceId: String(row.id),
+        organizationId: row.organization_id,
+        workspaceId: row.id,
         ...(typeof row.name === "string" ? { workspaceName: row.name } : {}),
       });
     }
@@ -1295,7 +1297,8 @@ type StoredTenantBinding = { tenant: PlanTenant; audience?: string };
 const credentialBindings = new Map<string, { tenant?: PlanTenant; audience?: string }>();
 
 function bindingKey(path: string, identity: BindingIdentity | undefined): string {
-  return identity?.accountId || identity?.orgId
+  if (identity?.accountId) return JSON.stringify([path, identity.accountId]);
+  return identity?.orgId
     ? JSON.stringify([path, identity.accountId, identity.orgId])
     : path;
 }

@@ -390,10 +390,24 @@ test("refresh takes its lifetime from the validated id token", async () => {
 
 test("workspace discovery skips a malformed first row", async () => {
   const send = transport((url) => url.includes("/users/me/workspaces")
-    ? json({ workspaces: [{ organization_id: "org-1" }, { id: "ws-good", organization_id: "org-good" }] })
+    ? json({ workspaces: [null, 0, { id: " ", organization_id: "org-1" }, { id: "ws-good", organization_id: "org-good" }] })
     : undefined);
   const next = await refreshPlan(credentials({ access: "synthetic-malformed-old", tenant: undefined }), undefined, send);
   expect(next.tenant).toEqual({ organizationId: "org-good", workspaceId: "ws-good" });
+});
+
+test("an empty workspace envelope or all-invalid rows cannot spend the grant", async () => {
+  for (const payload of [null, { workspaces: [null, {}, { id: "ws", organization_id: "" }] }]) {
+    let posts = 0;
+    const send = transport((url) => {
+      if (url.includes("/users/me/workspaces")) return json(payload);
+      if (url.endsWith("/token")) posts++;
+      return undefined;
+    });
+    await expect(refreshPlan(credentials({ access: "no-workspaces", tenant: undefined }), undefined, send))
+      .rejects.toThrow("no workspace");
+    expect(posts).toBe(0);
+  }
 });
 
 test("refresh refuses an inaccessible pinned workspace instead of billing another", async () => {

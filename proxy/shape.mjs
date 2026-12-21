@@ -171,6 +171,7 @@ export function clampEffort(model, level) {
   const normalized = typeof level === 'string' ? level.trim().toLowerCase() : '';
   if (normalized === '') return undefined;
   if (normalized === 'off' && accepted.includes('none')) return 'none';
+  if (normalized === 'off' && model.omitOffEffort) return undefined;
   if (accepted.includes(normalized)) return normalized;
 
   const rankOf = (value) => {

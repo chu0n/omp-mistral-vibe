@@ -131,9 +131,10 @@ node main.mjs serve --api-key-file ./vibe.key
 # or: VIBE_API_KEY=<vibe key> node main.mjs serve
 ```
 
-Only an explicit `--api-key`, `--api-key-file`, or `VIBE_API_KEY` is used. Ambient
-`MISTRAL_API_KEY` is deliberately ignored: a Studio key there would be sent as the
-bearer and could bill the API allowance instead of the seat.
+Credential sources are tried in order: `--api-key`, `--api-key-file`,
+`VIBE_API_KEY`, then `MISTRAL_VIBE_PROXY_API_KEY_FILE`. An unreadable selected
+file is an error, not a fallback to another account. Ambient `MISTRAL_API_KEY`
+is ignored.
 
 Use a Vibe key generated from Code > Vibe CLI. `serve` reads
 `GET /v1/billing/budget` with the key before it opens the port. A key without a
@@ -383,7 +384,7 @@ but buffered requests return `502`, not a successful partial answer.
 | `--shape vibe\|minimal` | `vibe` | Send the Vibe client shape or not |
 | `--thinking reasoning_content\|content\|off` | `reasoning_content` | Where thinking text goes |
 | `--privacy full\|strict` | `full` | `strict` drops the machine fingerprint only |
-| `--idle-timeout-ms <ms>` | `120000` | Abort a silent upstream stream; `0` disables |
+| `--idle-timeout-ms <ms>` | `120000` | Bound upstream silence and blocked downstream writes; `0` disables only the upstream timer |
 | `--timeout-ms <ms>` | `120000` | Connect, headers, and capped error-body read; `0` disables |
 | `--max-body-bytes <bytes>` | 32 MiB | Request body limit |
 | `--log-level error\|warn\|info\|debug` | `info` | Log threshold |
@@ -451,7 +452,8 @@ repository root has [`.env.example`](../.env.example) with placeholders; copy it
 - Image content is forwarded unchanged but is not verified against the upstream
   schema.
 - A stream silent longer than `--idle-timeout-ms` is aborted, reported as an error
-  frame, and closed.
+  frame, and closed. A client that stops reading is disconnected after the same
+  interval (120 seconds when the upstream timer is disabled).
 - A non-OK error-body read remains under `--timeout-ms`; expiry preserves the
   upstream HTTP classification and `Retry-After`, rather than retrying the turn.
 - Chat inference refuses upstream redirects. Responses over 16 MiB or SSE
@@ -560,7 +562,7 @@ consumed the old token.
 
 | Upstream answer | Client answer |
 |---|---|
-| `402` | `402 insufficient_quota`, upstream code preserved; the message says the turn billed the API allowance |
+| `402` | `402 insufficient_quota`; names the Vibe or API allowance only when the vendor identifies it |
 | `422`, or `400` with a `loc` | `400 invalid_request_error`, `upstream_schema_mismatch`, `param` is the rejected field |
 | `401`, `403` | `401 authentication_error` with the login remedy |
 | `429` | `429 rate_limit_error`, `Retry-After` preserved |

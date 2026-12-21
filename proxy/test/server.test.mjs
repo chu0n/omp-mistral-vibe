@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgv, resolveConfig } from '../config.mjs';
+import { MODEL_IDS } from '../catalog.mjs';
 import { createProxyServer, mapUpstreamError } from '../server.mjs';
 import { CredentialManager } from '../auth.mjs';
 import { StoreError } from '../store.mjs';
@@ -240,7 +241,7 @@ test('a configured client token is required, and healthz stays open', async (t) 
 
   const authorized = await fetch(`${proxy.base}/v1/models`, { headers: { authorization: 'Bearer client-token-value' } });
   assert.equal(authorized.status, 200);
-  assert.equal((await authorized.json()).data.length, 6);
+  assert.deepEqual((await authorized.json()).data.map(({ id }) => id).sort(), [...MODEL_IDS].sort());
 
   assert.equal((await fetch(`${proxy.base}/healthz`)).status, 200);
 });
@@ -310,6 +311,36 @@ test('non-JSON content is refused before the body is read', async (t) => {
     body: 'hello',
   });
   assert.equal(response.status, 415);
+});
+
+test('billing errors distinguish named allowances without guessing a charge', async (t) => {
+  for (const [body, code, message] of [
+    [{ type: 'billing_vibe_budget_exhausted', code: 2303 }, '2303', /Vibe allowance/],
+    [{ code: '2304' }, '2304', /Vibe allowance/],
+    [{ code: 2303 }, '2303', /API allowance/],
+    [{ type: 'billing_api_budget_exhausted' }, 'billing_api_budget_exhausted', /API allowance/],
+    [{ code: 'payment_required' }, 'payment_required', /billing reasons/],
+  ]) {
+    const error = mapUpstreamError(402, JSON.stringify(body), { retryAfter: '5' });
+    assert.equal(error.code, code);
+    assert.equal(error.retryAfter, '5');
+    assert.match(error.message, message);
+  }
+  assert.equal(mapUpstreamError(402, '<html>').code, 'insufficient_quota');
+
+  const upstream = await startUpstream(t, (_req, res) => {
+    res.writeHead(402, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ type: 'billing_vibe_budget_exhausted', code: '2304' }));
+  });
+  const proxy = await startProxy(t, { upstream: upstream.url });
+  for (const path of ['/v1/chat/completions', '/v1/messages']) {
+    const response = await fetch(`${proxy.base}${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(chatBody({ max_tokens: 64, messages: [{ role: 'user', content: 'reply ok' }] })),
+    });
+    assert.equal(response.status, 402);
+    assert.match((await response.json()).error.message, /Vibe allowance/);
+  }
 });
 
 test('upstream failures keep their real status and code', () => {
@@ -477,7 +508,7 @@ test('an upstream 422 becomes a 400 naming the rejected field', async (t) => {
   assert.equal(JSON.stringify(body).includes(SECRET), false);
 });
 
-test('an unknown model lists the six available ids', async (t) => {
+test('an unknown model lists the available seat ids', async (t) => {
   const proxy = await startProxy(t, {});
   const response = await fetch(`${proxy.base}/v1/chat/completions`, {
     method: 'POST',
@@ -591,6 +622,47 @@ test('a silent upstream stream is closed by the idle watchdog', async (t) => {
   assert.equal(text.includes('partial'), true);
   assert.equal(text.includes('upstream_idle_timeout'), true);
   assert.equal(text.split('data: [DONE]').length - 1, 0);
+});
+
+test('a blocked downstream write either drains or closes and cancels upstream', async (t) => {
+  let cancelled;
+  const upstreamClosed = new Promise((resolve) => { cancelled = resolve; });
+  const upstream = await startUpstream(t, (_req, res) => {
+    const frames = [
+      sseFrame({ id: 'up', choices: [{ index: 0, delta: { content: 'hello' }, finish_reason: null }] }),
+      sseFrame({ id: 'up', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
+      'data: [DONE]\n\n',
+    ];
+    if (upstream.requests.length === 1) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.on('close', cancelled);
+      res.write(frames[0]);
+    } else {
+      writeSse(res, frames);
+    }
+  });
+  const proxy = await startProxy(t, { upstream: upstream.url, idleTimeoutMs: 100 });
+  proxy.server.prependListener('request', (req, res) => {
+    if (!req.headers['x-test-drain']) return;
+    const write = res.write;
+    res.write = function(...args) {
+      res.write = write;
+      write.apply(this, args);
+      if (req.headers['x-test-drain'] === 'yes') queueMicrotask(() => res.emit('drain'));
+      return false;
+    };
+  });
+  const request = (drain) => fetch(`${proxy.base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-test-drain': drain },
+    body: JSON.stringify(chatBody({ stream: true })),
+    signal: AbortSignal.timeout(2000),
+  });
+  const blocked = await request('no');
+  await assert.rejects(blocked.text(), (error) => error.name !== 'TimeoutError' && error.name !== 'AbortError');
+  await Promise.race([upstreamClosed, delay(500).then(() => assert.fail('upstream did not close'))]);
+  const drained = await request('yes');
+  assert.match(await drained.text(), /\[DONE\]/);
 });
 
 test('an upstream close without a completion marker is reported as truncated', async (t) => {
@@ -935,14 +1007,21 @@ test('Mistral public aliases resolve to the seat ids', async (t) => {
   const upstream = await startUpstream(t, (_request, res) => writeSse(res, upstreamFrames()));
   const proxy = await startProxy(t, { upstream: upstream.url });
 
-  const response = await fetch(`${proxy.base}/v1/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(chatBody({ model: 'mistral-large-latest' })),
-  });
-  assert.equal(response.status, 200);
-  await response.text();
-  assert.equal(upstream.requests[0].body.model, 'mistral-large-4-0');
+  const aliases = [
+    ['mistral-large-latest', 'mistral-large-4-0'],
+    ['mistral-5-flash', 'mistral-5-0-flash'],
+    ['mistral-5-nano', 'mistral-5-0-nano'],
+  ];
+  for (const [alias] of aliases) {
+    const response = await fetch(`${proxy.base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(chatBody({ model: alias })),
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+  }
+  assert.deepEqual(upstream.requests.map(({ body }) => body.model), aliases.map(([, id]) => id));
 });
 
 test('the legacy completions endpoint returns a text_completion with the Vibe shape', async (t) => {
@@ -1084,7 +1163,7 @@ test('a client disconnect cancels a stalled upstream error body', { timeout: 3_0
     method: 'POST',
     headers: { 'content-type': 'application/json' },
   });
-  request.on('error', () => {});
+  request.on('error', () => { });
   request.end(JSON.stringify(chatBody()));
   await upstreamReady;
   request.destroy();
@@ -1119,7 +1198,7 @@ test('Anthropic clients get Anthropic model and count_tokens shapes', async (t) 
   assert.equal(models.status, 200);
   const list = await models.json();
   assert.equal(list.has_more, false);
-  assert.equal(list.data.length, 6);
+  assert.deepEqual(list.data.map(({ id }) => id).sort(), [...MODEL_IDS].sort());
   assert.equal(list.data[0].type, 'model');
   assert.equal(typeof list.data[0].created_at, 'string');
 

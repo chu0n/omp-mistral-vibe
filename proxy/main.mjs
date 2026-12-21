@@ -38,7 +38,7 @@ function makeLogger(config) {
 
 /** Load `--api-key-file` into an effective config; the value stays in memory. */
 function withSecretFile(config) {
-  if (!config.apiKeyFile || config.apiKey) return config;
+  if (!config.apiKeyFile) return config;
   const apiKey = readSecretFile(config.apiKeyFile);
   return Object.freeze({ ...config, apiKey });
 }

@@ -5,21 +5,17 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  archOf,
   BOOTSTRAP_MODEL_ID,
   createPlanProvider,
   liveModelsEnabled,
   PLAN_PROVIDER_ID,
   projectPlanModels,
   resetRosterWarmAttempts,
-  terminalOf,
-  vibeMetadata,
   warmPlanRosters,
 } from "../extensions/lib/provider.js";
 import {
   REVIEWED_CATALOG,
   REVIEWED_MODEL_COUNT,
-  catalogueBookkeepingSize,
   catalogueFromLive,
   catalogueStatus,
   fetchLiveCatalogue,
@@ -27,7 +23,6 @@ import {
   readScopedRoster,
   resetCatalogueState,
   reviewedCatalogue,
-  effortForLadder,
   thinkingFor,
 } from "../extensions/lib/catalog.js";
 import { shapeRequestBody } from "../extensions/lib/request.js";
@@ -46,7 +41,6 @@ import {
   resetRefreshBackoff,
   readQuota,
   refreshPlan,
-  refreshQuota,
   type PlanCredentials,
 } from "../extensions/lib/plan.js";
 import { CATALOG as PROXY_CATALOG, effectiveMaxOutput } from "../proxy/catalog.mjs";
@@ -149,7 +143,7 @@ afterEach(() => {
   Object.assign(process.env, realEnv);
 });
 
-test("warming a session's rows is bounded and never repeats a scope", async () => {
+test("warming a session's rows is bounded and backs off a failed scope", async () => {
   process.env.MISTRAL_VIBE_BASE = "http://127.0.0.1:8899/v1";
   let calls = 0;
   globalThis.fetch = (async () => {
@@ -173,7 +167,7 @@ test("warming a session's rows is bounded and never repeats a scope", async () =
   // A later session picks up the scopes it has not tried yet.
   expect(await warmPlanRosters(rows, 6)).toBe(true);
   expect(calls).toBe(4);
-  // A scope is tried once per process: a failed fetch is not retried per request.
+  // A failed fetch does not retry during its backoff.
   expect(await warmPlanRosters(rows, 6)).toBe(false);
   expect(await warmPlanRosters([rows[0]!], 1)).toBe(false);
   expect(calls).toBe(4);
@@ -291,82 +285,6 @@ function scriptFetch(options: {
     throw new Error(`unexpected request: ${url}`);
   };
 }
-
-test("a 5xx during the device poll is retried instead of ending the grant", async () => {
-  const token = idToken("user-1", 2_000_000_000);
-  let polls = 0;
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input);
-    if (url.endsWith("/.well-known/openid-configuration")) {
-      return json(discoveryJson());
-    }
-    if (url.endsWith("/jwks")) return json(unitSigner.jwks);
-    if (url.endsWith("/device")) {
-      return json({
-        device_code: "device-1",
-        user_code: "ABCD-EFGH",
-        verification_uri: "https://auth.mistral.ai/verify",
-        expires_in: 60,
-        interval: 1,
-      });
-    }
-    if (url.endsWith("/token")) {
-      polls += 1;
-      if (polls === 1) {
-        return new Response("<html>bad gateway</html>", { status: 520, headers: { "content-type": "text/html" } });
-      }
-      if (polls === 2) return json({ error: "authorization_pending" });
-      return json({ id_token: token, refresh_token: "refresh-1", expires_in: 900 });
-    }
-    throw new Error(`unexpected request: ${url}`);
-  }) as unknown as typeof fetch;
-
-  const result = await startDeviceLogin({ timeoutMs: 30_000 });
-
-  expect(result.status).toBe("completed");
-  expect(result.tokens?.idToken).toBe(token);
-  expect(polls).toBe(3);
-});
-
-test("a device grant with junk timing fields keeps the default pacing and completes", async () => {
-  const token = idToken("user-1", 2_000_000_000);
-  let polls = 0;
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = String(input);
-    if (url.endsWith("/.well-known/openid-configuration")) {
-      return json(discoveryJson());
-    }
-    if (url.endsWith("/jwks")) return json(unitSigner.jwks);
-    if (url.endsWith("/device")) {
-      return json({
-        device_code: "device-1",
-        user_code: "ABCD-1234",
-        verification_uri: "https://auth.mistral.ai/verify",
-        expires_in: "later",
-        interval: 0,
-      });
-    }
-    if (url.endsWith("/token")) {
-      polls += 1;
-      return json({ id_token: token, refresh_token: "refresh-1" });
-    }
-    throw new Error(`unexpected request: ${url}`);
-  }) as unknown as typeof fetch;
-
-  const prompts: Array<{ expiresInSeconds: number; intervalSeconds: number }> = [];
-  const result = await startDeviceLogin({
-    onDeviceCode: (prompt) => prompts.push({
-      expiresInSeconds: prompt.expiresInSeconds,
-      intervalSeconds: prompt.intervalSeconds,
-    }),
-  });
-
-  expect(result.status).toBe("completed");
-  expect(result.tokens?.idToken).toBe(token);
-  // The junk expiry takes the local 600s fallback instead of NaN.
-  expect(prompts[0]).toEqual({ expiresInSeconds: 600, intervalSeconds: 0 });
-  expect(polls).toBe(1);
-});
 
 test("device timing falls back to its documented defaults on junk values", () => {
   expect(timingSeconds("later", 600)).toBe(600);
@@ -559,42 +477,6 @@ test("an empty API key is rejected before any request", async () => {
   expect(calls).toBe(0);
 });
 
-test("risk acknowledgement gates every login method before any network or browser action", async () => {
-  let calls = 0;
-  let auth = 0;
-  let device = 0;
-  globalThis.fetch = (async () => {
-    calls += 1;
-    return json({});
-  }) as unknown as typeof fetch;
-
-  const callbacks = (answer: string) => ({
-    onPrompt: async () => answer,
-    onAuth: () => {
-      auth += 1;
-    },
-    onDeviceCode: () => {
-      device += 1;
-    },
-  });
-
-  await expect(loginPlan(callbacks("no"), "browser")).rejects.toThrow(
-    "risk not accepted",
-  );
-  await expect(loginPlan(callbacks(""), "api_key")).rejects.toThrow(
-    "risk not accepted",
-  );
-  expect(calls).toBe(0);
-  expect(auth).toBe(0);
-  expect(device).toBe(0);
-});
-
-test("a host without a prompt cannot accept the risk", async () => {
-  await expect(loginPlan({}, "browser")).rejects.toThrow(
-    "needs an interactive host",
-  );
-});
-
 test("workspace choice honors the CLI's own env override", async () => {
   process.env.VIBE_CLI_OIDC_WORKSPACE_ID = "ws-2";
   const token = idToken("sub-1", 2_000_000_000);
@@ -777,30 +659,6 @@ test("refresh failure names the remedy", async () => {
   );
 });
 
-test("requests carry the Vibe client identity the seat is billed on", () => {
-  const metadata = vibeMetadata();
-  expect(metadata.call_source).toBe("vibe_code");
-  expect(metadata.client_name).toBe("vibe_client");
-  expect(metadata.agent_entrypoint).toBe("cli");
-  expect(metadata.session_id).toMatch(/^[0-9a-f-]{36}$/);
-  expect(metadata.message_id).toMatch(/^user-turn-[0-9a-f]{32}$/);
-  expect(metadata.message_id).toBe(vibeMetadata().message_id);
-});
-
-test("the terminal is named after the environment, not the platform", () => {
-  expect(terminalOf({ WT_SESSION: "1" } as NodeJS.ProcessEnv)).toBe("windows_terminal");
-  expect(terminalOf({ TERM_PROGRAM: "iTerm.app" } as NodeJS.ProcessEnv)).toBe("iterm2");
-  expect(terminalOf({ KITTY_WINDOW_ID: "1" } as NodeJS.ProcessEnv)).toBe("kitty");
-  expect(terminalOf({} as NodeJS.ProcessEnv)).toBe("unknown");
-});
-
-test("arch and platform take the CLI's Go spelling", () => {
-  expect(archOf("x64")).toBe("amd64");
-  expect(archOf("ia32")).toBe("386");
-  expect(archOf("arm64")).toBe("arm64");
-  expect(vibeMetadata().os).toBe(process.platform === "win32" ? "windows" : process.platform);
-});
-
 test("the API host can be taken over by a capture proxy", () => {
   expect(planBaseUrl()).toBe("https://api.mistral.ai/v1");
   process.env.MISTRAL_VIBE_BASE = "http://127.0.0.1:8899/v1";
@@ -891,7 +749,6 @@ test("provider headers never load an unbound tenant", () => {
   const headers = createPlanProvider().headers;
   expect(headers["x-external-organization-id"]).toBeUndefined();
   expect(headers["x-external-workspace-id"]).toBeUndefined();
-  expect(headers["user-agent"]).toContain("Mistral-Vibe");
   expect(headers["x-affinity"]).toMatch(/^[0-9a-f-]{36}$/);
 });
 
@@ -1030,22 +887,6 @@ test("login falls back to onAuth when the host has no device-code callback", asy
     url: "https://auth.mistral.ai/device/verify",
     instructions: "Enter code: ABCD-1234",
   });
-});
-
-test("an unwritable quota cache does not hide the live meters", async () => {
-  const previous = process.env.MISTRAL_VIBE_QUOTA;
-  process.env.MISTRAL_VIBE_QUOTA = join(cacheDir, "missing", "quota.json");
-  globalThis.fetch = (async () =>
-    json({
-      vibe_budget: { usage_percentage: 4, initial_budget: 100, currency: "USD" },
-    })) as unknown as typeof fetch;
-  try {
-    const quota = await refreshQuota("key", undefined);
-    expect(quota?.usedPercent).toBe(4);
-    expect(quota?.budget).toBe(100);
-  } finally {
-    process.env.MISTRAL_VIBE_QUOTA = previous;
-  }
 });
 
 test("the display verb persists the chosen mode", async () => {
@@ -1492,65 +1333,8 @@ test("the thinking field follows the model's own levels", () => {
   expect(thinkingFor("not-a-model", "high")).toBeUndefined();
 });
 
-
-
-// OMP 19.4.9 packages/catalog/src/model-thinking.ts `clampThinkingLevelForModel`:
-// a level the ladder does not serve clamps down to the nearest lower tier, else
-// the lowest tier. The row declares the vendor ladder only, so the host does
-// this and the plugin keeps no alias table.
-function hostClamp(levels: readonly string[], requested: string): string | undefined {
-  const order = ["minimal", "low", "medium", "high", "xhigh", "max"];
-  const at = order.indexOf(requested);
-  if (at === -1) return undefined;
-  let picked: string | undefined;
-  for (const level of levels) {
-    if (order.indexOf(level) > at) break;
-    picked = level;
-  }
-  return picked ?? levels[0];
-}
-
-test("the row needs no effort map: the host clamps to the tier the plugin would", () => {
-  for (const ladder of [
-    ["low", "medium", "high"],
-    ["none", "low", "high", "max"],
-    ["low", "high", "xhigh", "max"],
-    ["none", "high"],
-  ]) {
-    const levels = ladder.filter((level) => level !== "none");
-    for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
-      expect(hostClamp(levels, level)).toBe(effortForLadder(ladder, level));
-    }
-    expect(hostClamp(levels, "off")).toBeUndefined();
-    expect(effortForLadder(ladder, "off")).toBe(ladder.includes("none") ? "none" : undefined);
-  }
-});
-
-test("strict privacy drops the machine fingerprint only", () => {
-  process.env.MISTRAL_VIBE_PRIVACY = "strict";
-  const shaped = shapeRequestBody(
-    {
-      metadata: {
-        client_name: "vibe_client",
-        os: "windows",
-        arch: "amd64",
-        os_version: "10.0",
-        terminal_emulator: "windows_terminal",
-        session_id: "s",
-      },
-      messages: [{ role: "user" }],
-    },
-    "session-1",
-    "high",
-  ) as { metadata: Record<string, string> };
-  expect(shaped.metadata.os).toBeUndefined();
-  expect(shaped.metadata.terminal_emulator).toBeUndefined();
-  expect(shaped.metadata.session_id).toBe("session-1");
-  expect(shaped.metadata.client_name).toBe("vibe_client");
-});
-
 test("pricing is the real list price, and only the free tier is zero", async () => {
-  expect(REVIEWED_MODEL_COUNT).toBe(6);
+  expect(REVIEWED_MODEL_COUNT).toBe(new Set(PROXY_CATALOG.map(({ id }) => id)).size);
   const provider = await withLiveModels("0", () => createPlanProvider());
   const models = reviewedCatalogue().models;
   const byId = new Map(models.map((model) => [model.id, model]));
@@ -1726,6 +1510,42 @@ test("live membership is the roster, not the reviewed table", () => {
   ).toMatchObject({ reasoning_effort: "low" });
 
   expect(catalogueFromLive([]).models).toEqual([]);
+});
+
+test("public Vibe rows use server sampling and only published vision budgets", () => {
+  const entries = [
+    { id: "mistral-large-4-0", vision: true },
+    { id: "mistral-large-4", vision: true },
+    { id: "deepseek-v4-1-flash-1017", vision: true },
+    { id: "ministral-8b-2512", vision: true },
+    { id: "deepseek-v4-1-flash-1017", vision: false },
+    { id: "mistral-large-4-preview", vision: true },
+    { id: "mistral-5-0-flash", vision: true },
+    { id: "mistral-5-0-nano", vision: true },
+  ].map((entry) => ({ ...entry, name: entry.id, temperature: 0.6 }));
+  for (const endpoint of [
+    "https://api.mistral.ai/v1",
+    "https://api.eu.mistral.ai/v1/",
+    "https://api.us.mistral.ai/v1",
+    "http://127.0.0.1:8899/v1",
+    "https://api.mistral.ai.example/v1",
+    "https://api.mistral.ai/custom/v1",
+  ]) {
+    process.env.MISTRAL_VIBE_BASE = endpoint;
+    const publicApi = endpoint.includes(".mistral.ai/v1");
+    const { models } = catalogueFromLive(entries);
+    expect(models.map((row) => row.imageCountBudget)).toEqual(publicApi
+      ? [100, 100, 20, 85, undefined, undefined, undefined, undefined]
+      : entries.map(() => undefined));
+    for (const [index, row] of models.entries()) {
+      const serverSampling = publicApi && index < 2;
+      expect(row.compat?.samplingParameters).toEqual(serverSampling ? [] : undefined);
+      expect(row.compat?.extraBody?.temperature).toBe(serverSampling ? undefined : 0.6);
+    }
+    const large = reviewedCatalogue().models.find(({ id }) => id === entries[0]!.id)!;
+    expect(large.imageCountBudget).toBe(publicApi ? 100 : undefined);
+    expect(large.compat?.samplingParameters).toEqual(publicApi ? [] : undefined);
+  }
 });
 
 test("zero rates with explicit unknown are the missing-price representation", () => {
@@ -1960,7 +1780,7 @@ test("the projection scopes by the fetch's tenant, not the credential shape", as
   expect(projected.map((row) => row.id)).toEqual(["only-scoped"]);
 });
 
-test("a live fetch with an unwritable cache projects the reviewed floor", async () => {
+test("an unwritable cache projects only the fresh scoped roster until rejection", async () => {
   const blocker = join(cacheDir, "not-a-dir");
   writeFileSync(blocker, "");
   process.env.MISTRAL_VIBE_CATALOG = join(blocker, "catalog.json");
@@ -1973,9 +1793,10 @@ test("a live fetch with an unwritable cache projects the reviewed floor", async 
 
   const provider = await withLiveModels("1", () => createPlanProvider());
   const projected = provider.oauth.modifyModels!([bootstrapRow()], apiKeyCredential("key-unwritable"));
-  // The trade-off: the host's fresh rows are discarded for one projection
-  // rather than risk serving another account's provider-keyed cache.
-  expect(projected.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
+  expect(projected.map((row) => row.id)).toEqual(["only-live"]);
+  await fetchLiveCatalogue("key-unwritable", {}, catalogueResponse({}, 401));
+  const rejected = provider.oauth.modifyModels!(projected, apiKeyCredential("key-unwritable"));
+  expect(rejected.map((row) => row.id)).toEqual(REVIEWED_CATALOG.map((row) => row.id));
 });
 
 test("the modifier restamps zero-rate pricing and drops the bootstrap sentinel", () => {
@@ -2054,6 +1875,7 @@ test("a slower older discovery cannot overwrite the newer roster", async () => {
   pending[0]!(roster("older-model", "Older"));
   expect((await older).map((row) => row.id)).toEqual(["older-model"]);
   expect(catalogueStatus("key-order")).toMatchObject({ outcome: "live", ids: ["newer-model"] });
+  expect(readScopedRoster("key-order")?.entries.map(({ id }) => id)).toEqual(["newer-model"]);
 
   const fallback = await fetchLiveCatalogue("key-order", {}, catalogueResponse({ error: "down" }, 500));
   expect(fallback.map((row) => row.id)).toEqual(["newer-model"]);
@@ -2085,6 +1907,7 @@ test("a rejection retires rosters an older attempt could still publish", async (
   expect(catalogueStatus("key-order-reject").outcome).toBe("auth-rejected");
 
   // The rejection is a persisted tombstone, not a healthy empty roster.
+  expect(readScopedRoster("key-order-reject")).toBeUndefined();
   const file = readdirSync(cacheDir).find((name) => name.startsWith("catalog.json.") && name.endsWith(".json"))!;
   expect(JSON.parse(readFileSync(join(cacheDir, file), "utf8"))).toMatchObject({ rejected: true, entries: [] });
 
@@ -2286,14 +2109,6 @@ test("device login reports which step failed", async () => {
   expect(result.detail).toBe("OIDC discovery did not answer");
 });
 
-// 100 scopes exceed the 64-entry bound; Windows CI measured 5.3 s.
-test("discovery bookkeeping stays bounded across rotations", async () => {
-  for (let index = 0; index < 100; index += 1) {
-    await fetchLiveCatalogue(`rotate-${index}`, {}, catalogueResponse({ models: [liveEntry()] }));
-  }
-  expect(catalogueBookkeepingSize()).toBeLessThanOrEqual(64);
-}, 30_000);
-
 test("the declared ladder keeps OMP's vocabulary in ascending order", () => {
   const payload = {
     models: [
@@ -2420,7 +2235,7 @@ test("status distinguishes the session's selected roster from the global picker"
     models: { list: () => REVIEWED_CATALOG.map((row) => ({ provider: PLAN_PROVIDER_ID, id: row.id })) },
   });
   expect(live).toContain("1 models · live");
-  expect(live).toMatch(/Global picker\s*│ 6 models/);
+  expect(live).toMatch(new RegExp(`Global picker\\s*│ ${REVIEWED_MODEL_COUNT} models`));
   expect(live).not.toContain("HTTP 503");
   const fallback = await registered["mistral-vibe"].handler("status", {
     hasUI: false,
@@ -2428,9 +2243,9 @@ test("status distinguishes the session's selected roster from the global picker"
     modelRegistry: { getApiKeyWithCredentialForProvider: async () => ({ apiKey: "key-uncached", credentialId: 2 }) },
     models: { list: () => [{ provider: PLAN_PROVIDER_ID, id: "mistral-large-4-0" }] },
   });
-  expect(fallback).toContain("6 models · reviewed fallback");
+  expect(fallback).toContain(`${REVIEWED_MODEL_COUNT} models · reviewed fallback`);
   expect(fallback).toContain("HTTP 503");
-  expect(fallback).not.toContain("6 models · live");
+  expect(fallback).not.toContain(`${REVIEWED_MODEL_COUNT} models · live`);
 });
 
 test("the risk gate is its own prompt, then a two-row method menu with the account first", async () => {

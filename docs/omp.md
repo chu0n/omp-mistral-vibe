@@ -2,10 +2,9 @@
 
 The plugin registers Mistral Vibe as an ordinary Oh My Pi (OMP) provider. This
 page records the host surface it depends on, what that surface accepts, and how to
-re-check it on a new host release. The current integration targets stock
-OMP `19.7.0`; its provider, stream, model and terminal login mechanisms were checked with
-loopback consumer probes, and `19.6.1` remains a verified host. The earlier `19.4.9` and `19.4.8` runtime and billing
-controls remain historical; see
+re-check it on a new host release. The packed loopback smoke targets stock OMP
+`19.8.6`, pinned in `fixtures/omp/package.json`. Earlier runtime and billing
+controls are historical; see
 [evidence.md](evidence.md#r10-omp-1949-compatibility-recheck).
 
 OMP's runtime behavior is the contract. The published type definitions are not:
@@ -95,10 +94,10 @@ A misspelled key has no effect, and the only symptom is missing behavior.
 | `id` | Wire model id and the suffix of the addressable name | Live ids |
 | `name` | Display label | Reviewed name, else the vendor label |
 | `input` | Accepted modalities; `["text", "image"]` marks vision | Per model |
-| `cost` | Four USD-per-million rates | Reviewed list prices; `cacheWrite` is 0 |
+| `cost` | Four USD-per-million rates | Reviewed rates or a matching public model card; `cacheWrite` is 0 |
 | `pricingStatus` | Dropped at registration, restored by `oauth.modifyModels` | `free` for the reviewed free row, `unknown` for an unpriced live row |
 | `contextWindow` | Context budget the host plans against | Reviewed value; null for an unreviewed live row without a vendor window |
-| `maxTokens` | Local planning budget only; no implicit cap is sent | 128 000 where published, 32 000 for a reviewed id without a cap, null for an unreviewed id |
+| `maxTokens` | Local planning budget only; no implicit cap is sent | Reviewed policy, a matching public card's cap, or null if unknown |
 | `reasoning` / `thinking` | Capability flag and picker ladder | `thinking.mode: "effort"` and the vendor's `efforts` with `none` filtered out; no `effortMap`, so the host clamps an unserved level itself |
 | `headers` (per model) | Caller/model request headers | Wrapper removes stale tenant copies before adding the selected credential's tenant |
 | `compat.thinkingFormat` | `openai` sends `reasoning_effort` instead of `thinking` | Yes |
@@ -139,7 +138,7 @@ Live membership consequences:
 | Top-level payload that is not a catalogue | The attempt is a failure and fallback applies |
 | Valid but ineligible entry | Skipped (no tool calls, another provider, plan lock); a roster may therefore be a successful empty one |
 | Corrupt or future-stamped stored row | Skipped or treated as expired; the snapshot is revalidated, not silently shrunk |
-| Unreviewed live id | Included with zero rates, the vendor context when present (else null), its vendor ladder, and null planning caps; no wire cap. The modifier stamps unknown pricing |
+| Unreviewed live id | Keeps the seat's context and ladder; a public card can supply rates and a planning cap. No implicit wire cap |
 
 `/mistral-vibe status` reports the session's resolved row under `Selected
 catalogue`, and the host model count under `Global picker`. The two can differ.
@@ -290,8 +289,8 @@ Live checks on OMP 19.7.0 with a real seat:
 
 ## Headers
 
-Provider headers carry the Vibe user agent and the request's host session id in
-`x-affinity`, not a remembered tenant. The provider stream uses the exact selected
+Provider headers carry the host session id in `x-affinity`, not a remembered
+tenant. The provider stream uses the exact selected
 `options.apiKey` to look up its explicit tenant binding. It removes old
 organization/workspace copies from model and caller headers case-insensitively,
 then adds only the selected credential's tenant. Plain keys have no tenant.
@@ -308,15 +307,16 @@ metadata file can supply another account's headers.
 
 | Component | Version | Kind | Consequence |
 |---|---|---|---|
-| OMP | 19.7.0 | Current integration target | No extension-provider API change against `19.6.1`; the smoke now runs on it. Quota reads happen in the background, so a slow `/billing/budget` no longer delays model requests |
-| OMP | 19.6.1 | Verified host | Packed plugin smoke also checks that a retry veto stops same-model replay; see [R41](evidence.md#r41-omp-1970-compatibility-2026-12-16) |
+| OMP | 19.8.6 | Packed smoke target | Loopback tests cover login, model discovery, selected workspace routing and native turns |
+| OMP | 19.7.0, 19.6.1 | Historical tested hosts | See [R41](evidence.md#r41-omp-1970-compatibility-2026-12-16) |
 | OMP | 19.6.0 | Historical tested host | Packed plugin passes stock-host loopback smoke; see [R36](evidence.md#r36-omp-1960-and-vibe-323-2026-12-13) |
 | OMP | 19.4.9 | Historical tested host | Guarded stream, catalogue, TUI, request limits and dated live billing controls |
 | OMP | 19.4.8 | Historical tested host | Joined host/TUI controls, browser login, six live catalogue turns. Superseded by 19.4.9 for current support |
 | OMP | 19.4.1–19.4.5 | Supported surface | Same extension surface; `19.4.5` is the negative control for the `model_length` stop |
 | OMP | 18.14.0 or newer | Minimum for typed thinking parts | The compat key exists from this release; older hosts lose reasoning text |
 | OMP type definitions | 1.7.0 | Reference only | Separate version scheme; describes keys the host never reads |
-| Vibe CLI | 3.2.4 | Current wire/auth reference | Regional API origins, org/workspace selection, locked catalogue entries (`requires`), greedy `top_p` |
+| Vibe CLI | 3.2.7 | Current upstream release | Source notes checked; 3.2.5 made Large 4 sampling server-owned and added a CLI workspace picker. OMP keeps its own account selection |
+| Vibe CLI | 3.2.4 | Captured wire/auth reference | Regional API origins, org/workspace selection, locked catalogue entries (`requires`), greedy `top_p` |
 | Vibe CLI | 3.2.3 | Historical wire/auth reference | Browser callback and rejected-sign-in guidance; live catalogue temperature defaults |
 | Vibe CLI | 3.2.2 | Historical wire/auth reference | Source-audited greedy sampling and OIDC; independent real browser login and rotating refresh validated |
 | Vibe CLI | 3.2.1 | Historical wire reference | Original request and billing captures |

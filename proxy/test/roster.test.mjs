@@ -72,6 +72,28 @@ async function evictionAfterCorruptRetirement(dir, corrupt) {
   return roster;
 }
 
+test('overlapping reads join the first catalogue refresh', async (t) => {
+  let release, started;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const entered = new Promise((resolve) => { started = resolve; });
+  let calls = 0;
+  const roster = createRoster({
+    upstream: 'https://api.example/v1',
+    dataDir: workspace(t),
+    loadCredential: async () => credential(),
+    fetchImpl: async () => { calls++; started(); return pending; },
+  });
+  const first = roster.ensureFresh();
+  await entered;
+  const second = roster.ensureFresh();
+  await Promise.resolve();
+  release(json({ models: [live({ id: 'live-only' })] }));
+  for (const snapshot of await Promise.all([first, second])) {
+    assert.equal(roster.findModel('live-only', snapshot)?.id, 'live-only');
+  }
+  assert.equal(calls, 1);
+});
+
 test('the proxy catalogue parser separates failure from an empty roster', () => {
   assert.deepEqual(parseCatalogue({ models: [] }), []);
   assert.equal(parseCatalogue({}), null);

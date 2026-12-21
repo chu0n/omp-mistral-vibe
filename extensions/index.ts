@@ -12,12 +12,16 @@ import {
   createPlanProvider,
   identifyCredential,
   liveModelsEnabled,
+  planPickerNeedsProjection,
+  planRosterNeedsRefresh,
   planSessionId,
+  refreshPlanRoster,
   warmPlanRosters,
 } from "./lib/provider.js";
-import { catalogueStatus, type CatalogueStatus } from "./lib/catalog.js";
+import { catalogueStatus, rosterPath, type CatalogueStatus } from "./lib/catalog.js";
 import {
   type LoginWorkspaceUi,
+  assertPlanCredentialDestination,
   cachedTenantForAccess,
   credentialTenant,
   persistPlanAudience,
@@ -33,7 +37,6 @@ import {
   type PlanQuota,
   type PlanTenant,
 } from "./lib/plan.js";
-import { privacyMode } from "./lib/request.js";
 import { boundedSignal, httpTimeoutMs } from "./lib/http.js";
 import { withLogo } from "./lib/branding.js";
 
@@ -62,6 +65,7 @@ interface CommandContext {
     authStorage?: {
       usage: { reports: (options: { provider: string }) => Promise<UsageReport[] | null> };
       credentials?: {
+        getOAuth?: (provider: string) => PlanCredentials | undefined;
         list?: (provider: string) => Array<{ id?: number; credential?: Record<string, unknown> & { type?: string } }>;
         upsert?: (provider: string, credential: unknown) => Promise<unknown>;
         removeById?: (provider: string, credentialId: number) => Promise<boolean>;
@@ -170,6 +174,7 @@ export default function(pi: ExtensionAPI): void {
   let displayRevision = 0;
   let sessionRevision = 0;
   let discoveryRefresh: Promise<void> | undefined;
+  let forceDiscovery = false;
   let displayContext: StatusContext | undefined;
   const liveQuota = async (ctx: CommandContext, selected?: (credential: ResolvedApiKey | undefined) => void) => {
     const revision = ++displayRevision;
@@ -189,6 +194,58 @@ export default function(pi: ExtensionAPI): void {
     const quota = await pending;
     if (revision !== displayRevision) return;
     if (quota) paintStatus(ctx, quota);
+  };
+  const refreshCatalogue = (ctx: CommandContext, force = false, siblings: readonly PlanCredentials[] = []): Promise<void> => {
+    const registry = ctx.modelRegistry;
+    if (!liveModelsEnabled() || !registry?.refreshDiscoverableProviders) return Promise.resolve();
+    forceDiscovery ||= force;
+    if (discoveryRefresh) return discoveryRefresh;
+    const revision = sessionRevision;
+    let ranOnline = false;
+    const run = Promise.resolve().then(async () => {
+      if (revision !== sessionRevision) return;
+      const selected = await resolveSelectedKey(ctx);
+      if (revision !== sessionRevision) return;
+      const picker = registry.authStorage?.credentials?.getOAuth?.(PLAN_PROVIDER_ID);
+      const access = picker?.access || selected?.apiKey;
+      if (!access) return;
+      if (picker) assertPlanCredentialDestination(picker);
+      const selectedTenant = selected?.apiKey
+        ? cachedTenantForAccess(selected.apiKey, selected.oauthIdentity)
+        : undefined;
+      const tenant = picker ? credentialTenant(picker) : selectedTenant;
+      const pickerPath = rosterPath(access, tenant);
+      const pickerEligible = !picker || (picker.expires > Date.now() && (picker.mode === "api_key" || tenant));
+      if (pickerEligible && (forceDiscovery || planRosterNeedsRefresh(access, tenant))) {
+        ranOnline = true;
+        await registry.refreshDiscoverableProviders!([PLAN_PROVIDER_ID], "online").catch(() => { });
+        if (revision !== sessionRevision) return;
+      }
+      const pickerWarm = pickerEligible ? refreshPlanRoster(access, tenant) : undefined;
+      const selectedPath = selected?.apiKey ? rosterPath(selected.apiKey, selectedTenant) : undefined;
+      const selectedWarm = selected?.apiKey && selectedPath !== pickerPath
+        ? refreshPlanRoster(selected.apiKey, selectedTenant).catch(() => false) : undefined;
+      if (siblings.length) {
+        // Session-only sibling work must not hold up picker refresh or later activity.
+        void warmPlanRosters(siblings.filter((row) => {
+          const path = rosterPath(row.access, credentialTenant(row));
+          return path !== pickerPath && path !== selectedPath;
+        })).catch(() => { });
+      }
+      await pickerWarm;
+      if (revision !== sessionRevision) return;
+      if (planPickerNeedsProjection(access, tenant)) await registry.reapplyModelPolicies?.();
+      if (revision !== sessionRevision) return;
+      await selectedWarm;
+    }).catch(() => { }).finally(() => {
+      if (discoveryRefresh !== run) return;
+      discoveryRefresh = undefined;
+      const retryForced = forceDiscovery && !ranOnline;
+      forceDiscovery = false;
+      if (retryForced && revision === sessionRevision && !force) void refreshCatalogue(ctx, true);
+    });
+    discoveryRefresh = run;
+    return run;
   };
   const startSession = async (ctx: { hasUI: boolean }) => {
     const host = ctx as unknown as CommandContext;
@@ -216,22 +273,7 @@ export default function(pi: ExtensionAPI): void {
         }
       })().catch(() => { });
     }
-    discoveryRefresh = liveModelsEnabled()
-      ? (async () => {
-        // The host discovers the row it will project, so warming that row here
-        // would only ask the same endpoint twice. Siblings have no such caller:
-        // they are warmed here, once per scope, and the host is asked to project
-        // the result so a session that switches accounts sees its own models.
-        const selected = await resolveSelectedKey(host);
-        if (revision !== sessionRevision) return;
-        const siblings = rows.filter((row) => row.access !== selected?.apiKey);
-        await warmPlanRosters(siblings);
-        if (revision !== sessionRevision) return;
-        if (selected?.apiKey) {
-          await host.modelRegistry?.refreshDiscoverableProviders?.([PLAN_PROVIDER_ID], "online");
-        }
-      })().catch(() => { })
-      : undefined;
+    void refreshCatalogue(host, false, rows);
     if (ctx.hasUI) await paint(host);
   };
   pi.on("session_start", async (_event, ctx) => {
@@ -241,6 +283,8 @@ export default function(pi: ExtensionAPI): void {
   pi.on("session_switch", async (_event, ctx) => {
     setLoginWorkspaceUi(ctx.hasUI ? ctx.ui : undefined);
     cancelPlanDiscovery();
+    discoveryRefresh = undefined;
+    forceDiscovery = false;
     ++sessionRevision;
     ++displayRevision;
     displayContext = undefined;
@@ -248,7 +292,12 @@ export default function(pi: ExtensionAPI): void {
     await startSession(ctx);
   });
   pi.on("turn_end", async (_event, ctx) => {
-    if (ctx.hasUI) await paint(ctx as unknown as CommandContext);
+    const host = ctx as unknown as CommandContext;
+    void refreshCatalogue(host);
+    if (ctx.hasUI) await paint(host);
+  });
+  pi.on("resources_discover", (event, ctx) => {
+    if (event.reason === "reload") void refreshCatalogue(ctx as unknown as CommandContext, true);
   });
   pi.on("credential_disabled", (event) => {
     if (event.provider === PLAN_PROVIDER_ID && event.credentialId !== undefined && event.credentialId === displayCredentialId) {
@@ -260,6 +309,8 @@ export default function(pi: ExtensionAPI): void {
   pi.on("session_shutdown", () => {
     setLoginWorkspaceUi(undefined);
     cancelPlanDiscovery();
+    discoveryRefresh = undefined;
+    forceDiscovery = false;
     ++sessionRevision;
     ++displayRevision;
     displayContext = undefined;
@@ -302,7 +353,7 @@ export default function(pi: ExtensionAPI): void {
       const verb = args.trim();
       const reply = (text: string) => withLogo(text);
       if (verb === "" || verb === "status") {
-        await withDeadline(Promise.resolve(discoveryRefresh), 2_000, undefined);
+        await withDeadline(refreshCatalogue(ctx), 2_000, undefined);
         let credential: ResolvedApiKey | undefined;
         const quota = await liveQuota(ctx, (selected) => { credential = selected; });
         const text = reply(statusText(quota, sessionOf(ctx), ctx, credential));
@@ -780,8 +831,6 @@ function membershipText(credential: ResolvedApiKey | undefined): string {
 }
 
 function statusText(quota: PlanQuota | undefined, session: string, ctx: CommandContext, credential: ResolvedApiKey | undefined): string {
-  const privacy =
-    privacyMode() === "strict" ? "strict (no machine fields)" : "CLI parity (os, arch, terminal)";
   const format = quota ? quotaFormatter(quota) : undefined;
   const used = quota ? (quota.budget * quota.usedPercent) / 100 : 0;
   const billing = quota
@@ -804,7 +853,6 @@ function statusText(quota: PlanQuota | undefined, session: string, ctx: CommandC
     ["Pay-as-you-go", quota?.payg === true ? "on — overflow bills" : quota?.payg === false ? "off" : "unknown"],
     ["Resets", reset],
     ["Session", session.slice(0, 8)],
-    ["Metadata", privacy],
     ["Thinking", "per-model ladder"],
   ]);
 }

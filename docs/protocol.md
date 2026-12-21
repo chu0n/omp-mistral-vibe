@@ -54,7 +54,7 @@ treat the seat result as measured behavior, not a guarantee.
 | `authorization` | Authentication | `Bearer <OIDC id token>`, or the explicitly selected API key |
 | `x-external-organization-id` | Authentication (OIDC only) | The organization id |
 | `x-external-workspace-id` | Authentication (OIDC only) | The workspace id |
-| `user-agent` | Measured seat marker | `mistral-client-python/Mistral-Vibe/<version>` |
+| `user-agent` | Transport identity | Left to OMP's native HTTP client |
 | `x-affinity` | Cache affinity | The host session id, stable across resume |
 | `x-session-id` | None | The host session id; the API ignores it |
 
@@ -62,17 +62,15 @@ treat the seat result as measured behavior, not a guarantee.
 extension. Transport headers such as `content-type` and `content-length` belong to
 the host's HTTP client and are not part of this contract.
 
-Provider headers carry the Vibe user agent and the request's session affinity. The
+Provider headers carry the request's session affinity. The
 provider-scoped stream adds tenant headers only from the exact selected request
 key's explicit binding, removing stale model/caller tenant copies first. Plain
 keys carry no tenant. Authorization and stream parsing remain the native adapter's
 responsibility.
 
-The request reproduces four Vibe identity fields: `client_name`, `call_source`,
-the user agent, and `x-affinity`. Only `call_source` was independently isolated
-in the dated control: adding it moved a request from `402` to the seat while the
-API meter stayed flat. The user agent and affinity were not ablated separately,
-so their individual necessity is inferred from the client capture, not measured.
+The request carries `client_name` and `call_source` for Vibe routing and
+`x-affinity` for session affinity. In the dated control, adding `call_source`
+moved a request from `402` to the seat while the API meter stayed flat.
 This is measured behavior, not a routing guarantee.
 
 ### Credential sources
@@ -93,35 +91,31 @@ fails sign-in. The rotating refresh POST is single-attempt; see
 
 ## Body allowlist
 
-The client sends exactly these keys:
-
-```text
-model, messages, temperature, top_p, stream, metadata, tools,
-parallel_tool_calls, reasoning_effort
-```
+OMP builds the request. The plugin adjusts the following fields without
+rebuilding tools, images, or structured output:
 
 | Key | Value | Note |
 |---|---|---|
 | `model` | Wire id, for example `mistral-large-4-0` | The `mistral-vibe/` prefix stays on the host side |
 | `messages` | The transcript | `system`, `user`, `assistant`, `tool` |
-| `temperature` | Caller value, then live catalogue default, then `1` | Sent on every call |
-| `top_p` | `1` when temperature is `0`; otherwise explicit caller value | Vibe 3.2.2 greedy-sampling rule |
+| `temperature` | Caller value, then live catalogue default, else omitted | Public Large 4 leaves sampling to the server |
+| `top_p` | Explicit caller value, or `1` for greedy sampling if unset | Omitted on public Large 4 |
 | `stream` | `true` | SSE response |
 | `metadata` | The client block | See below |
 | `tools` | Tool definitions | Present when tools ride along |
-| `parallel_tool_calls` | `true` | Only when tools ride along |
+| `parallel_tool_calls` | Omitted | Vibe 3.2.4 omitted it even with tools |
 | `reasoning_effort` | Per model | The only reasoning field the API accepts |
 
-The client sends no implicit `max_tokens`, no `stream_options`, no
-`prompt_cache_key`, and no `store`. Only an explicit caller `maxTokens` or
+The client sends no implicit `max_tokens`, no `prompt_cache_key`, and no
+`store`. Only an explicit caller `maxTokens` or
 `--mistral-vibe-max-tokens` supplies a requested output cap.
 
 ### What the host adds
 
 | Field | Added by the host | Accepted | Handling |
 |---|---|---|---|
-| `stream_options.include_usage` | Yes | Yes | Removed before the wire; usage still arrives |
-| `max_tokens` | Host mapping of `maxTokens` | Yes | Cleared for planning budgets; a published cap or explicit caller value survives |
+| `stream_options.include_usage` | Host or plugin | Yes | Requests a usage chunk; the plugin adds it when `stream_options` is absent |
+| `max_tokens` | Host mapping of `maxTokens` | Yes | Cleared for planning budgets; only explicit ceilings reach the wire |
 | `prompt_cache_key` | Yes, under native cache policy | Yes | Removed; affinity carries the session |
 | `store: false` | Yes, for unrecognised hosts | No, `422` | `supportsStore: false` suppresses it |
 | `x-session-id` | Header | Ignored | Left in place |
@@ -173,50 +167,17 @@ removal.
 
 ## Metadata and turn identity
 
-The metadata block is the billing signal. Most of it is identical for the whole
-process; three members vary per call. Current shape, with the session and the
-message id redacted:
+The provider adds these fields. The stream fills in the session, call type, and
+message ID from the current turn.
 
-```json
-{
-  "agent_entrypoint": "cli",
-  "agent_version": "3.2.2",
-  "client_name": "vibe_client",
-  "client_version": "3.2.2",
-  "os": "windows",
-  "arch": "amd64",
-  "os_version": "10.0.26300",
-  "version": "3.2.2",
-  "terminal_emulator": "windows_terminal",
-  "session_id": "<session id>",
-  "call_type": "main_call",
-  "call_source": "vibe_code",
-  "host_kind": "local",
-  "message_id": "user-turn-<32 hex>"
-}
-```
-
-| Key | Value | Producer |
-|---|---|---|
-| `agent_entrypoint` | `cli` | Constant |
-| `agent_version` | Version to claim, default `3.2.2` | `MISTRAL_VIBE_VERSION` |
-| `client_name` | `vibe_client` | Constant, billing marker and the shaper's guard |
-| `client_version` | Same as `agent_version` | Derived |
-| `os` | `windows` for `win32`, else the platform name | Derived from the process |
-| `arch` | `amd64` for `x64`, `386` for `ia32` | Derived from the process |
-| `os_version` | Platform release, for example `10.0.26300` | Derived from the process |
-| `version` | Same as `agent_version` | Derived |
-| `terminal_emulator` | Detected terminal, else `unknown` | Derived from the environment |
-| `session_id` | The host session id | Per request |
-| `call_type` | `main_call` or `secondary_call` | Per request |
-| `call_source` | `vibe_code` | Constant, billing marker |
-| `host_kind` | `local` | Constant |
-| `message_id` | `user-turn-<32 hex>` | Original native user message, or a fresh no-user request |
-
-`terminal_emulator` resolves in a fixed order from the environment using the same
-names the client uses: Windows Terminal, JetBrains, kitty, WezTerm, Ghostty,
-Alacritty, then `TERM_PROGRAM` values for VS Code, iTerm2, Apple Terminal, Hyper,
-and Cursor. Anything else is `unknown`.
+| Key | Value |
+|---|---|
+| `client_name` | `vibe_client` |
+| `call_source` | `vibe_code` |
+| `host_kind` | `local` |
+| `session_id` | OMP session id |
+| `call_type` | `main_call` or `secondary_call` |
+| `message_id` | `user-turn-<32 hex>` |
 
 ### `call_source` and the allowance
 
@@ -251,14 +212,6 @@ the plugin does not serialize or copy the whole transcript.
 `call_type` is separate: an outgoing array ending in `user` is `main_call`;
 an array ending in `assistant` or `tool` is `secondary_call`. The plugin does
 not infer a private host call purpose from a turn-start event.
-
-### Machine fields and privacy
-
-The four machine fields — `os`, `arch`, `os_version`, `terminal_emulator` — are a
-process fingerprint rather than an identity. `MISTRAL_VIBE_PRIVACY=strict` removes
-those four and keeps everything else, including the billing keys. Removing the
-billing keys removes the measured seat marker; Mistral's published policy already
-assigns third-party harness usage to the API allowance.
 
 ## Session identity
 
@@ -500,8 +453,8 @@ checklist, with the detail above as the reference:
    into a project tree. Ask for an explicit acknowledgement before any browser or
    network action, and validate a key against the budget endpoint before storing
    it.
-2. **Session-aware headers.** Send the Vibe user agent, `x-affinity` from the host
-   session id, and tenant headers only from the selected credential's explicit
+2. **Session-aware headers.** Send `x-affinity` from the host session id and
+   tenant headers only from the selected credential's explicit
    binding. A host that resolves headers per request reflects a login without a
    restart; one that resolves them once needs a restart.
 3. **Final payload seam.** Per-call `metadata`, `reasoning_effort`, `temperature`,
