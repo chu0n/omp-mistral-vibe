@@ -8,6 +8,8 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-24
+
 ### Fixed
 
 - Keep the Vibe meter available when Mistral reports entitlement without a
@@ -19,6 +21,8 @@ counts and acceptance matrices are not repeated here.
 - Clear the footer immediately when the displayed credential is removed through
   OMP `19.8.14`'s native `credentials.onGeneration`; token rotation keeps it.
 - Clear stale usage limits when Mistral confirms a seat no longer has an allowance.
+- Keep device-code poll waits abortable through the platform timer path so
+  headless cancellation and timer-driven tests agree.
 
 ### Changed
 
