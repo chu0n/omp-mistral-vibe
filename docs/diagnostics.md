@@ -112,6 +112,7 @@ controlled comparison below and keep `inconclusive` as a valid result.
 | `Vibe workspace discovery failed (HTTP <code>)` | `GET /users/me/workspaces` failed during sign-in | `5xx` is upstream, `401` is the fresh id token; retry, then treat as an outage |
 | `Vibe account has no workspace to bill` | The account lists no workspace for this client | Choose or create a workspace, then sign in again |
 | The workspace picker does not open during sign-in | The login ran without a session UI (CLI login, or a host that cannot draw dialogs) or the host refused the picker | Answer the numbered prompt that follows; run `/login` from an interactive session to get the picker |
+| The sign-in link is missing after choosing a method | An extension dialog opened during sign-in and replaced OMP's login sheet | Upgrade the plugin; keep the method prompt inside the login sheet so `Open sign-in page` / the URL remains visible |
 | `Vibe plan sign-in returned no refresh token` | The grant did not include `offline_access` | Check the scope override; the default scope includes it |
 | `Vibe plan sign-in timeout: device approval did not finish in time` | The code expired before approval | Run `/login` again |
 | `Vibe plan sign-in failed: <detail>` | The issuer returned an OAuth error | Read the detail; a denied approval is final, a `5xx` is worth one retry |

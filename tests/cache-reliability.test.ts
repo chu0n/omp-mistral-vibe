@@ -37,7 +37,7 @@ import {
 } from "../extensions/lib/cache-store.js";
 import {
   readQuota,
-  refreshQuota,
+  requestQuota,
   replaceCacheFile,
   scopedCacheFile,
 } from "../extensions/lib/plan.js";
@@ -955,7 +955,7 @@ test("an unwritable quota cache still returns the live meters", async () => {
       { status: 200, headers: { "content-type": "application/json" } },
     )) as unknown as typeof fetch;
   try {
-    const quota = await refreshQuota("blocked-key", undefined, send);
+    const { quota } = await requestQuota("blocked-key", undefined, send);
     expect(quota).toMatchObject({ usedPercent: 7, budget: 100 });
     expect(readQuota("blocked-key")).toBeUndefined();
   } finally {
@@ -969,7 +969,7 @@ test("quota and tenant caches stay scoped to their credential", async () => {
       JSON.stringify({ vibe_budget: { usage_percentage: 3, initial_budget: 100 } }),
       { status: 200, headers: { "content-type": "application/json" } },
     )) as unknown as typeof fetch;
-  await refreshQuota("scope-key-a", undefined, send);
+  await requestQuota("scope-key-a", undefined, send);
   expect(readQuota("scope-key-a")?.usedPercent).toBe(3);
   expect(readQuota("scope-key-b")).toBeUndefined();
   await replaceCacheFile(join(cacheDir, "unrelated.json"), "{}");

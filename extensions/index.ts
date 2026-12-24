@@ -43,7 +43,7 @@ import { withLogo } from "./lib/branding.js";
 interface StatusUi {
   setStatus?: (key: string, text: string | undefined) => void;
   notify?: (message: string, type?: "info" | "warning" | "error") => void;
-  /** Present on a host that can draw the sign-in workspace picker. */
+  /** Present on a host that can draw the sign-in pickers. */
   searchSelect?: LoginWorkspaceUi["searchSelect"];
   select?: LoginWorkspaceUi["select"];
   theme?: {
@@ -57,6 +57,15 @@ interface ContextUsageLike {
   contextWindow: number;
 }
 
+interface CredentialStore {
+  getOAuth?: (provider: string) => PlanCredentials | undefined;
+  list?: (provider: string) => Array<{ id?: number; credential?: Record<string, unknown> & { type?: string } }>;
+  upsert?: (provider: string, credential: unknown) => Promise<unknown>;
+  removeById?: (provider: string, credentialId: number) => Promise<boolean>;
+  /** OMP 19.8.14: fires after any stored credential snapshot changes, including logout. */
+  onGeneration?: (listener: (generation: number) => void) => () => void;
+}
+
 interface CommandContext {
   cwd: string;
   hasUI: boolean;
@@ -64,12 +73,7 @@ interface CommandContext {
   modelRegistry?: {
     authStorage?: {
       usage: { reports: (options: { provider: string }) => Promise<UsageReport[] | null> };
-      credentials?: {
-        getOAuth?: (provider: string) => PlanCredentials | undefined;
-        list?: (provider: string) => Array<{ id?: number; credential?: Record<string, unknown> & { type?: string } }>;
-        upsert?: (provider: string, credential: unknown) => Promise<unknown>;
-        removeById?: (provider: string, credentialId: number) => Promise<boolean>;
-      };
+      credentials?: CredentialStore;
     };
     getApiKeyForProvider?: (provider: string, sessionId?: string, options?: { modelId?: string }) => Promise<string | undefined>;
     getApiKeyWithCredentialForProvider?: (provider: string, sessionId?: string, options?: { modelId?: string }) => Promise<ResolvedApiKey | undefined>;
@@ -176,6 +180,27 @@ export default function(pi: ExtensionAPI): void {
   let discoveryRefresh: Promise<void> | undefined;
   let forceDiscovery = false;
   let displayContext: StatusContext | undefined;
+  let credentialWatch: { store: CredentialStore; dispose: () => void } | undefined;
+  const watchCredentials = (host: CommandContext) => {
+    const store = host.modelRegistry?.authStorage?.credentials;
+    if (!store?.onGeneration || credentialWatch?.store === store) return;
+    credentialWatch?.dispose();
+    const dispose = store.onGeneration(() => {
+      if (credentialWatch?.store !== store || displayCredentialId === undefined) return;
+      try {
+        const rows = store.list?.(PLAN_PROVIDER_ID);
+        if (!rows || rows.some((row) => row.id === displayCredentialId)) return;
+      } catch {
+        return;
+      }
+      // Logout does not emit credential_disabled; a removed row must not keep
+      // the previous account's meter or block a later repaint with it.
+      if (displayContext) clearStatus(displayContext);
+      ++displayRevision;
+      displayCredentialId = undefined;
+    });
+    credentialWatch = { store, dispose };
+  };
   const liveQuota = async (ctx: CommandContext, selected?: (credential: ResolvedApiKey | undefined) => void) => {
     const revision = ++displayRevision;
     displayContext = ctx;
@@ -256,6 +281,7 @@ export default function(pi: ExtensionAPI): void {
     if (revision !== sessionRevision) return;
     await reconcileRowIdentities(host);
     if (revision !== sessionRevision) return;
+    watchCredentials(host);
     const rows: PlanCredentials[] = [];
     for (const row of host.modelRegistry?.authStorage?.credentials?.list?.(PLAN_PROVIDER_ID) ?? []) {
       const credential = row.credential as PlanCredentials | undefined;
@@ -308,6 +334,8 @@ export default function(pi: ExtensionAPI): void {
   });
   pi.on("session_shutdown", () => {
     setLoginWorkspaceUi(undefined);
+    credentialWatch?.dispose();
+    credentialWatch = undefined;
     cancelPlanDiscovery();
     discoveryRefresh = undefined;
     forceDiscovery = false;
@@ -566,14 +594,16 @@ function quotaLine(quota: PlanQuota | undefined): string {
   if (!quota) {
     return "Vibe seat meters unknown: check /login (Mistral Vibe) and OMP's usage refresh policy.";
   }
-  const used = (quota.budget * quota.usedPercent) / 100;
-  const format = quotaFormatter(quota);
+  const money = quotaAmount(quota, "/");
+  const percent = `${quota.usedPercent.toFixed(2)}% used`;
   const reset = quota.resetAt ? quota.resetAt.slice(0, 10).replaceAll("-", "/") : "unknown";
   const minutes = Math.max(0, Math.round((Date.now() - quota.fetchedAt) / 60_000));
   const plan = planTag(quota);
-  const line = `${plan ? `${plan} · ` : ""}${format.format(used)}/${format.format(quota.budget)} (${quota.usedPercent.toFixed(2)}% used) | Resets on ${reset}`;
+  const line = `${plan ? `${plan} · ` : ""}${money ? `${money} (${percent})` : percent} | Resets on ${reset}`;
   const resetAt = Date.parse(quota.resetAt);
+  const weekly = weeklyQuotaText(quota.weekly);
   const notes = [
+    ...(weekly ? [`Weekly: ${weekly}.`] : []),
     ...(minutes > 30 ? [`Measured ${minutes} minutes ago; run /mistral-vibe quota to refresh.`] : []),
     // A reading whose reset date is in the past no longer describes this window.
     ...(Number.isFinite(resetAt) && resetAt < Date.now()
@@ -581,6 +611,20 @@ function quotaLine(quota: PlanQuota | undefined): string {
       : []),
   ];
   return notes.length > 0 ? `${line}\n${notes.join(" ")}` : line;
+}
+
+function weeklyQuotaText(weekly: PlanQuota["weekly"]): string | undefined {
+  if (!weekly || !Number.isFinite(weekly.usedPercent)) return undefined;
+  const reset = new Date(typeof weekly.resetsAt === "number" ? weekly.resetsAt : NaN);
+  const suffix = !Number.isFinite(reset.getTime()) ? ""
+    : reset.getTime() <= Date.now() ? " · reset date has passed" : ` · resets ${reset.toISOString()}`;
+  return `${weekly.usedPercent.toFixed(2)}% used${suffix}`;
+}
+
+function quotaAmount(quota: PlanQuota, separator: string): string {
+  if (quota.budget === undefined) return "";
+  const format = quotaFormatter(quota);
+  return `${format.format(quota.budget * quota.usedPercent / 100)}${separator}${format.format(quota.budget)}`;
 }
 
 function quotaFormatter(quota: PlanQuota): Intl.NumberFormat {
@@ -771,14 +815,12 @@ function quotaStatus(quota: PlanQuota, ctx: StatusContext): string {
   const suffix = (quota.payg === undefined ? " · PAYG ?" : "") + (prefs.context ? contextSuffix(ctx) : "");
   if (prefs.mode === "bar") {
     const percent = Math.floor(quota.usedPercent);
-    const used = (quota.budget * quota.usedPercent) / 100;
-    const money =
-      barStyle() === "mini" ? ` ${compactMoney(quota, used)}/${compactMoney(quota, quota.budget)}` : "";
+    const money = barStyle() === "mini" && quota.budget !== undefined
+      ? ` ${compactMoney(quota, quota.budget * quota.usedPercent / 100)}/${compactMoney(quota, quota.budget)}` : "";
     return `${head} ${label}${usageBar(quota.usedPercent, ctx, quota.payg)} ${percent}%${money}${suffix}`;
   }
-  const format = quotaFormatter(quota);
-  const used = (quota.budget * quota.usedPercent) / 100;
-  return `${head} ${label}${quota.usedPercent.toFixed(2)}% (${format.format(used)}/${format.format(quota.budget)})${suffix}`;
+  const money = quotaAmount(quota, "/");
+  return `${head} ${label}${quota.usedPercent.toFixed(2)}%${money ? ` (${money})` : ""}${suffix}`;
 }
 
 function paintStatus(ctx: StatusContext, quota: PlanQuota): void {
@@ -831,15 +873,15 @@ function membershipText(credential: ResolvedApiKey | undefined): string {
 }
 
 function statusText(quota: PlanQuota | undefined, session: string, ctx: CommandContext, credential: ResolvedApiKey | undefined): string {
-  const format = quota ? quotaFormatter(quota) : undefined;
-  const used = quota ? (quota.budget * quota.usedPercent) / 100 : 0;
+  const money = quota ? quotaAmount(quota, " / ") : "";
+  const weekly = weeklyQuotaText(quota?.weekly);
   const billing = quota
-    ? `Vibe plan · ${quota.usedPercent.toFixed(2)}% used · ${format!.format(used)} / ${format!.format(quota.budget)}`
+    ? `Vibe plan · ${quota.usedPercent.toFixed(2)}% used${money ? ` · ${money}` : ""}`
     : "unknown — run /login";
   const api =
     quota?.apiUsedPercent === undefined
       ? "unknown"
-      : `${quota.apiUsedPercent.toFixed(2)}% used${quota.apiBudget ? ` · ${format!.format(quota.apiBudget)} cap` : ""}`;
+      : `${quota.apiUsedPercent.toFixed(2)}% used${quota.apiBudget ? ` · ${quotaFormatter(quota).format(quota.apiBudget)} cap` : ""}`;
   const reset = quota?.resetAt ? quota.resetAt.slice(0, 10).replaceAll("-", "/") : "unknown";
   const picker = ctx.models?.list?.().filter((model) => model.provider === PLAN_PROVIDER_ID).length;
   return table([
@@ -849,6 +891,7 @@ function statusText(quota: PlanQuota | undefined, session: string, ctx: CommandC
     ["Endpoint", planBaseUrl()],
     ["Subscription", planTag(quota) || "unknown"],
     ["Billing", billing],
+    ...(weekly ? [["Weekly Vibe", weekly] as [string, string]] : []),
     ["API budget", api],
     ["Pay-as-you-go", quota?.payg === true ? "on — overflow bills" : quota?.payg === false ? "off" : "unknown"],
     ["Resets", reset],

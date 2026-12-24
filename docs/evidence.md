@@ -1380,3 +1380,51 @@ account. Both statements are recorded; neither cancels the other.
   `success` with a summary, and the next prompt answered `ORBITAL-7`. The
   compaction request uses the same provider stream and completes without a
   vendor schema error.
+
+## R46 OMP 19.8.14, Vibe 3.2.9 and native logout, 2026-12-24
+
+- **Source read:** OMP `v19.8.14` adds `CredentialsApi.onGeneration` and calls
+  listeners after every credential snapshot change (`packages/ai/src/auth/types.ts:938`);
+  the host itself subscribes to queue account coverage checks. User removal is
+  now observable, unlike `credential_disabled`, which excludes it. A token
+  rotation retains the row id, so the footer can distinguish it from logout.
+- **Native Mistral sign-in:** OMP ships `loginMistralVibeSignIn` and wires it to
+  the built-in `mistral` provider (`login "custom" hook="mistral-vibe-sign-in"`).
+  It mints a bare API key and has no workspace/tenant selection, so it matches
+  the plugin's explicit API-key path rather than its account OIDC path; the
+  plugin does not duplicate that built-in login or register the built-in provider.
+- **Discovery contract unchanged:** `discoverModels` remains the built-in-provider
+  roster takeover; extension providers still use `fetchDynamicModels`, which
+  stock `19.8.14` calls with only the resolved key. Vibe 3.2.8/3.2.9 changes
+  (weekly window, explicit entitlement, Flash/Nano server sampling, request-side
+  GIF filtering and OIDC migration) leave the plugin's request and billing
+  contracts intact.
+- **Logout:** `extensions/index.ts` subscribes through
+  `credentials.onGeneration`, clears the footer and invalidates late repaints
+  only when the displayed row id disappears, and unsubscribes on shutdown.
+  `tests/auth-usage-race.test.ts` covers rotation stability, logout clearing and
+  disposal.
+- **Login sheet:** OMP `19.8.14` appends every `onPrompt` until `showAuth`
+  (`login-dialog.tsx:237-264`). Its login form is mounted through
+  `showEditorAreaDialog`; an extension `askDialog`/`select`/`searchSelect`
+  replaces that editor-area dialog, so a method submenu opened during login
+  destroys the sheet that later renders the browser link. The method therefore
+  stays in `onPrompt` inside the sheet; the workspace picker runs after browser
+  approval, when the sheet is no longer needed. OMP's source renders the native
+  sheet action as `Open sign-in page`; an offline isolated PTY probe of installed
+  `19.8.14` in terminal transcript rendering confirmed the URL and `Ctrl+click to
+  open sign-in page` after method selection. No network ran before cancellation.
+- **Usage label:** OMP's `/usage` provider card title is fixed by
+  `providerDisplayName()` from its catalogue `connected-name`/`name` rules
+  (`packages/catalog/src/compat/auth.ts:61`); extension `registerProvider` has
+  no display-name field. The plugin now stores the selected workspace display
+  name as OAuth `orgName` and reports `email` + `orgName` in report metadata, so
+  OMP's account line is formal (`email · workspace · plan`). The card title stays
+  `mistral-vibe` until OMP adds an extension display-name hook.
+  Targeted login, OIDC, auth-regression, billing and native-regression suites
+  passed: 224 tests.
+- **Verification:** `bun test` passed 618 tests with two pre-existing failures in
+  `tests/auth-reliability.test.ts` fake-timer device polls (reproduced alone;
+  device-auth code unchanged); `npm run test:proxy` passed 223 tests;
+  `npm run check:pack` passed; `OMP_BIN=omp node scripts/omp-plugin-smoke.mjs`
+  passed the full `19.8.14` loopback suite.

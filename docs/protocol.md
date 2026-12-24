@@ -98,8 +98,8 @@ rebuilding tools, images, or structured output:
 |---|---|---|
 | `model` | Wire id, for example `mistral-large-4-0` | The `mistral-vibe/` prefix stays on the host side |
 | `messages` | The transcript | `system`, `user`, `assistant`, `tool` |
-| `temperature` | Caller value, then live catalogue default, else omitted | Public Large 4 leaves sampling to the server |
-| `top_p` | Explicit caller value, or `1` for greedy sampling if unset | Omitted on public Large 4 |
+| `temperature` | Caller value, then live catalogue default, else omitted | Public Large 4, Mistral 5 Flash and Nano leave sampling to the server |
+| `top_p` | Explicit caller value, or `1` for greedy sampling if unset | Omitted on those same public models |
 | `stream` | `true` | SSE response |
 | `metadata` | The client block | See below |
 | `tools` | Tool definitions | Present when tools ride along |

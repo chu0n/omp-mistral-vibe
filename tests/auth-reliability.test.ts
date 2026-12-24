@@ -10,7 +10,6 @@ import {
   PLAN_PROVIDER_ID,
   readQuota,
   refreshPlan,
-  refreshQuota,
   requestQuota,
   tenantForAccess,
   type PlanCredentials,
@@ -376,6 +375,8 @@ for (const [label, body, outcome, detail] of [
   ["a non-numeric usage", { vibe_budget: { usage_percentage: "5", initial_budget: 100 } }, "unavailable", "vibe_budget usage was unreadable"],
   ["no seat block", {}, "unentitled", undefined],
   ["a zero allowance", { vibe_budget: { usage_percentage: 5, initial_budget: 0 } }, "unentitled", undefined],
+  ["explicit exclusion overrides a legacy amount", { vibe_budget: { usage_percentage: 5, included: false, initial_budget: 100 } }, "unentitled", undefined],
+  ["explicit exclusion needs no usage percentage", { vibe_budget: { included: false } }, "unentitled", undefined],
   ["a complete seat", { vibe_budget: { usage_percentage: 4, initial_budget: 100 } }, "ok", undefined],
 ] as const) {
   test(`budget schema: ${label}`, async () => {
@@ -427,14 +428,6 @@ test("a stalled plan-name body is bounded without failing the meter", async () =
   expect(read.outcome).toBe("ok");
   expect(read.quota?.planName).toBeUndefined();
   expect(Date.now() - started).toBeLessThan(1_000);
-});
-
-test("refreshQuota stays undefined for a malformed budget", async () => {
-  const quota = await refreshQuota("synthetic-key", undefined, (async (input: string | URL | Request) =>
-    String(input).endsWith("/billing/budget")
-      ? json(null)
-      : json({ plan_name: "EDU" })) as typeof fetch);
-  expect(quota).toBeUndefined();
 });
 
 test("raw fetch errors never reach the budget detail", async () => {
@@ -664,4 +657,14 @@ test("a meter read with a passed reset date says the reading is stale", async ()
     },
   };
   expect(await command!("quota", ctx)).toContain("reset date has passed");
+  const quota = report.metadata.vibeQuota as typeof report.metadata.vibeQuota & { weekly?: unknown };
+  quota.resetAt = "2099-01-01T00:00:00Z";
+  quota.weekly = { usedPercent: 81, resetsAt: 0 };
+  expect(await command!("quota", ctx)).toContain("Weekly: 81.00% used · reset date has passed");
+  quota.weekly = { usedPercent: 81, resetsAt: 1e20 };
+  expect(await command!("quota", ctx)).toContain("Weekly: 81.00% used.");
+  quota.weekly = { usedPercent: "invalid" };
+  const text = await command!("quota", ctx);
+  expect(text).toContain("40.00%");
+  expect(text).not.toContain("Weekly:");
 });

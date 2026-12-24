@@ -41,6 +41,7 @@ import {
   resetRefreshBackoff,
   readQuota,
   refreshPlan,
+  setLoginWorkspaceUi,
   type PlanCredentials,
 } from "../extensions/lib/plan.js";
 import { CATALOG as PROXY_CATALOG, effectiveMaxOutput } from "../proxy/catalog.mjs";
@@ -132,6 +133,7 @@ beforeEach(() => {
   resetOidcCaches();
   resetRefreshBackoff();
   resetRosterWarmAttempts();
+  setLoginWorkspaceUi(undefined);
 });
 
 afterEach(() => {
@@ -821,6 +823,18 @@ test("the plan name reaches status, quota and the status row", async () => {
   expect(painted.at(-1)).toContain("· ctx 12.3k/200k");
 
   expect(await run("display ctx", host)).toContain("Context line is on");
+
+  writeFileSync(process.env.MISTRAL_VIBE_QUOTA!, JSON.stringify({
+    usedPercent: 28.92,
+    weekly: { usedPercent: 87, resetsAt: Date.parse("2027-01-04T09:00:00Z") },
+    currency: "USD", resetAt: "2027-01-31T00:00:00Z", payg: false, fetchedAt: Date.now(), planName: "EDU",
+  }));
+  expect(await run("quota", plain)).toContain("Weekly: 87.00% used · resets 2027-01-04T09:00:00.000Z");
+  expect(await run("status", plain)).toContain("Weekly Vibe");
+  await run("display text", host);
+  expect(painted.at(-1)).toContain("28.92%");
+  expect(painted.at(-1)).not.toContain("$");
+  expect(painted.at(-1)).not.toContain("NaN");
 
   await run("display off", host);
   expect(painted.at(-1)).toBe("(cleared)");
@@ -1513,15 +1527,20 @@ test("live membership is the roster, not the reviewed table", () => {
 });
 
 test("public Vibe rows use server sampling and only published vision budgets", () => {
+  const previews = [
+    "mistral-5-flash", "mistral-5-0-flash", "mistral-flash-5-0", "mistral-flash-5-0-2",
+    "mistral-5-nano", "mistral-5-0-nano", "mistral-nano-5-0", "mistral-nano-5-0-2",
+  ];
   const entries = [
-    { id: "mistral-large-4-0", vision: true },
-    { id: "mistral-large-4", vision: true },
-    { id: "deepseek-v4-1-flash-1017", vision: true },
-    { id: "ministral-8b-2512", vision: true },
+    { id: "mistral-large-4-0", vision: true, images: 100, serverSampling: true },
+    { id: "mistral-large-4", vision: true, images: 100, serverSampling: true },
+    { id: "deepseek-v4-1-flash-1017", vision: true, images: 20 },
+    { id: "ministral-8b-2512", vision: true, images: 85 },
     { id: "deepseek-v4-1-flash-1017", vision: false },
     { id: "mistral-large-4-preview", vision: true },
-    { id: "mistral-5-0-flash", vision: true },
-    { id: "mistral-5-0-nano", vision: true },
+    ...previews.map((id) => ({ id, vision: true, images: 100, serverSampling: true })),
+    { id: "mistral-5-0-flash", vision: false, serverSampling: true },
+    { id: "mistral-5-0-nano-custom", vision: true },
   ].map((entry) => ({ ...entry, name: entry.id, temperature: 0.6 }));
   for (const endpoint of [
     "https://api.mistral.ai/v1",
@@ -1534,17 +1553,17 @@ test("public Vibe rows use server sampling and only published vision budgets", (
     process.env.MISTRAL_VIBE_BASE = endpoint;
     const publicApi = endpoint.includes(".mistral.ai/v1");
     const { models } = catalogueFromLive(entries);
-    expect(models.map((row) => row.imageCountBudget)).toEqual(publicApi
-      ? [100, 100, 20, 85, undefined, undefined, undefined, undefined]
-      : entries.map(() => undefined));
+    expect(models.map((row) => row.imageCountBudget)).toEqual(entries.map((entry) => publicApi ? entry.images : undefined));
     for (const [index, row] of models.entries()) {
-      const serverSampling = publicApi && index < 2;
+      const serverSampling = publicApi && entries[index]!.serverSampling;
       expect(row.compat?.samplingParameters).toEqual(serverSampling ? [] : undefined);
       expect(row.compat?.extraBody?.temperature).toBe(serverSampling ? undefined : 0.6);
     }
-    const large = reviewedCatalogue().models.find(({ id }) => id === entries[0]!.id)!;
-    expect(large.imageCountBudget).toBe(publicApi ? 100 : undefined);
-    expect(large.compat?.samplingParameters).toEqual(publicApi ? [] : undefined);
+    for (const id of ["mistral-large-4-0", "mistral-5-0-flash", "mistral-5-0-nano"]) {
+      const row = reviewedCatalogue().models.find((model) => model.id === id)!;
+      expect(row.imageCountBudget).toBe(publicApi ? 100 : undefined);
+      expect(row.compat?.samplingParameters).toEqual(publicApi ? [] : undefined);
+    }
   }
 });
 
@@ -2280,6 +2299,47 @@ test("the risk gate is its own prompt, then a two-row method menu with the accou
   expect(menu).toContain(`2. ${LOGIN_TEXT.apiKey}`);
   expect(menu).not.toContain("3.");
   expect(menu).toContain("(recommended)");
+});
+
+test("method selection stays inside the login sheet so the browser link survives", async () => {
+  let calls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    calls += 1;
+    const url = String(input);
+    if (url.endsWith("/models")) return json({ object: "list", data: [] });
+    if (url.includes("/billing/budget")) return json({ vibe_budget: { usage_percentage: 5, initial_budget: 150 } });
+    if (url.includes("/billing/subscription")) return json({ plan_name: "pro" });
+    throw new Error(`unexpected request: ${url}`);
+  }) as unknown as typeof fetch;
+
+  // Opening an extension dialog replaces OMP's login sheet; the method must be
+  // answered by the sheet prompt even when the session UI offers pickers.
+  setLoginWorkspaceUi({
+    searchSelect: async () => {
+      throw new Error("method must not open the workspace picker");
+    },
+    select: async () => {
+      throw new Error("method must not open the workspace selector");
+    },
+  });
+  const prompts: string[] = [];
+  const credentials = await loginPlan({
+    onPrompt: async (prompt) => {
+      prompts.push(prompt.message);
+      if (prompt.riskAcknowledgement) return "yes";
+      if (prompt.message.includes(LOGIN_TEXT.methodTitle)) return "2";
+      return "sheet-key";
+    },
+    onAuth: () => { },
+  });
+  expectApiKey(credentials, "sheet-key");
+  expect(calls).toBe(3);
+  expect(prompts).toHaveLength(3);
+  expect(prompts[0]).toContain("accept the risk");
+  expect(prompts[1]).toContain(LOGIN_TEXT.methodTitle);
+  expect(prompts[1]).toContain("1. Sign in with your Mistral account (recommended)");
+  expect(prompts[1]).toContain("2. Use an API key");
+  expect(prompts[2]).toContain(LOGIN_TEXT.pasteKey);
 });
 
 test("method 2 runs the API-key login; the device grant is env-only", async () => {

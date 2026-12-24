@@ -246,16 +246,18 @@ export function thinkingFor(modelId: string, level: string): string | undefined 
   return effortForLadder(REVIEWED.get(modelId)?.reasoning, level);
 }
 
+const SERVER_SAMPLED_IDS = new Set([
+  "mistral-large-4-0", "mistral-large-4",
+  "mistral-5-flash", "mistral-5-0-flash", "mistral-flash-5-0", "mistral-flash-5-0-2",
+  "mistral-5-nano", "mistral-5-0-nano", "mistral-nano-5-0", "mistral-nano-5-0-2",
+]);
+
 const IMAGE_COUNT_BUDGETS = new Map<string, number>([
-  ["mistral-large-4-0", 100],
-  ["mistral-large-4", 100],
   ["deepseek-v4-1-flash-1017", 20],
   ["ministral-8b-2512", 85],
 ]);
 
-function usesServerSampling(id: string): boolean {
-  return id === "mistral-large-4-0" || id === "mistral-large-4";
-}
+for (const id of SERVER_SAMPLED_IDS) IMAGE_COUNT_BUDGETS.set(id, 100);
 
 /** Project reviewed metadata plus live facts into the host's model shape. */
 export function modelConfig(
@@ -266,7 +268,7 @@ export function modelConfig(
 ): PlanModelConfig {
   const reasoning = live?.reasoning ?? entry.reasoning;
   const vision = live?.vision ?? entry.vision;
-  const serverSampling = standardBase && usesServerSampling(entry.id);
+  const serverSampling = standardBase && SERVER_SAMPLED_IDS.has(entry.id);
   const imageCountBudget = standardBase && vision ? IMAGE_COUNT_BUDGETS.get(entry.id) : undefined;
   const { input, output, cacheRead, cacheWrite } = entry.cost;
   const free = input === 0 && output === 0 && cacheRead === 0 && cacheWrite === 0;
@@ -425,7 +427,7 @@ export function parseCataloguePayload(payload: unknown): LiveCatalogueEntry[] | 
 /** A live id with no reviewed price: vendor facts, explicit unknown pricing. */
 function unpricedModelConfig(entry: LiveCatalogueEntry, extraBody: Record<string, unknown>, standardBase: boolean): PlanModelConfig {
   const reasoning = entry.reasoning;
-  const serverSampling = standardBase && usesServerSampling(entry.id);
+  const serverSampling = standardBase && SERVER_SAMPLED_IDS.has(entry.id);
   const imageCountBudget = standardBase && entry.vision ? IMAGE_COUNT_BUDGETS.get(entry.id) : undefined;
   return {
     id: entry.id,

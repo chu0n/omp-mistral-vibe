@@ -6,7 +6,7 @@ import { createSigner } from "./fixtures/oidc.mjs";
 import { createPlanProvider, identifyCredential, PLAN_PROVIDER_ID } from "../extensions/lib/provider.js";
 import {
   cachedTenantForAccess, forgetCredentialBindings, loginPlan, OAuthInvalidGrantError, persistPlanAudience,
-  planHeaders, readQuota, refreshPlan, refreshQuota, rememberCredentialTenant, resetRefreshBackoff,
+  planHeaders, readQuota, refreshPlan, requestQuota, rememberCredentialTenant, resetRefreshBackoff,
   tenantForAccess, type LoginMethod,
 } from "../extensions/lib/plan.js";
 import { planUsageProvider, usageCredentialKey } from "../extensions/lib/usage.js";
@@ -442,7 +442,7 @@ test("quota binds two profiles, two keys, endpoint and workspace without plainte
     process.env.PI_CODING_AGENT_DIR = join(root, profile);
     for (const key of ["synthetic-key-a", "synthetic-key-b"]) {
       expect(readQuota(key, tenant)).toBeUndefined();
-      await refreshQuota(key, tenant, send);
+      await requestQuota(key, tenant, send);
       expect(readQuota(key, tenant)?.usedPercent).toBe(12);
       expect(readQuota(key)).toBeUndefined();
       expect(readQuota(key, { ...tenant, workspaceId: "other-workspace" })).toBeUndefined();
@@ -565,7 +565,7 @@ for (const [label, fields, expected] of [
   ["nonboolean", { payg_enabled: "false" }, undefined],
 ] as const) {
   test(`quota preserves ${label} PAYG state in live and cached metadata`, async () => {
-    const quota = await refreshQuota("synthetic-payg-key", tenant, transport((url) =>
+    const { quota } = await requestQuota("synthetic-payg-key", tenant, transport((url) =>
       url.endsWith("/billing/budget")
         ? json({ vibe_budget: { usage_percentage: 12, initial_budget: 150, ...fields } })
         : undefined));
@@ -577,7 +577,7 @@ for (const [label, fields, expected] of [
 
 test("a budget without a positive initial allowance is not a seat meter", async () => {
   for (const budget of [{}, { initial_budget: 0 }, { initial_budget: -1 }, { initial_budget: "150" }]) {
-    const quota = await refreshQuota("synthetic-no-seat-key", tenant, transport((url) =>
+    const { quota } = await requestQuota("synthetic-no-seat-key", tenant, transport((url) =>
       url.endsWith("/billing/budget")
         ? json({ vibe_budget: { usage_percentage: 12, ...budget } })
         : undefined));
@@ -652,6 +652,32 @@ test("a usage report names the account, never the workspace OMP groups by", asyn
   expect(report?.limits[0]?.scope?.projectId).toBeUndefined();
   expect(report?.metadata?.accountId).toBe("synthetic-subject:workspace-a");
   expect(report?.metadata?.workspaceId).toBe(tenant.workspaceId);
+});
+
+test("a usage report carries the formal account name and workspace display", async () => {
+  createPlanProvider().oauth.getApiKey?.(credentials({
+    access: "synthetic-formal-access",
+    accountId: "synthetic-subject:workspace-a",
+    orgId: tenant.organizationId,
+    projectId: tenant.workspaceId,
+    orgName: "Mistral Studio",
+    email: "dev@example.test",
+  }));
+  const report = await planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID,
+    credential: {
+      type: "oauth",
+      accessToken: "synthetic-formal-access",
+      refreshToken: "synthetic-formal-grant",
+      accountId: "synthetic-subject:workspace-a",
+      orgId: tenant.organizationId,
+      projectId: tenant.workspaceId,
+      orgName: "Mistral Studio",
+      email: "dev@example.test",
+    },
+  }, { fetch: transport() });
+  expect(report?.metadata?.email).toBe("dev@example.test");
+  expect(report?.metadata?.orgName).toBe("Mistral Studio");
 });
 
 test("usage never sends a legacy bearer to an origin not established by its row", async () => {

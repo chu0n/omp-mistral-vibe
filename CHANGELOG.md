@@ -8,6 +8,28 @@ counts and acceptance matrices are not repeated here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep the Vibe meter available when Mistral reports entitlement without a
+  currency budget. Show a weekly allowance when supplied, and let OMP enforce
+  it only when PAYG is off and a future reset is known.
+- Leave sampling to the server for Mistral 5 Flash and Nano on public Mistral
+  endpoints and expose their 100-image budget to OMP. Custom endpoints still
+  receive caller settings.
+- Clear the footer immediately when the displayed credential is removed through
+  OMP `19.8.14`'s native `credentials.onGeneration`; token rotation keeps it.
+- Clear stale usage limits when Mistral confirms a seat no longer has an allowance.
+
+### Changed
+
+- Keep the sign-in method prompt inside OMP's login sheet so the browser link
+  remains visible; the workspace question still uses the host picker.
+- Include the signed-in email and workspace display name in `/usage` report
+  metadata for a formal account label.
+- Track OMP `19.8.14` and Vibe `3.2.9`. Their Mistral request, model, billing,
+  and provider-extension contracts require no plugin wire changes; the packed
+  smoke now pins `19.8.14`.
+
 ## [0.6.0] - 2026-12-21
 
 ### Added

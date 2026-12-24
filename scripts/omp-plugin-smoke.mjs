@@ -251,11 +251,13 @@ function startStub() {
       res.end(JSON.stringify({ error: { message: "Invalid API key" } }));
       return;
     }
-    if (state.mode === "vibe-exhausted" || state.mode === "api-exhausted") {
-      const vibe = state.mode === "vibe-exhausted";
+    if (["vibe-exhausted", "vibe-weekly-exhausted", "api-exhausted"].includes(state.mode)) {
+      const vibe = state.mode !== "api-exhausted";
       res.writeHead(402, { "content-type": "application/json" });
       res.end(JSON.stringify({
-        message: `Your plan's monthly included ${vibe ? "Vibe" : "API"} usage is used up · resets 2027-01-01 00:00 UTC. Enable pay-as-you-go to keep going.`,
+        message: state.mode === "vibe-weekly-exhausted"
+          ? "You've used your weekly included Vibe usage · resets Mon 09:00 UTC. Enable pay-as-you-go at admin.mistral.ai to keep going."
+          : `Your plan's monthly included ${vibe ? "Vibe" : "API"} usage is used up · resets 2027-01-01 00:00 UTC. Enable pay-as-you-go to keep going.`,
         type: vibe ? "billing_vibe_budget_exhausted" : "billing_api_budget_exhausted",
         code: vibe ? "2304" : "2303",
       }));
@@ -305,6 +307,16 @@ function startStub() {
       return;
     }
     if (state.mode === "tool" && state.toolCalls++ === 0) {
+      for (const text of ["probe-a", "probe-b"]) {
+        res.write(sse({
+          ...base,
+          choices: [{
+            index: 0,
+            delta: { content: [{ type: "thinking", thinking: [{ type: "text", text }], closed: true }] },
+            finish_reason: null,
+          }],
+        }));
+      }
       res.write(sse({
         ...base,
         choices: [{
@@ -798,8 +810,14 @@ try {
   assert.equal(chat[0].body.metadata.call_type, "main_call");
   assert.equal(chat[1].body.metadata.call_type, "secondary_call");
   assert.equal(chat[1].body.metadata.message_id, chat[0].body.metadata.message_id);
-  assert.ok(chat[1].body.messages.some((message) =>
-    message.role === "tool" && JSON.stringify(message).includes("tool-marker-ok")));
+  const assistant = chat[1].body.messages.find((message) => message.role === "assistant" && message.tool_calls?.length);
+  assert.ok(assistant);
+  assert.equal("reasoning_content" in assistant, false);
+  assert.equal(assistant.content[0]?.type, "thinking");
+  assert.equal(assistant.content.filter(({ type }) => type === "thinking").length, 1);
+  assert.match(assistant.content[0].thinking.map(({ text }) => text).join(""), /probe-a[\s\S]*probe-b/);
+  assert.ok(chat[1].body.messages.some((message) => message.role === "tool"
+    && message.tool_call_id === assistant.tool_calls[0].id && JSON.stringify(message).includes("tool-marker-ok")));
   console.log("PASS tool round trip keeps identity and flips call_type");
 
   function jsonEvents(stdout) {
@@ -877,7 +895,11 @@ try {
     }],
   }));
   const oidc = await prepareProfile("chat-oidc", packedDir, oidcCredentialFile);
-  for (const [mode, allowance] of [["vibe-exhausted", "Vibe"], ["api-exhausted", "API"]]) {
+  for (const [mode, wording] of [
+    ["vibe-exhausted", "monthly included Vibe usage is used up"],
+    ["api-exhausted", "monthly included API usage is used up"],
+    ["vibe-weekly-exhausted", "weekly included Vibe usage · resets Mon 09:00 UTC"],
+  ]) {
     stub.setMode(mode);
     for (const scenario of [oidc, live]) {
       const start = stub.requests.length;
@@ -887,10 +909,11 @@ try {
       ], { ...scenario.env, MISTRAL_VIBE_BASE: baseUrl, MISTRAL_VIBE_LIVE_MODELS: "0" }).catch((error) => error);
       assert.equal(rejected.code, 1);
       const end = assistantEnds(rejected.stdout).at(-1);
-      assert.ok(end, `${scenario.profile} ${allowance}: ${rejected.stdout}\n${rejected.stderr}`);
+      assert.ok(end, `${scenario.profile} ${mode}: ${rejected.stdout}\n${rejected.stderr}`);
       assert.equal(end.stopReason, "error");
       assert.equal(end.errorStatus, 402);
-      assert.ok(end.errorMessage?.includes(`monthly included ${allowance} usage is used up`), end.errorMessage);
+      assert.ok(end.errorMessage?.includes(wording), end.errorMessage);
+      if (mode === "vibe-weekly-exhausted") assert.match(end.errorMessage, /Enable pay-as-you-go/);
       const turns = stub.requests.slice(start).filter(({ url }) => url.endsWith("/chat/completions"));
       assert.equal(turns.length, 1, "a quota rejection must not replay the request");
     }

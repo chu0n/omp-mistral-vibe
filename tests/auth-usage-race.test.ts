@@ -44,9 +44,9 @@ async function loadPlugin(handlers: Handlers): Promise<void> {
   // Dynamic import: the host-only stream module must be mocked before the plugin loads.
   const plugin = (await import("../extensions/index.js")).default;
   plugin({
-    registerProvider: () => {},
-    registerCommand: () => {},
-    registerFlag: () => {},
+    registerProvider: () => { },
+    registerCommand: () => { },
+    registerFlag: () => { },
     getFlag: () => undefined,
     on: (event: string, handler: Handlers[string]) => { handlers[event] = handler; },
   } as never);
@@ -109,9 +109,13 @@ test("a merged report from a sibling row of the same account paints the pinned r
     ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } },
     modelRegistry: {
       getApiKeyWithCredentialForProvider: async () => ({ apiKey: "pinned-bearer", credentialId: 42 }),
-      authStorage: { usage: { reports: async () => [{
-        provider: PLAN_PROVIDER_ID, limits: [], fetchedAt: 1, metadata,
-      }] } },
+      authStorage: {
+        usage: {
+          reports: async () => [{
+            provider: PLAN_PROVIDER_ID, limits: [], fetchedAt: 1, metadata,
+          }]
+        }
+      },
     },
   };
   await handlers.turn_end({}, ctx);
@@ -133,16 +137,69 @@ test("the footer clears when the resolver's row is disabled and the report is un
     ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } },
     modelRegistry: {
       getApiKeyWithCredentialForProvider: async () => ({ apiKey: "pinned-bearer", credentialId: 7 }),
-      authStorage: { usage: { reports: async () => [{
-        provider: PLAN_PROVIDER_ID, limits: [], fetchedAt: 1,
-        metadata: { credentialKey: usageCredentialKey("pinned-bearer"), vibeQuota: quota(40) },
-      }] } },
+      authStorage: {
+        usage: {
+          reports: async () => [{
+            provider: PLAN_PROVIDER_ID, limits: [], fetchedAt: 1,
+            metadata: { credentialKey: usageCredentialKey("pinned-bearer"), vibeQuota: quota(40) },
+          }]
+        }
+      },
     },
   };
   await handlers.turn_end({}, ctx);
   expect(status).toContain("40.00%");
   await handlers.credential_disabled({ provider: PLAN_PROVIDER_ID, credentialId: 7 }, ctx);
   expect(status).toBeUndefined();
+});
+
+test("native credential generation clears the footer on logout but not refresh", async () => {
+  const handlers: Handlers = {};
+  let status: string | undefined;
+  let rows = [{ id: 7, credential: { type: "oauth", access: "pinned-bearer" } }];
+  let generation: ((generation: number) => void) | undefined;
+  let disposed = 0;
+  await loadPlugin(handlers);
+  const ctx = {
+    hasUI: true,
+    ui: { setStatus: (_key: string, text: string | undefined) => { status = text; } },
+    modelRegistry: {
+      getApiKeyWithCredentialForProvider: async () => ({ apiKey: "pinned-bearer", credentialId: 7 }),
+      authStorage: {
+        usage: {
+          reports: async () => [{
+            provider: PLAN_PROVIDER_ID, limits: [], fetchedAt: 1,
+            metadata: {
+              credentialId: 7,
+              credentialKey: usageCredentialKey("pinned-bearer"),
+              credentialScope: usageCredentialKey(""),
+              vibeQuota: quota(40),
+            },
+          }]
+        },
+        credentials: {
+          list: () => rows,
+          onGeneration: (listener: (generation: number) => void) => {
+            generation = listener;
+            return () => { disposed += 1; };
+          },
+        },
+      },
+    },
+  };
+  await handlers.session_start({}, ctx);
+  expect(status).toContain("40.00%");
+
+  // Access rotation keeps the row id and must keep the selected meter.
+  generation!(1);
+  expect(status).toContain("40.00%");
+
+  // /logout removes the row without credential_disabled.
+  rows = [];
+  generation!(2);
+  expect(status).toBeUndefined();
+  await handlers.session_shutdown({}, ctx);
+  expect(disposed).toBe(1);
 });
 
 test("doctor probes the session's selected credential", async () => {
@@ -155,9 +212,9 @@ test("doctor probes the session's selected credential", async () => {
     // Dynamic import: same mock boundary as loadPlugin.
     const plugin = (await import("../extensions/index.js")).default;
     plugin({
-      registerProvider: () => {},
-      on: () => {},
-      registerFlag: () => {},
+      registerProvider: () => { },
+      on: () => { },
+      registerFlag: () => { },
       getFlag: () => undefined,
       registerCommand: (_name: string, definition: { handler: typeof command }) => { command = definition.handler; },
     } as never);

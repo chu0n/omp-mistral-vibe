@@ -3,7 +3,7 @@
 The plugin registers Mistral Vibe as an ordinary Oh My Pi (OMP) provider. This
 page records the host surface it depends on, what that surface accepts, and how to
 re-check it on a new host release. The packed loopback smoke targets stock OMP
-`19.8.6`, pinned in `fixtures/omp/package.json`. Earlier runtime and billing
+`19.8.14`, pinned in `fixtures/omp/package.json`. Earlier runtime and billing
 controls are historical; see
 [evidence.md](evidence.md#r10-omp-1949-compatibility-recheck).
 
@@ -105,7 +105,7 @@ A misspelled key has no effect, and the only symptom is missing behavior.
 | `compat.maxTokensField` | Names the body field carrying the cap | `max_tokens` |
 | `compat.supportsStore` | `false` suppresses the host's `store` field | Yes |
 | `compat.mistralReasoningContentParts` | Enables parsing of typed thinking parts | Yes; undocumented by the host |
-| `compat.extraBody` | Static body fields merged into every request | The metadata block and `parallel_tool_calls`; the shaper removes the latter when no tools ride along |
+| `compat.extraBody` | Static body fields merged into every request | Vibe metadata and allowed catalogue sampling defaults |
 | `compat.reasoningDisableMode` | Native disabled-reasoning policy | `none-effort` only for Medium and DeepSeek |
 
 Keys that do nothing here: `thinkingLevelMap` (type-definition only),
@@ -178,8 +178,10 @@ from its usage projection, so the adapter reads the binding captured from the
 full stored row or its credential-bound metadata. An issuer's OIDC discovery
 document does not specify the Mistral API resource for a particular grant.
 
-Only explicit `payg === false` produces an enforced monthly seat limit. PAYG true,
-missing, or malformed values produce metadata/notes, not an invented spend cap. The
+Only explicit PAYG off produces an enforced monthly seat limit. When Mistral
+also supplies a weekly window and reset, OMP tracks it as a separate limit.
+A weekly window without an upcoming reset stays informational. PAYG true, missing,
+or malformed values produce metadata/notes, not an invented spend cap. The
 API guard is always informational. The host has no informational-only `UsageLimit`
 flag, and its health path treats 100% as exhaustion, so these counters must not
 become normalized enforcement limits.
@@ -203,9 +205,10 @@ settings; see
 |---|---|---|
 | `session_start` | Session opens | Yes; reads host usage reports, paints the selected meter, and requests online discovery for this provider only |
 | `turn_end` | Turn settles | Yes; repaints the footer from the host-owned usage cache |
-| `session_shutdown` | Session ends | Yes; aborts in-flight discovery and invalidates pending display work |
+| `session_shutdown` | Session ends | Yes; unsubscribes credential generation, aborts in-flight discovery, and invalidates pending display work |
 | `session_switch` | Selected session changes (`19.4.9`) | Yes; aborts in-flight discovery, resets the footer identity and repaints, and starts the new session's refresh |
 | `credential_disabled` | Host disables a credential, excluding user removal | Yes; clears only a matching displayed credential |
+| `credentials.onGeneration` (`19.8.14`) | Any stored credential snapshot change, including `/logout` | Yes; clears the footer when the displayed row is gone, while token rotation keeps it |
 | `before_provider_request` | Before a session request | Not registered; provider `stream` owns shaping |
 | `after_provider_response` | Response-headers stage | No; it carries no usage, body, or error |
 | `turn_start` | Every model call, not once per user turn | No; the cadence splits one user turn |
@@ -229,6 +232,8 @@ handler with `(args, ctx)`. The fields used here:
 | `ctx.hasUI`, `ctx.ui.notify`, `ctx.ui.setStatus`, `ctx.ui.theme` | Output and the persistent status row; theme access is guarded because RPC has no theme |
 | `ctx.getContextUsage()` | Live token estimate and window for the context suffix |
 | `ctx.modelRegistry.authStorage.usage.reports({ provider })` | Host-owned report freshness and sharing for the footer |
+| `ctx.modelRegistry.authStorage.credentials.onGeneration` | Native credential snapshot changes; clears the footer immediately when the displayed row is removed |
+| `ctx.ui.searchSelect` / `ctx.ui.select` | Host workspace picker after browser approval; numbered prompts remain the headless/CLI fallback. Not used for the sign-in method because an extension dialog replaces OMP's login sheet and hides its browser link |
 
 There is no `getCredential` on the context; `getApiKeyForProvider` is the supported
 path, and for this provider the value it returns is the OIDC id token or the Vibe
@@ -307,7 +312,8 @@ metadata file can supply another account's headers.
 
 | Component | Version | Kind | Consequence |
 |---|---|---|---|
-| OMP | 19.8.6 | Packed smoke target | Loopback tests cover login, model discovery, selected workspace routing and native turns |
+| OMP | 19.8.14 | Packed smoke target | Loopback tests cover login, model discovery, selected workspace routing and native turns |
+| OMP | 19.8.11 | Previous packed target | Earlier extension, tool-call and model-discovery contract |
 | OMP | 19.7.0, 19.6.1 | Historical tested hosts | See [R41](evidence.md#r41-omp-1970-compatibility-2026-12-16) |
 | OMP | 19.6.0 | Historical tested host | Packed plugin passes stock-host loopback smoke; see [R36](evidence.md#r36-omp-1960-and-vibe-323-2026-12-13) |
 | OMP | 19.4.9 | Historical tested host | Guarded stream, catalogue, TUI, request limits and dated live billing controls |
@@ -315,7 +321,9 @@ metadata file can supply another account's headers.
 | OMP | 19.4.1–19.4.5 | Supported surface | Same extension surface; `19.4.5` is the negative control for the `model_length` stop |
 | OMP | 18.14.0 or newer | Minimum for typed thinking parts | The compat key exists from this release; older hosts lose reasoning text |
 | OMP type definitions | 1.7.0 | Reference only | Separate version scheme; describes keys the host never reads |
-| Vibe CLI | 3.2.7 | Current upstream release | Source notes checked; 3.2.5 made Large 4 sampling server-owned and added a CLI workspace picker. OMP keeps its own account selection |
+| Vibe CLI | 3.2.9 | Upstream source reference | Same Mistral billing and sampling contract as 3.2.8; request-side animated-GIF filtering and OIDC migration changes |
+| Vibe CLI | 3.2.8 | Historical billing and sampling reference | Weekly budget window, explicit entitlement, and server-owned sampling for Flash and Nano |
+| Vibe CLI | 3.2.7 | Historical source reference | 3.2.5 made Large 4 sampling server-owned and added a CLI workspace picker. OMP keeps its own account selection |
 | Vibe CLI | 3.2.4 | Captured wire/auth reference | Regional API origins, org/workspace selection, locked catalogue entries (`requires`), greedy `top_p` |
 | Vibe CLI | 3.2.3 | Historical wire/auth reference | Browser callback and rejected-sign-in guidance; live catalogue temperature defaults |
 | Vibe CLI | 3.2.2 | Historical wire/auth reference | Source-audited greedy sampling and OIDC; independent real browser login and rotating refresh validated |
@@ -449,7 +457,8 @@ outcome comes before adjusting the provider.
 | Reviewed enrichment drift | A price, name, or output policy can lag the vendor page | Re-read the seat catalogue and vendor pages before a release; membership needs no release |
 | Monthly footer | Native whitelist excludes `mistral-vibe` | Keep the thin footer consuming native reports |
 | PAYG/informational limits | Host lacks informational-only limit semantics | Enforce only explicit non-PAYG seat; keep other counters in metadata/notes |
-| Idle logout notification | `credential_disabled` excludes user removal | Clear on the next read |
+| Idle logout on older hosts | OMP before `19.8.14` lacks `credentials.onGeneration`, and `credential_disabled` excludes user removal | Upgrade to `19.8.14` for immediate clearing; older hosts clear on the next read |
+| `/usage` provider card title | OMP resolves it only from its catalogue `connected-name`/`name` rules; extension registration has no display-name field | The card keeps `mistral-vibe`; the account line carries email and workspace display name. OMP needs an extension display-name hook to change it |
 | Extensions cannot write settings | The stream watchdog cannot be tuned by the provider | Set `providers.streamIdleTimeoutSeconds` in host settings |
 | No raw credential accessor on the command context | A command cannot read the credential directly | Use `getApiKeyForProvider` |
 | Silent key projection | A wrong key produces no error | Test behavior: a picker level, a wire header, a price label |

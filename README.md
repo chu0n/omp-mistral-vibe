@@ -157,7 +157,7 @@ evidence, not the idea.
 
 | Requirement | Detail |
 |---|---|
-| OMP | Packed loopback smoke runs on `19.8.6`. Live membership is the default; set `MISTRAL_VIBE_LIVE_MODELS=0` for the static reviewed catalogue. See [docs/omp.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/omp.md#catalogue-limits-on-stock-omp) |
+| OMP | Packed loopback smoke targets `19.8.14`. Live membership is the default; set `MISTRAL_VIBE_LIVE_MODELS=0` for the static reviewed catalogue. See [docs/omp.md](https://github.com/chu0n/omp-mistral-vibe/blob/main/docs/omp.md#catalogue-limits-on-stock-omp) |
 | A Mistral account with coding-model access | A missing budget meter can reflect account permissions; it is not an authentication or billing guarantee |
 | Bun | Runs the test suite and the capture proxy; OMP loads the TypeScript extension itself |
 | Node.js `20.10` or newer | Only for the optional standalone proxy |

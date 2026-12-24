@@ -8,7 +8,7 @@ import {
   PLAN_PROVIDER_ID,
   planBaseUrl,
   profileDir,
-  refreshQuota,
+  requestQuota,
   type PlanTenant,
 } from "./plan.js";
 
@@ -37,8 +37,8 @@ function audienceAllows(access: string, identity: { accountId?: string; orgId?: 
  */
 export const planUsageProvider: UsageProvider = {
   id: PLAN_PROVIDER_ID,
-  // The report shape gained the workspace-bearing account id.
-  cacheVersion: 4,
+  // Weekly windows and authoritative entitlement changes alter cached limits.
+  cacheVersion: 6,
   retainLastGoodOnFailure: true,
   supports: ({ provider, credential }) => provider === PLAN_PROVIDER_ID && Boolean(credential.type === "oauth" ? credential.accessToken : credential.apiKey),
   async fetchUsage({ provider, credential, baseUrl, signal }, ctx) {
@@ -60,13 +60,11 @@ export const planUsageProvider: UsageProvider = {
     // its audience allows: the turn path refuses a moved API origin, and this
     // probe must not be the one place that still sends it there.
     if (!longLived && (!tenant || !audienceAllows(access, credential, tenant))) return null;
-    const quota = await refreshQuota(access, tenant, ctx.fetch as typeof fetch, signal);
-    if (!quota) return null;
-    // The plan name is a secondary read; keep the one this credential already had.
-    if (quota.planName === undefined) {
-      const previous = ctx.previousReport?.metadata?.subscriptionPlan;
-      if (typeof previous === "string" && previous.trim() !== "") quota.planName = previous.trim();
-    }
+    const reading = await requestQuota(access, tenant, ctx.fetch as typeof fetch, signal).catch(() => {
+      signal?.throwIfAborted();
+      return undefined;
+    });
+    if (!reading || reading.outcome === "unavailable") return null;
     // No `projectId`: OMP merges reports that share one, so two accounts in the
     // same workspace would collapse into one column and one status line. The
     // workspace stays readable in `workspaceId` (inert for grouping) and in the
@@ -76,27 +74,52 @@ export const planUsageProvider: UsageProvider = {
       ...(credential.accountId ? { accountId: credential.accountId } : {}),
       ...(tenant ? { orgId: tenant.organizationId } : {}),
     };
+    const previousEmail = ctx.previousReport?.metadata?.email;
+    const previousOrgName = ctx.previousReport?.metadata?.orgName;
+    const email = credential.email ?? (typeof previousEmail === "string" && previousEmail ? previousEmail : undefined);
+    const orgName = credential.orgName ??
+      (typeof previousOrgName === "string" && previousOrgName ? previousOrgName : undefined);
+    const identity = {
+      ...scope,
+      ...(tenant ? { workspaceId: tenant.workspaceId } : {}),
+      ...(email ? { email } : {}),
+      ...(orgName ? { orgName } : {}),
+      credentialKey: usageCredentialKey(access, tenant),
+      credentialScope: usageCredentialKey("", tenant),
+    };
+    const quota = reading.quota;
+    if (!quota) return { provider: PLAN_PROVIDER_ID, fetchedAt: Date.now(), limits: [], metadata: identity };
+
+    // The plan name is a secondary read; keep the one this credential already had.
+    const previous = ctx.previousReport?.metadata?.subscriptionPlan;
+    if (quota.planName === undefined && typeof previous === "string" && previous.trim()) {
+      quota.planName = previous.trim();
+    }
     const reset = Date.parse(quota.resetAt);
+    // A missing or already passed reset must not strand an account.
+    const weekly = quota.weekly;
+    const weeklyLimit = weekly?.resetsAt !== undefined && weekly.resetsAt > quota.fetchedAt ? weekly : undefined;
     const report: UsageReport = {
       provider: PLAN_PROVIDER_ID,
       fetchedAt: quota.fetchedAt,
-      limits: quota.payg === false ? [{
-        id: "vibe-seat",
-        label: "Vibe seat",
-        scope: { ...scope, windowId: "monthly" },
-        window: { id: "monthly", label: "Monthly", ...(Number.isFinite(reset) ? { resetsAt: reset } : {}) },
-        amount: { unit: "percent", used: quota.usedPercent, limit: 100, usedFraction: quota.usedPercent / 100 },
-        status: quota.usedPercent >= 100 ? "exhausted" : "ok",
-      }] : [],
+      limits: quota.payg === false ? [
+        { id: "vibe-seat", windowId: "monthly", label: "Monthly", usedPercent: quota.usedPercent, resetsAt: reset },
+        ...(weeklyLimit ? [{ id: "vibe-week", windowId: "weekly", label: "Weekly", ...weeklyLimit }] : []),
+      ].map(({ id, windowId, label, usedPercent, resetsAt }) => ({
+        id,
+        label: id === "vibe-seat" ? "Vibe seat" : "Vibe weekly",
+        scope: { ...scope, windowId },
+        window: { id: windowId, label, ...(resetsAt !== undefined && Number.isFinite(resetsAt) ? { resetsAt } : {}) },
+        amount: { unit: "percent", used: usedPercent, limit: 100, usedFraction: usedPercent / 100 },
+        status: usedPercent >= 100 ? "exhausted" : "ok",
+      })) : [],
       notes: [
         ...(quota.payg !== false ? [quota.payg ? "PAYG enabled: seat allowance is not an enforced spending cap." : "PAYG status unknown: seat allowance is informational."] : []),
         "API guard is informational; it does not gate Vibe seat requests.",
+        ...(weekly && (quota.payg !== false || !weeklyLimit) ? [`Vibe weekly: ${weekly.usedPercent.toFixed(2)}% used.`] : []),
       ],
       metadata: {
-        ...scope,
-        ...(tenant ? { workspaceId: tenant.workspaceId } : {}),
-        credentialKey: usageCredentialKey(access, tenant),
-        credentialScope: usageCredentialKey("", tenant),
+        ...identity,
         subscriptionPlan: quota.planName,
         vibeQuota: quota,
         apiUsedPercent: quota.apiUsedPercent,

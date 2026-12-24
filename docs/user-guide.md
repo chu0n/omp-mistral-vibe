@@ -9,25 +9,28 @@ logout, and removal. The install path and one happy-path first turn are in
 ## Alternate sign-in
 
 `/login` lists one **Mistral Vibe** entry. It asks for the account risk first,
-then an explicit sign-in method. OMP owns the resulting `mistral-vibe` credential.
+then the sign-in method inside the same OMP login sheet. OMP owns the resulting
+`mistral-vibe` credential.
 
 | Method | What it does | Stored credential |
 |---|---|---|
 | **Mistral account** (default) | Authorization code with PKCE at Mistral's issuer; returns to `127.0.0.1:8766/callback`, then names the approved account and asks which organization and workspace to bill | Validated ID token, rotating refresh token, expiry, tenant and issuer/client binding |
 | **Use an API key** | Validates a key you already own against the coding API | The key, stored as an OAuth-shaped credential with `mode: "api_key"` |
 
-The menu has two rows, as Vibe 3.2.4 does. The device-code grant is still there for
-headless hosts, selected with `MISTRAL_VIBE_METHOD=device_code`; it is not a menu
-row, and the older console-key flow is gone.
+The method menu has two entries, as Vibe 3.2.4 does. The device-code grant is
+still there for headless hosts, selected with `MISTRAL_VIBE_METHOD=device_code`;
+it is not a menu row, and the older console-key flow is gone.
 
-After the browser returns, the host names the account that was approved and asks
-which organization and workspace to bill. In an interactive session that is a
-searchable picker; a headless or CLI login falls back to the numbered prompt, and
-a host that refuses the picker falls back to the same prompt. Nothing is stored
-until that answer arrives: a link click alone never adopts whichever account the
+The method stays inside OMP's login sheet so the browser link remains available;
+an extension dialog would replace the sheet. After the browser returns, the host
+names the account that was approved and asks which organization and workspace to
+bill. In an interactive session that workspace question uses the session's native
+picker; a headless or CLI login falls back to the numbered prompt, and a host
+that refuses the picker falls back to the same prompt. Nothing is stored until
+that answer arrives: a link click alone never adopts whichever account the
 browser happens to hold. Cancel the picker to end the sign-in with nothing
 stored. `VIBE_CLI_OIDC_ORGANIZATION_ID` and `VIBE_CLI_OIDC_WORKSPACE_ID` skip the
-question for automated hosts.
+workspace question for automated hosts.
 
 A failed browser OIDC attempt does not silently mint a key or switch methods.
 
@@ -131,6 +134,11 @@ no selected credential, no meter is shown. The credential lookup, host report
 read, and final account re-check share one two-second display deadline; timeout
 clears the row and a late result cannot repaint it.
 
+In OMP's `/usage`, the account line carries the signed-in email and selected
+workspace display name when available. OMP's provider card title comes from its
+built-in catalogue rules; extensions cannot set a display name, so the card keeps
+the provider id `mistral-vibe` until OMP exposes that hook.
+
 ## The status row
 
 The provider paints a thin custom row at session start, after turns, and on
@@ -168,9 +176,9 @@ pins win over the saved choice:
 | Bar width | Terminal width | `MISTRAL_VIBE_BAR` (`full` or `mini`) |
 
 `display off` hides the row; it does not disable OMP's usage service or delete
-metadata. Matching invalidation and shutdown reject a late repaint. Idle logout has
-no immediate removal event: the next normal read without a credential clears the
-row.
+metadata. Matching invalidation and shutdown reject a late repaint. On OMP
+`19.8.14` and newer, `credentials.onGeneration` clears the row immediately when
+its stored credential is removed; older hosts clear on the next normal read.
 
 ## Configuration
 
@@ -313,10 +321,10 @@ copied.
 ```
 
 `/logout` removes the stored credential and the ability to start a Vibe turn.
-Metadata caches and sessions remain, but another identity cannot reuse them. The
-next normal read with no selected credential clears the meter. Immediate idle-row
-clearing is not guaranteed: the host's `credential_disabled` event excludes user
-removal.
+Metadata caches and sessions remain, but another identity cannot reuse them. On
+OMP `19.8.14` and newer, the displayed meter clears immediately through
+`credentials.onGeneration`; token rotation keeps the row id and does not clear it.
+Older hosts clear on the next normal read.
 
 To remove the plugin, then this plugin's local files in the active profile:
 

@@ -279,6 +279,71 @@ for (const payg of [false, true, undefined, "false"]) {
   });
 }
 
+test("weekly usage gates a seat only with PAYG off and an upcoming reset", async () => {
+  const nextReset = new Date(Date.now() + 86_400_000).toISOString();
+  const pastReset = new Date(Date.now() - 86_400_000).toISOString();
+  for (const [payg, reset] of [
+    [false, nextReset], [true, nextReset], [undefined, nextReset], [false, null], [false, pastReset],
+  ] as const) {
+    const report = await planUsageProvider.fetchUsage({
+      provider: PLAN_PROVIDER_ID, credential: { type: "api_key", apiKey: "synthetic-key" },
+    }, {
+      fetch: (async (input: string | URL | Request) => Response.json(
+        String(input).endsWith("/billing/subscription") ? { vibe_payg_enabled: payg } : {
+          vibe_budget: {
+            included: true, usage_percentage: 42, windows: [
+              { name: "week", usage_percentage: "invalid" },
+              { name: "day", usage_percentage: 100 },
+              { name: "week", usage_percentage: 100, resets_at: reset },
+            ]
+          },
+        },
+      )) as typeof fetch
+    });
+    expect(report?.metadata?.vibeQuota).toMatchObject({
+      usedPercent: 42, weekly: { usedPercent: 100, ...(reset ? { resetsAt: Date.parse(reset) } : {}) },
+    });
+    expect(report?.metadata?.vibeQuota).not.toHaveProperty("budget");
+    if (payg === false && reset === nextReset) {
+      expect(report?.limits).toMatchObject([
+        { status: "ok", window: { id: "monthly" }, amount: { used: 42 } },
+        { status: "exhausted", window: { id: "weekly", resetsAt: Date.parse(reset) }, amount: { used: 100 } },
+      ]);
+    } else {
+      expect(report?.limits.map((limit) => limit.window?.id)).toEqual(payg === false ? ["monthly"] : []);
+      expect(report?.notes).toContain("Vibe weekly: 100.00% used.");
+    }
+  }
+});
+
+test("confirmed loss of entitlement clears only that seat's usage limits", async () => {
+  const probe = (apiKey: string, budget: () => Response) => planUsageProvider.fetchUsage({
+    provider: PLAN_PROVIDER_ID, credential: { type: "api_key", apiKey },
+  }, {
+    fetch: async (input) => String(input).endsWith("/billing/subscription")
+      ? Response.json({ vibe_payg_enabled: false })
+      : budget()
+  });
+  const included = () => Response.json({ vibe_budget: { included: true, usage_percentage: 100 } });
+  const exhausted = await probe("affected-key", included);
+  expect(exhausted?.limits).toMatchObject([{ status: "exhausted" }]);
+  await probe("other-key", included);
+  expect(await probe("affected-key", () => new Response(null, { status: 403 }))).toBeNull();
+  expect(readQuota("affected-key")?.usedPercent).toBe(100);
+  const excluded = await probe("affected-key", () => Response.json({ vibe_budget: { included: false } }));
+  expect(excluded).toMatchObject({
+    limits: [], metadata: { credentialKey: exhausted?.metadata?.credentialKey },
+  });
+  expect(excluded?.metadata).not.toHaveProperty("vibeQuota");
+  expect(readQuota("affected-key")).toBeUndefined();
+  expect(readQuota("other-key")?.usedPercent).toBe(100);
+  const payg = await probe("affected-key", () => Response.json({
+    vibe_budget: { included: true, usage_percentage: 100, payg_enabled: true },
+  }));
+  expect(payg?.limits).toEqual([]);
+  expect(payg?.metadata?.vibeQuota).toMatchObject({ payg: true });
+});
+
 test("usage probes every pooled row and keeps its last good report", () => {
   // Per-row probes: OMP routes between accounts, so each seat needs its own meter.
   expect(planUsageProvider.usesRequestKey).toBeUndefined();
@@ -953,11 +1018,17 @@ test("preview planning caps are not implicit wire caps", async () => {
       options = received;
       return testStream();
     };
-    createPlanStream(native, testStream)(model, { messages: [] }, { apiKey: "preview-key", temperature: 0.75 });
-    const shaped = await options?.onPayload?.({ ...body("high"), temperature: 1 });
+    createPlanStream(native, testStream)(model, { messages: [] }, {
+      apiKey: "preview-key", temperature: 0.75,
+      onPayload: () => ({ ...body("high"), temperature: 0.75, top_p: 0.9 }),
+    });
+    const shaped = await options?.onPayload?.({ ...body("high"), temperature: 1, top_p: 0.8 });
     expect(config.maxTokens).toBe(256_000);
     expect(config.input).toEqual(["text", "image"]);
-    expect(shaped).toHaveProperty("temperature", 0.75);
+    expect(shaped).not.toHaveProperty("temperature");
+    expect(shaped).not.toHaveProperty("top_p");
+    expect(shaped).toHaveProperty("reasoning_effort", "high");
+    expect(shaped).toHaveProperty("metadata.call_source", "vibe_code");
     expect(shaped).not.toHaveProperty("max_tokens");
   }
 });

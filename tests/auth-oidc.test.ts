@@ -799,6 +799,7 @@ test("browser login accepts a hidden budget but rejects identity, catalogue and 
   prompts.length = 0;
   const picked = await run({ workspaces: twoWorkspaces });
   expect(oidcCredentials(picked).tenant).toMatchObject({ organizationId: "org-2", workspaceId: "ws-2" });
+  expect(oidcCredentials(picked).orgName).toBe("Beta");
   expect(pickerLabels).toEqual(["Alpha · org-1", "Beta · org-2"]);
   expect(prompts.some(message => message.includes(LOGIN_TEXT.workspaceTitle))).toBe(false);
 

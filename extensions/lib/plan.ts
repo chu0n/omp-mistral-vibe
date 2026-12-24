@@ -42,7 +42,8 @@ export function planBaseUrl(): string {
 /** What `/mistral-vibe quota` shows; no secrets, just the seat's meters. */
 export interface PlanQuota {
   usedPercent: number;
-  budget: number;
+  budget?: number;
+  weekly?: { usedPercent: number; resetsAt?: number };
   currency: string;
   resetAt: string;
   payg?: boolean;
@@ -83,6 +84,8 @@ export interface PlanCredentials {
   nonce?: string;
   /** The signed-in account, shown by the host and by the workspace accept step. */
   email?: string;
+  /** Workspace display name for OMP's usage account header. */
+  orgName?: string;
   [key: string]: unknown;
 }
 
@@ -107,9 +110,9 @@ const VIBE_URL = "https://github.com/mistralai/mistral-vibe";
  * same prompt shape is sent here: a warning, the relevant links, and a typed
  * answer before any browser or network action.
  *
- * The warning and the method list share one prompt. OMP's sheet keeps every
- * answered question as history and gives an extension no way to clear it, so a
- * second prompt would leave the accepted gate above a live field.
+ * The method prompt stays inside OMP's login sheet. Opening an extension dialog
+ * here would replace that sheet, so the browser link would disappear before it
+ * could be opened.
  */
 const RISK_ACCEPT = "yes";
 const RISK_LABEL = "at your own risk";
@@ -578,14 +581,22 @@ async function loginWithBrowserOidc(
   const credentials = await startBrowserOidcLogin(callbacks, settings, doFetch, {
     redirectUri: options.oidcRedirect,
   });
-  const tenant = await chooseLoginWorkspace(callbacks, credentials, doFetch);
+  const selected = await chooseLoginWorkspace(callbacks, credentials, doFetch);
+  const tenant: PlanTenant = {
+    organizationId: selected.organizationId,
+    workspaceId: selected.workspaceId,
+  };
   await requireCatalogueAccess(credentials.access, tenant, doFetch, callbacks.signal, "browser");
   const read = await requestQuota(credentials.access, tenant, doFetch, callbacks.signal);
   noteMeter(callbacks, read, "browser");
   callbacks.signal?.throwIfAborted();
   await writeTenant(tenant, credentials.access, credentials.audience);
   callbacks.signal?.throwIfAborted();
-  return { ...credentials, tenant };
+  return {
+    ...credentials,
+    tenant,
+    orgName: selected.workspaceName ?? selected.organizationId,
+  };
 }
 
 /** No link is opened and no request is sent until the account holder types yes. */
@@ -837,7 +848,7 @@ async function exchangeGrant(
 
 /**
  * Why a budget read did or did not produce a seat meter. `unentitled` is a
- * successful answer with no `vibe_budget` or a non-positive allowance;
+ * successful answer with no `vibe_budget` or no included allowance;
  * `unavailable` is a transport, HTTP, body or schema failure and says nothing
  * about the seat.
  */
@@ -949,11 +960,10 @@ export async function requestQuota(
     accept: "application/json",
   };
   if (tenant) Object.assign(headers, planHeaders(tenant));
-  // The plan name is decoration; start it with the meter read so a slow
-  // subscription endpoint does not serialize the sign-in.
-  const [budgetRead, planName] = await Promise.all([
+  // The subscription supplies the plan name and fallback PAYG setting.
+  const [budgetRead, subscription] = await Promise.all([
     readBudget(headers, doFetch, signal),
-    planNameOf(headers, doFetch, signal),
+    readSubscription(headers, doFetch, signal),
   ]);
   const { payload, detail } = budgetRead;
   signal?.throwIfAborted();
@@ -965,26 +975,44 @@ export async function requestQuota(
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
     return { outcome: "unavailable", detail: "budget response was not an object" };
   }
+  function unentitled(): QuotaRead {
+    try { unlinkSync(quotaCache(idToken, tenant)); } catch { /* Best-effort cache cleanup. */ }
+    return { outcome: "unentitled" };
+  }
+
   const budget = payload as { vibe_budget?: unknown; api_budget?: unknown };
-  if (budget.vibe_budget === undefined) return { outcome: "unentitled" };
+  if (budget.vibe_budget === undefined) return unentitled();
   const seat = budget.vibe_budget;
   if (seat === null || typeof seat !== "object" || Array.isArray(seat)) {
     return { outcome: "unavailable", detail: "vibe_budget was not an object" };
   }
   const usage = seat as Record<string, unknown>;
+  if (usage.included === false) return unentitled();
   // A present block with missing or malformed fields is a schema failure, not
   // a vendor saying this account has no seat.
   if (typeof usage.usage_percentage !== "number" || !Number.isFinite(usage.usage_percentage)) {
     return { outcome: "unavailable", detail: "vibe_budget usage was unreadable" };
   }
-  if (typeof usage.initial_budget !== "number" || !Number.isFinite(usage.initial_budget)) {
+  const amount = typeof usage.initial_budget === "number" && Number.isFinite(usage.initial_budget)
+    ? usage.initial_budget : undefined;
+  // Billing is removing initial_budget; included is the authoritative flag.
+  if (usage.included == null && amount !== undefined && amount <= 0) return unentitled();
+  if (usage.included !== true && (usage.included != null || amount === undefined)) {
     return { outcome: "unavailable", detail: "vibe_budget allowance was unreadable" };
   }
-  // Vibe hides a budget with no positive allowance; a percentage alone is
-  // not a seat meter. Match that read rather than invent a zero-budget meter.
-  const usedPercent = usage.usage_percentage;
-  const budgetAmount = usage.initial_budget;
-  if (budgetAmount <= 0) return { outcome: "unentitled" };
+  let weekly: PlanQuota["weekly"];
+  if (Array.isArray(usage.windows)) {
+    for (const item of usage.windows) {
+      if (item?.name !== "week" || !Number.isFinite(item.usage_percentage)) continue;
+      const resetsAt = typeof item.resets_at === "string" ? Date.parse(item.resets_at) : NaN;
+      weekly = {
+        usedPercent: Math.max(0, item.usage_percentage),
+        ...(Number.isFinite(resetsAt) ? { resetsAt } : {}),
+      };
+      break;
+    }
+  }
+  const payg = usage.payg_enabled ?? subscription?.payg;
   const api =
     budget.api_budget !== null &&
       typeof budget.api_budget === "object" &&
@@ -992,15 +1020,16 @@ export async function requestQuota(
       ? budget.api_budget as Record<string, unknown>
       : undefined;
   const quota: PlanQuota = {
-    usedPercent,
-    budget: budgetAmount,
+    usedPercent: Math.max(0, usage.usage_percentage),
+    ...(amount !== undefined && amount > 0 ? { budget: amount } : {}),
+    ...(weekly ? { weekly } : {}),
     currency: typeof usage.currency === "string" ? usage.currency : "USD",
     resetAt: typeof usage.reset_at === "string" ? usage.reset_at : "",
-    payg: typeof usage.payg_enabled === "boolean" ? usage.payg_enabled : undefined,
+    payg: typeof payg === "boolean" ? payg : undefined,
     fetchedAt: Date.now(),
     apiUsedPercent: typeof api?.usage_percentage === "number" ? api.usage_percentage : undefined,
     apiBudget: typeof api?.initial_budget === "number" ? api.initial_budget : undefined,
-    planName,
+    planName: subscription?.name,
   };
   signal?.throwIfAborted();
   try {
@@ -1014,32 +1043,14 @@ export async function requestQuota(
 }
 
 /**
- * Read and cache the seat meters. A failed read returns no quota; login rejects
- * it, while refresh treats the reading as a convenience.
+ * Subscription name and fallback PAYG setting. A failed read leaves the
+ * budget intact and cannot imply PAYG is off.
  */
-export async function refreshQuota(
-  idToken: string,
-  tenant: PlanTenant | undefined,
-  doFetch: typeof fetch = fetch,
-  signal?: AbortSignal,
-): Promise<PlanQuota | undefined> {
-  try {
-    return (await requestQuota(idToken, tenant, doFetch, signal)).quota;
-  } catch {
-    signal?.throwIfAborted();
-    return undefined;
-  }
-}
-
-/**
- * The subscription name beside the meters, e.g. `student`. A failed read leaves
- * the meters intact: the name is decoration, never a gate.
- */
-async function planNameOf(
+async function readSubscription(
   headers: Record<string, string>,
   doFetch: typeof fetch,
   signal?: AbortSignal,
-): Promise<string | undefined> {
+): Promise<{ name?: string; payg?: boolean } | undefined> {
   try {
     const response = await doFetch(`${planBaseUrl()}/billing/subscription`, {
       headers,
@@ -1050,10 +1061,11 @@ async function planNameOf(
       await response.body?.cancel().catch(() => { });
       return undefined;
     }
-    const body = (await readBoundedJson(response)) as { plan_name?: unknown };
-    return typeof body.plan_name === "string" && body.plan_name.trim() !== ""
-      ? body.plan_name.trim()
-      : undefined;
+    const body = (await readBoundedJson(response)) as { plan_name?: unknown; vibe_payg_enabled?: unknown };
+    return {
+      name: typeof body.plan_name === "string" ? body.plan_name.trim() || undefined : undefined,
+      payg: typeof body.vibe_payg_enabled === "boolean" ? body.vibe_payg_enabled : undefined,
+    };
   } catch {
     return undefined;
   }
@@ -1141,9 +1153,9 @@ function pinnedWorkspace(workspaces: PlanWorkspace[]): PlanWorkspace | undefined
 }
 
 /**
- * The host UI the accept step can use. A provider login receives only prompts,
- * so the session handlers install their UI here; the type stays structural so
- * the extension does not depend on a host package at runtime.
+ * The host UI the workspace accept step can use. A provider login receives only
+ * prompts, so the session handlers install their UI here; the type stays
+ * structural so the extension does not depend on a host package at runtime.
  */
 export interface LoginWorkspaceUi {
   searchSelect?: (
