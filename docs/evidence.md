@@ -1423,8 +1423,9 @@ account. Both statements are recorded; neither cancels the other.
   `mistral-vibe` until OMP adds an extension display-name hook.
   Targeted login, OIDC, auth-regression, billing and native-regression suites
   passed: 224 tests.
-- **Verification:** `bun test` passed 618 tests with two pre-existing failures in
-  `tests/auth-reliability.test.ts` fake-timer device polls (reproduced alone;
-  device-auth code unchanged); `npm run test:proxy` passed 223 tests;
+- **Device poll timers:** Device-code waits now use an abortable promise over
+  the platform timer, so cancellation still wakes promptly and Bun's fake
+  timers drive the `slow_down` and connection-timeout poll tests. `bun test`
+  passed all 620 tests; `npm run test:proxy` passed 223 tests;
   `npm run check:pack` passed; `OMP_BIN=omp node scripts/omp-plugin-smoke.mjs`
   passed the full `19.8.14` loopback suite.

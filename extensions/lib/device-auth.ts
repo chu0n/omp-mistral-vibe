@@ -7,7 +7,6 @@
  * so nothing here needs Vibe installed.
  */
 
-import { setTimeout as delay } from "node:timers/promises";
 import { boundedSignal, httpTimeoutMs, readBoundedJson } from "./http.js";
 import { OidcError, discover, validateIdToken } from "./oidc.mjs";
 
@@ -77,6 +76,22 @@ export function timingSeconds(value: unknown, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+/** Sleep for one poll interval, waking early on cancellation. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("aborted"));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** `Retry-After` is a lower bound for the next poll, in seconds or a date. */
 function retryAfterMs(headers: Headers): number {
   const raw = headers.get("retry-after")?.trim();
@@ -131,13 +146,13 @@ export async function startDeviceLogin(options: DeviceLoginOptions = {}): Promis
     // A caller may shorten the wait but never extend the issuer's grant.
     const deadline = Date.now() + Math.min(requestedMs, lifetimeMs);
     let intervalMs = Math.max(1_000, intervalSeconds * 1_000);
-    for (;;) {
+    for (; ;) {
       if (options.signal?.aborted) return { status: "failed", detail: "sign-in cancelled" };
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       // Never sleep past the grant: the last wait ends at the deadline.
       try {
-        await delay(Math.min(intervalMs, remaining), undefined, { signal: options.signal });
+        await pause(Math.min(intervalMs, remaining), options.signal);
       } catch {
         return { status: "failed", detail: "sign-in cancelled" };
       }
@@ -254,7 +269,7 @@ async function postFormRetry(
       if (signal?.aborted) throw error;
       lastError = error;
     }
-    if (attempt < 2) await delay(400 * 2 ** attempt, undefined, { signal });
+    if (attempt < 2) await pause(400 * 2 ** attempt, signal);
   }
   // A dead socket is not an HTTP answer: surface the real failure.
   if (!last) throw lastError instanceof Error ? lastError : new Error("device endpoint unreachable");
